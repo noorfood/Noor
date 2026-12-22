@@ -8,6 +8,20 @@ from bag_stock.models import SalesManagerStock, SalesGoodsHandover
 from bag_stock.services import count, weight, VALID_MATERIALS
 from .models import ReportedSale, ReportedCustomerPayment
 
+
+import logging
+_log=logging.getLogger(__name__)
+def _notify(event,**kw):
+    """Fire a notification; never fail the business action (log + swallow).
+    Savepoint so a notification DB error cannot poison the outer transaction."""
+    try:
+        from api_v1.notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event,**kw)
+    except Exception:
+        _log.exception("notification failed: %s",event)
+        return None
+
 MAX_PRICE=Decimal('9999999999.99')
 MAX_TOTAL=Decimal('999999999999.99')
 def money(value, maximum):
@@ -39,6 +53,9 @@ def record_sale(*,actor,key,date,material,pack_size_kg,packs,unit_price,buyer=''
     if SalesGoodsHandover.objects.filter(recipient=actor,material=material,pack_size_kg=size,status='received',decided_at__date__gt=date).exists() or ReportedSale.objects.filter(recorded_by=actor,material=material,pack_size_kg=size,date__gt=date).exists():raise ValidationError('Date cannot be before later recorded goods or sales.')
     sale=ReportedSale.objects.create(request_key=key,date=date,material=material,pack_size_kg=size,packs=packs,unit_price=price,total=total,buyer=buyer.strip(),notes=notes.strip(),recorded_by=actor)
     holding.packs-=packs;holding.save(update_fields=['packs'])
+    _notify('direct_sale_recorded',actor=actor,sender=actor,receiver=None,extra_roles=('gm','md'),
+            reference=f'commerce:reported_sale:{sale.pk}',dedupe_suffix='recorded',
+            payload={'material':material,'packs':packs,'total':str(total)})
     return sale
 
 @transaction.atomic
@@ -49,7 +66,11 @@ def record_customer_payment(*,sale_id,actor,key,date,amount,method,note=''):
     if date<sale.date:raise ValidationError('Payment date cannot be before the sale date.')
     if method not in ('cash','transfer'):raise ValidationError('Select a payment method.')
     if not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid note.')
-    return ReportedCustomerPayment.objects.create(request_key=key,sale=sale,date=date,method=method,amount=money(amount,MAX_TOTAL),note=note.strip(),recorded_by=actor)
+    payment=ReportedCustomerPayment.objects.create(request_key=key,sale=sale,date=date,method=method,amount=money(amount,MAX_TOTAL),note=note.strip(),recorded_by=actor)
+    _notify('team_event',actor=actor,sender=actor,receiver=None,extra_roles=('gm',),
+            reference=f'commerce:customer_payment:{payment.pk}',dedupe_suffix='recorded',
+            payload={'sale_id':sale.pk,'amount':str(payment.amount),'method':method})
+    return payment
 
 @transaction.atomic
 def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference='',note=''):
@@ -64,6 +85,9 @@ def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference=
     if not isinstance(reference,str) or len(reference.strip())>150 or not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid reference and note.')
     handover=MoneyHandover.objects.create(request_key=key,date=date,sender=actor,recipient=recipient,route='sales_to_gm' if actor.role=='sales_manager' else 'gm_to_md',method=method,amount=money(amount,MAX_TOTAL),reference=reference.strip(),note=note.strip())
     MoneyHandoverEvent.objects.create(handover=handover,kind='sent',actor=actor)
+    _notify('money_waiting',actor=actor,sender=actor,receiver=recipient,
+            reference=f'commerce:money_handover:{handover.pk}',dedupe_suffix='waiting',
+            payload={'amount':str(handover.amount),'method':method,'route':handover.route})
     return handover
 
 def _money_recipient(handover, actor):
@@ -93,6 +117,11 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
         h.status='confirmed';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor
         h.save(update_fields=['status','reason','decided_at','decided_by'])
         MoneyHandoverEvent.objects.create(handover=h,kind='confirmed',actor=actor,reason=note.strip())
+    _notify('money_confirmed',actor=actor,sender=h.sender,receiver=actor,
+            extra_roles=('md',) if h.route=='gm_to_md' else (),
+            reference=f'commerce:money_handover:{h.pk}',
+            dedupe_suffix=f'{"confirmed" if h.status=="confirmed" else "partial"}:{receipt.pk}',
+            payload={'amount':str(receipt.amount),'handover_amount':str(h.amount),'route':h.route,'partial':h.status!='confirmed'})
     return receipt
 
 @transaction.atomic
@@ -110,6 +139,11 @@ def decide_money_handover(*,handover_id,actor,decision,reason=''):
     h.status=decision;h.reason=reason.strip();h.decided_at=timezone.now();h.decided_by=actor
     h.save(update_fields=['status','reason','decided_at','decided_by'])
     MoneyHandoverEvent.objects.create(handover=h,kind=decision,actor=actor,reason=reason.strip())
+    _notify('money_confirmed' if decision=='confirmed' else 'money_disputed',actor=actor,
+            sender=h.sender,receiver=actor,
+            extra_roles=('md',) if (decision!='confirmed' or h.route=='gm_to_md') else (),
+            reference=f'commerce:money_handover:{h.pk}',dedupe_suffix=f'decision:{decision}:{h.decided_at.isoformat() if h.decided_at else ""}',
+            payload={'amount':str(h.amount),'route':h.route,'reason':h.reason})
     return h
 
 @transaction.atomic
@@ -149,7 +183,12 @@ def request_money_correction(*,actor,handover_id,kind,target_id,key,reason):
     else:raise ValidationError('Select a valid record.')
     if not target:raise ValidationError('Record not found for this handover.')
     if target.corrections.filter(status__in=['pending','approved']).exists():raise ValidationError('This record already has a pending or approved correction.')
-    return MoneyCorrectionRequest.objects.create(request_key=key,handover=h,requested_by=actor,reason=reason.strip(),**{field:target})
+    correction=MoneyCorrectionRequest.objects.create(request_key=key,handover=h,requested_by=actor,reason=reason.strip(),**{field:target})
+    _other=h.recipient if actor.pk==h.sender_id else h.sender
+    _notify('correction_requested',actor=actor,sender=actor,receiver=_other,extra_roles=('md','gm'),
+            reference=f'commerce:money_correction:{correction.pk}',dedupe_suffix='requested',
+            payload={'handover_id':h.pk,'kind':kind,'reason':correction.reason})
+    return correction
 
 @transaction.atomic
 def decide_money_correction(*,actor,correction_id,decision,note):
@@ -173,4 +212,8 @@ def decide_money_correction(*,actor,correction_id,decision,note):
         h.status='review';h.reason='Receipt correction approved';h.decided_at=timezone.now();h.decided_by=actor
         h.save(update_fields=['status','reason','decided_at','decided_by'])
         MoneyHandoverEvent.objects.create(handover=h,kind='corrected',actor=actor,reason=note.strip())
+    _notify('correction_decided',actor=actor,sender=c.requested_by,receiver=actor,
+            extra_users=(c.requested_by,),
+            reference=f'commerce:money_correction:{c.pk}',dedupe_suffix=f'decided:{decision}',
+            payload={'handover_id':h.pk,'decision':decision,'note':c.decision_note})
     return c

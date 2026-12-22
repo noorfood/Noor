@@ -1,0 +1,151 @@
+"""JWT (HS256, stdlib only) + device-bound rotating refresh tokens.
+
+Design (brief 10.1): access 15 min, refresh 30 days rotating, bound to device
+id, revoked on password change / suspension / logout. Signing key is
+settings.SECRET_KEY (override with NOOR_API_JWT_SECRET). Tokens are standard
+JWTs, so swapping in djangorestframework-simplejwt later keeps wire format.
+User lookup prefers the repo's accounts.User; falls back to AUTH_USER_MODEL
+(role from first group name, superuser = md) for standalone installs/tests.
+Role is NEVER taken from the client."""
+import base64, hashlib, hmac, json, secrets, time
+from datetime import timedelta
+from django.apps import apps
+from django.conf import settings
+from django.utils import timezone
+
+ROLES = ["raw_store", "production", "finished_store", "sales_manager", "gm", "md"]
+ACCESS_TTL = 15 * 60
+REFRESH_TTL = 30 * 24 * 3600
+
+
+def _b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+def _unb64(s): return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+def _secret(): return (getattr(settings, "NOOR_API_JWT_SECRET", "") or settings.SECRET_KEY).encode()
+
+
+def encode_token(claims):
+    head = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    body = _b64(json.dumps(claims).encode())
+    sig = _b64(hmac.new(_secret(), f"{head}.{body}".encode(), hashlib.sha256).digest())
+    return f"{head}.{body}.{sig}"
+
+
+def decode_token(token):
+    try:
+        head, body, sig = token.split(".")
+        expect = _b64(hmac.new(_secret(), f"{head}.{body}".encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expect):
+            return None
+        claims = json.loads(_unb64(body))
+        if claims.get("exp", 0) < time.time():
+            return None
+        return claims
+    except Exception:
+        return None
+
+
+def user_model():
+    try:
+        return apps.get_model("accounts", "User")
+    except LookupError:
+        from django.contrib.auth import get_user_model
+        return get_user_model()
+
+
+def role_of(user):
+    role = getattr(user, "role", None)
+    if role == "md": return "md"
+    if role == "manager": return "gm"
+    if role == "sales_manager": return "sales_manager"
+    if role == "production_officer": return "production"
+    if role == "store_officer":
+        return "finished_store" if getattr(user, "store_type", "") == "finished" else "raw_store"
+    if getattr(user, "is_superuser", False): return "md"
+    try:
+        g = user.groups.first()
+        if g and g.name in ROLES: return g.name
+    except Exception:
+        pass
+    return None
+
+
+def user_status(user):
+    st = getattr(user, "status", None)
+    if st: return st
+    return "active" if getattr(user, "is_active", True) else "suspended"
+
+
+def public_user(user):
+    return {"id": user.pk, "username": getattr(user, "username", ""),
+            "full_name": getattr(user, "full_name", "") or getattr(user, "get_full_name", lambda: "")(),
+            "role": role_of(user), "status": user_status(user),
+            "must_change_password": bool(getattr(user, "must_change_password", False)),
+            "permissions": [role_of(user)] if role_of(user) else []}
+
+
+def find_user(username):
+    return user_model().objects.filter(username=username).first()
+
+
+def check_user_password(user, raw):
+    if hasattr(user, "check_password"):
+        try: return bool(user.check_password(raw))
+        except Exception: return False
+    return False
+
+
+def issue_tokens(user, device_id=""):
+    from .models import Device, RefreshTokenRecord
+    now = int(time.time()); role = role_of(user)
+    access = encode_token({"sub": str(user.pk), "role": role, "type": "access",
+                           "device_id": device_id, "iat": now, "exp": now + ACCESS_TTL,
+                           "jti": secrets.token_hex(16)})
+    jti = secrets.token_hex(24)
+    refresh = encode_token({"sub": str(user.pk), "role": role, "type": "refresh",
+                            "device_id": device_id, "iat": now, "exp": now + REFRESH_TTL, "jti": jti})
+    RefreshTokenRecord.objects.create(
+        jti_hash=hashlib.sha256(jti.encode()).hexdigest(), user_id=user.pk,
+        device_id=device_id, expires_at=timezone.now() + timedelta(seconds=REFRESH_TTL))
+    if device_id:
+        Device.objects.update_or_create(user_id=user.pk, device_id=device_id)
+    return {"access": access, "refresh": refresh, "token_type": "Bearer",
+            "access_expires_in": ACCESS_TTL, "user": public_user(user)}
+
+
+def rotate_refresh(token, device_id=""):
+    from .models import RefreshTokenRecord
+    claims = decode_token(token or "")
+    if not claims or claims.get("type") != "refresh":
+        return None, "invalid_refresh"
+    if device_id and claims.get("device_id") and claims["device_id"] != device_id:
+        return None, "device_mismatch"
+    rec = RefreshTokenRecord.objects.filter(
+        jti_hash=hashlib.sha256(claims.get("jti", "").encode()).hexdigest()).first()
+    if not rec or rec.revoked_at or rec.expires_at < timezone.now():
+        return None, "revoked_refresh"
+    user = user_model().objects.filter(pk=claims["sub"]).first()
+    if not user or user_status(user) != "active":
+        return None, "account_not_active"
+    rec.revoked_at = timezone.now(); rec.save(update_fields=["revoked_at"])
+    return issue_tokens(user, device_id or claims.get("device_id", "")), None
+
+
+def revoke_all_refresh(user_id):
+    from .models import RefreshTokenRecord
+    RefreshTokenRecord.objects.filter(user_id=user_id, revoked_at__isnull=True).update(revoked_at=timezone.now())
+
+
+def authenticate(request):
+    """Return (user, role, error_code). Suspended/dismissed rejected everywhere."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None, None, "authentication_required"
+    claims = decode_token(header[7:].strip())
+    if not claims or claims.get("type") != "access":
+        return None, None, "invalid_token"
+    user = user_model().objects.filter(pk=claims.get("sub")).first()
+    if not user:
+        return None, None, "invalid_token"
+    if user_status(user) != "active":
+        return None, None, "account_suspended"
+    return user, role_of(user), None

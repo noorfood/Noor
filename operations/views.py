@@ -12,7 +12,7 @@ from .forms import CleaningIssueForm, CleaningReturnForm, ProductionIssueForm, D
 from bag_stock.models import BagPosition, CleaningJob, CleaningReturn, ProductionTransfer, ProductionHolding, PowderHolding, MillingRecord, PackagingRecord, FinishedProductionStock, FinishedStoreStock, FinishedHandover, FinishedPartialReceipt, FinishedPartialReturn, FinishedReviewNote, FinishedStoreCount, SalesManagerStock, SalesGoodsHandover
 from bag_stock import services
 
-def access(*roles, store_types=('raw',)):
+def access(*roles, store_types=('raw',), md_read=False):
     def decorate(fn):
         @wraps(fn)
         def wrapper(request, *args, **kwargs):
@@ -20,7 +20,7 @@ def access(*roles, store_types=('raw',)):
             if not user_id:
                 return redirect('login')
             user = User.objects.filter(pk=user_id, status='active').first()
-            if not user or request.session.get('impersonate_id') or request.session.get('user_id') != user_id or user.role not in roles or (user.role == 'store_officer' and user.store_type not in store_types):
+            if not user or request.session.get('impersonate_id') or request.session.get('user_id') != user_id or (user.role not in roles and not (md_read and user.role=='md' and request.method!='POST')) or (user.role == 'store_officer' and user.store_type not in store_types):
                 return forbidden_response(request)
             request.ops_user = user
             return fn(request, *args, **kwargs)
@@ -54,15 +54,15 @@ def _form_page(request, form_class, title, action, operation):
             form.add_error(None, 'This submission was already recorded. Check the records before trying again.')
     return render(request,'operations/form.html',{'current_user':request.ops_user,'form':form,'title':title})
 
-@access('store_officer','manager','md')
+@access('store_officer','manager',md_read=True)
 def cleaning_issue(request):
     return _form_page(request,CleaningIssueForm,'Send for cleaning','SEND_CLEANING',lambda d,u: services.send_to_cleaner(key=d['request_key'],date=d['date'],material=d['material'],cleaner=d['cleaner'],bags=d['bags'],weight_kg=d['weight_kg'],actor=u))
 
-@access('store_officer','manager','md')
+@access('store_officer','manager',md_read=True)
 def cleaning_return(request):
     return _form_page(request,CleaningReturnForm,'Receive from cleaning','RECEIVE_CLEANING',lambda d,u: services.receive_from_cleaner(key=d['request_key'],job_id=d['job'].pk,date=d['date'],clean_bags=d['clean_bags'],clean_weight_kg=d['clean_weight_kg'],loss_weight_kg=d['loss_weight_kg'],is_final=d['return_type']=='final',actor=u))
 
-@access('store_officer','manager','md')
+@access('store_officer','manager',md_read=True)
 def production_issue(request):
     return _form_page(request,ProductionIssueForm,'Send to production','SEND_PRODUCTION',lambda d,u: services.send_to_production(key=d['request_key'],date=d['date'],material=d['material'],bags=d['bags'],weight_kg=d['weight_kg'],sender=u,recipient=d['recipient']))
 

@@ -9,7 +9,7 @@ from django.utils import timezone
 
 class DevelopmentMigrationPreservationTests(TransactionTestCase):
     reset_sequences=True
-    old=[('commerce','0003_moneyhandover_money_handover_method_valid_and_more'),('sales','0023_salesresult_amount_returned'),('pricing','0015_alter_labourcostconfig_labour_cost_per_sack')]
+    old=[('accounts','0007_user_plain_password'),('commerce','0003_moneyhandover_money_handover_method_valid_and_more'),('sales','0023_salesresult_amount_returned'),('pricing','0015_alter_labourcostconfig_labour_cost_per_sack')]
     def test_forward_preserves_previous_full_confirmation_and_legacy_rows(self):
         executor=MigrationExecutor(connection);executor.migrate(self.old)
         apps=executor.loader.project_state(self.old).apps

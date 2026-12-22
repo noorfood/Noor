@@ -1,9 +1,0 @@
-{% extends 'rebuild/base.html' %}{% block title %}Edit Record{% endblock %}{% block nav_home %}active{% endblock %}{% block breadcrumb %}Edit record{% endblock %}
-{% block content %}<div class="page-heading"><div><div class="eyebrow">DATA EXPLORER</div><h1>Edit record</h1></div></div>
-
-<div class="notice">Edit is unavailable for {{ model_name|title|cut:"-" }} #{{ instance.pk }}.</div>
-<section class="panel"><div class="panel-header"><h2>Record #{{ instance.pk }}</h2></div><div class="record-list">
-{% for field in form %}<div class="record-row"><div><strong>{{ field.label }}</strong></div><span>{{ field.value|default:"—" }}</span></div>{% endfor %}
-</div></section>
-<a class="button button-secondary" href="{% url 'data_explorer:model' model_name %}">Back to records</a>
-{% endblock %}

@@ -7,12 +7,18 @@ load_dotenv() # Loads environment variables from .env if it exists
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'noor-foods-secret-key-change-in-production-2024')
-
-# SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DJANGO_DEBUG', 'False') == 'True'
+NOOR_PRODUCTION = os.getenv('NOOR_PRODUCTION', 'False') == 'True'
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY:
+    if DEBUG and not NOOR_PRODUCTION:
+        SECRET_KEY = 'dev-only-insecure-key-do-not-use-in-production-0000000000'
+    else:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY is required when DEBUG is off.')
 
-ALLOWED_HOSTS = os.getenv('DJANGO_ALLOWED_HOSTS', '*').split(',')
+
+ALLOWED_HOSTS = [h.strip() for h in os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver').split(',') if h.strip()]
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -36,7 +42,9 @@ INSTALLED_APPS = [
     'pricing',
     'audit',
     'reports',
-    'data_explorer',
+    'api_v1',
+    'masterdata',
+    'ledger',
 ]
 
 MIDDLEWARE = [
@@ -83,7 +91,7 @@ else:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'noor_foods.db',
+            'NAME': BASE_DIR / 'dev.sqlite3',
         }
     }
 
@@ -93,7 +101,7 @@ SESSION_ENGINE = 'django.contrib.sessions.backends.db'
 # Authentication Configuration
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 10}},
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
@@ -112,14 +120,22 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_STORAGE = 'whitenoise.storage.StaticFilesStorage'
 
 # Production Security
-if not DEBUG:
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+X_FRAME_OPTIONS = 'DENY'
+SECURE_CONTENT_TYPE_NOSNIFF = True
+if not DEBUG or NOOR_PRODUCTION:
     SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'True') == 'True'
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
-    SECURE_BROWSER_XSS_FILTER = True
-    SECURE_CONTENT_TYPE_NOSNIFF = True
-    # Render serves the whole site over HTTPS only.
     SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+else:
+    SECURE_SSL_REDIRECT = False
+NOOR_ALLOW_LEGACY_SHA256 = os.getenv('NOOR_ALLOW_LEGACY_SHA256', 'False') == 'True'
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
@@ -146,13 +162,13 @@ NOOR_WARNING_MAX_LOSS_PCT = 18.0
 
 # An extra opt-in guard, not a claim of production readiness. Operators must set
 # NOOR_PRODUCTION=True explicitly; independent release gates still apply.
-if os.getenv('NOOR_PRODUCTION', 'False') == 'True':
+if NOOR_PRODUCTION:
     from django.core.exceptions import ImproperlyConfigured
     if DEBUG:
         raise ImproperlyConfigured('Production requires DJANGO_DEBUG=False.')
-    if not os.getenv('DJANGO_SECRET_KEY') or len(SECRET_KEY) < 50 or SECRET_KEY == 'noor-foods-secret-key-change-in-production-2024':
+    if not os.getenv('DJANGO_SECRET_KEY') or len(SECRET_KEY) < 50 or SECRET_KEY.startswith('dev-only-'):
         raise ImproperlyConfigured('Production requires a separately provisioned strong DJANGO_SECRET_KEY.')
-    if not ALLOWED_HOSTS or any(not host.strip() or '*' in host for host in ALLOWED_HOSTS):
+    if not os.getenv('DJANGO_ALLOWED_HOSTS') or not ALLOWED_HOSTS or any(not host.strip() or '*' in host for host in ALLOWED_HOSTS):
         raise ImproperlyConfigured('Production requires specific DJANGO_ALLOWED_HOSTS.')
     if DATABASES['default']['ENGINE'] != 'django.db.backends.postgresql':
         raise ImproperlyConfigured('Production requires PostgreSQL; SQLite is development only.')

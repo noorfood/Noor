@@ -11,10 +11,13 @@ services:
         value: 3.14.0
       - key: DJANGO_DEBUG
         value: False
+      - key: NOOR_PRODUCTION
+        sync: false
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
       - key: DATABASE_URL
         fromConfig: psql_neon
       - key: DJANGO_SECRET_KEY
-        generateValue: true
-
-# This allows you to easily connect your existing Neon DB URL in the Render Dashboard
-# Or you can just set DATABASE_URL manually in the Render UI
+        sync: false
+# Manual migrate gate: build.sh never migrates. See docs/RUNBOOK_DEPLOY.md.
+# Keep old Neon rollback branch. Never delete it.

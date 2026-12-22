@@ -47,7 +47,7 @@ class User(models.Model):
         help_text='Only for sales_user role: promoter or driver'
     )
     password_hash = models.CharField(max_length=128)
-    plain_password = models.CharField(max_length=128, blank=True, null=True, help_text='Visible password for administrative reference')
+    must_change_password = models.BooleanField(default=False)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL)
@@ -62,12 +62,19 @@ class User(models.Model):
 
     def set_password(self, raw_password):
         self.password_hash = make_password(raw_password)
-        self.plain_password = None
 
     def check_password(self, raw_password):
         if re.fullmatch(r"[0-9a-f]{64}", self.password_hash or ""):
+            # Legacy SHA-256 only during explicit reset window.
+            from django.conf import settings
+            if not getattr(settings, 'NOOR_ALLOW_LEGACY_SHA256', False):
+                return False
             return hmac.compare_digest(self.password_hash, hashlib.sha256(raw_password.encode()).hexdigest())
         return check_django_password(raw_password, self.password_hash)
+
+    @property
+    def has_legacy_password_hash(self):
+        return bool(re.fullmatch(r"[0-9a-f]{64}", self.password_hash or ""))
 
     def get_role_display_short(self):
         return dict(self.ROLE_CHOICES).get(self.role, self.role)
@@ -122,3 +129,13 @@ class User(models.Model):
     @property
     def is_sales_user(self):
         return self.role == 'sales_user'
+
+
+class LoginAttempt(models.Model):
+    username = models.CharField(max_length=150, db_index=True)
+    ip_address = models.CharField(max_length=64, blank=True, db_index=True)
+    success = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    class Meta:
+        db_table = 'accounts_login_attempt'
+        ordering = ['-created_at']

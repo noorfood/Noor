@@ -8,6 +8,19 @@ from procurement.models import MATERIAL_CHOICES
 
 VALID_MATERIALS = {v for v, _ in MATERIAL_CHOICES}
 
+import logging
+_log=logging.getLogger(__name__)
+def _notify(event,**kw):
+    """Fire a notification; never fail the business action (log + swallow).
+    Savepoint so a notification DB error cannot poison the outer transaction."""
+    try:
+        from api_v1.notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event,**kw)
+    except Exception:
+        _log.exception("notification failed: %s",event)
+        return None
+
 def qty(value, *, allow_zero=False):
     try:
         value = Decimal(str(value))
@@ -45,6 +58,9 @@ def send_to_cleaner(*, key, date, material, cleaner, amount, actor):
     amount = qty(amount)
     job = CleaningJob.objects.create(request_key=key, date=date, material=material, cleaner=cleaner.strip(), issued_kg=amount, remaining_kg=amount, issued_by=actor)
     _post(material=material, source='raw_store', destination='cleaning', amount=amount, date=date, actor=actor, cleaning_job=job)
+    _notify('cleaning_return_waiting',actor=actor,sender=actor,receiver=actor,extra_roles=('raw_store',),
+            reference=f'operations:cleaning_job:{job.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'amount_kg':str(amount),'cleaner':job.cleaner})
     return job
 
 @transaction.atomic
@@ -63,6 +79,11 @@ def receive_from_cleaner(*, key, job_id, date, clean, loss, actor):
             _post(material=job.material, source='cleaning', destination=dest, amount=amount, date=date, actor=actor, cleaning_job=job, cleaning_return=returned)
     job.remaining_kg -= clean + loss
     job.save(update_fields=['remaining_kg'])
+    if loss:
+        for _ev in ('needs_review','cleaning_count_difference'):
+            _notify(_ev,actor=actor,sender=job.issued_by,receiver=actor,
+                    reference=f'operations:cleaning_job:{job.pk}',dedupe_suffix=f'loss:{returned.pk}',
+                    payload={'material':job.material,'clean_kg':str(clean),'loss_kg':str(loss)})
     return returned
 
 @transaction.atomic
@@ -72,6 +93,9 @@ def send_to_production(*, key, date, material, amount, sender, recipient):
         raise ValidationError('Select an active production officer.')
     transfer = ProductionTransfer.objects.create(request_key=key, date=date, material=material, quantity_kg=amount, sent_by=sender, recipient=recipient)
     _post(material=material, source='clean_store', destination='transit', amount=amount, date=date, actor=sender, transfer=transfer)
+    _notify('handover_waiting',actor=sender,sender=sender,receiver=recipient,
+            reference=f'operations:production_transfer:{transfer.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'amount_kg':str(amount)})
     return transfer
 
 @transaction.atomic
@@ -88,4 +112,8 @@ def decide_transfer(*, transfer_id, actor, accept, reason=''):
     transfer.decision_by, transfer.decided_at = actor, timezone.now()
     transfer.rejection_reason = '' if accept else reason.strip()
     transfer.save(update_fields=['status','decision_by','decided_at','rejection_reason'])
+    _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
+            sender=transfer.sent_by,receiver=actor,extra_roles=() if accept else ('md',),
+            reference=f'operations:production_transfer:{transfer.pk}',dedupe_suffix=transfer.status,
+            payload={'material':transfer.material,'amount_kg':str(transfer.quantity_kg),'reason':transfer.rejection_reason})
     return transfer

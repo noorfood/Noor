@@ -10,6 +10,19 @@ from accounts.models import User
 VALID_MATERIALS={value for value,_ in MATERIAL_CHOICES}
 LOCATIONS={'raw_store','cleaning','clean_store','transit','production'}
 
+import logging
+_log=logging.getLogger(__name__)
+def _notify(event,**kw):
+    """Fire a notification; never fail the business action (log + swallow).
+    Savepoint so a notification DB error cannot poison the outer transaction."""
+    try:
+        from api_v1.notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event,**kw)
+    except Exception:
+        _log.exception("notification failed: %s",event)
+        return None
+
 def count(value,allow_zero=False):
     if isinstance(value,bool): raise ValidationError('Enter a whole number of bags.')
     try:
@@ -49,6 +62,10 @@ def send_to_cleaner(*,key,date,material,cleaner,bags,weight_kg,actor):
     if not cleaner.strip(): raise ValidationError('Enter the cleaner’s name.')
     job=CleaningJob.objects.create(request_key=key,date=date,material=material,cleaner=cleaner.strip(),issued_bags=bags,weight_kg=measured,issued_by=actor)
     _post(material=material,source='raw_store',destination=None,bags=bags,date=date,actor=actor,kind='cleaning_issue',cleaning_job=job)
+    # Cleaner has no login: the raw store owns the waiting return.
+    _notify('cleaning_return_waiting',actor=actor,sender=actor,receiver=actor,extra_roles=('raw_store',),
+            reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'bags':bags,'cleaner':job.cleaner})
     return job
 
 @transaction.atomic
@@ -71,6 +88,11 @@ def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weigh
         # A count difference is a prompt to review, never a calculated loss.
         job.counts_differ=(total != job.issued_bags)
         job.save(update_fields=['status','counts_differ'])
+        if job.counts_differ:
+            for _ev,_sfx in (('needs_review','count_difference'),('cleaning_count_difference','count_difference')):
+                _notify(_ev,actor=actor,sender=job.issued_by,receiver=actor,
+                        reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix=_sfx,
+                        payload={'material':job.material,'issued_bags':job.issued_bags,'returned_bags':total})
     return returned
 
 @transaction.atomic
@@ -79,6 +101,9 @@ def send_to_production(*,key,date,material,bags,weight_kg,sender,recipient):
     if recipient.status!='active' or recipient.role!='production_officer' or sender.pk==recipient.pk: raise ValidationError('Select an active production officer.')
     transfer=ProductionTransfer.objects.create(request_key=key,date=date,material=material,bags=bags,weight_kg=measured,sent_by=sender,recipient=recipient)
     _post(material=material,source='clean_store',destination='transit',bags=bags,date=date,actor=sender,kind='production_issue',transfer=transfer)
+    _notify('handover_waiting',actor=sender,sender=sender,receiver=recipient,
+            reference=f'bag_stock:production_transfer:{transfer.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'bags':bags})
     return transfer
 
 @transaction.atomic
@@ -95,6 +120,11 @@ def decide_transfer(*,transfer_id,actor,accept,reason=''):
     _post(material=transfer.material,source='transit',destination='production' if accept else 'clean_store',bags=transfer.bags,date=timezone.localdate(),actor=actor,kind='production_accepted' if accept else 'production_rejected',transfer=transfer)
     transfer.status='accepted' if accept else 'rejected';transfer.decision_by=actor;transfer.decided_at=timezone.now();transfer.rejection_reason='' if accept else reason.strip()
     transfer.save(update_fields=['status','decision_by','decided_at','rejection_reason'])
+    _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
+            sender=transfer.sent_by,receiver=actor,
+            extra_roles=() if accept else ('md',),
+            reference=f'bag_stock:production_transfer:{transfer.pk}',dedupe_suffix=transfer.status,
+            payload={'material':transfer.material,'bags':transfer.bags,'reason':transfer.rejection_reason})
     return transfer
 
 
@@ -126,6 +156,9 @@ def record_milling(*,key,date,material,shift,bags,input_weight_kg,powder_kg,mach
     if stock.kg is not None:
         stock.kg+=powder
         stock.save(update_fields=['kg'])
+    _notify('production_recorded',actor=actor,sender=actor,receiver=actor,extra_roles=('gm',),
+            reference=f'bag_stock:milling_record:{record.pk}',dedupe_suffix='recorded',
+            payload={'material':material,'bags':bags,'shift':shift})
     return record
 
 @transaction.atomic
@@ -147,6 +180,9 @@ def record_packaging(*,key,date,material,shift,powder_used_kg,packs,pack_size_kg
     finished,_=FinishedProductionStock.objects.get_or_create(officer=actor,material=material,pack_size_kg=size)
     finished.packs+=packs;finished.save(update_fields=['packs'])
     FinishedStockEvent.objects.create(material=material,pack_size_kg=size,packs=packs,kind='packaged',recorded_by=actor,occurred_on=date,packaging=record)
+    _notify('finished_recorded',actor=actor,sender=actor,receiver=actor,extra_roles=('gm',),
+            reference=f'bag_stock:packaging_record:{record.pk}',dedupe_suffix='recorded',
+            payload={'material':material,'packs':packs,'pack_size_kg':str(size)})
     return record
 
 
@@ -165,6 +201,9 @@ def send_finished(*,key,date,material,pack_size_kg,packs,recipient,sender):
     obj=FinishedHandover.objects.create(request_key=key,date=date,material=material,pack_size_kg=size,packs=packs,sent_by=sender,recipient=recipient)
     stock.packs-=packs;stock.save(update_fields=['packs'])
     FinishedStockEvent.objects.create(material=material,pack_size_kg=size,packs=packs,kind='sent',recorded_by=sender,occurred_on=date,handover=obj)
+    _notify('handover_waiting',actor=sender,sender=sender,receiver=recipient,
+            reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'packs':packs,'pack_size_kg':str(size)})
     return obj
 
 def _remaining(obj):
@@ -196,6 +235,12 @@ def receive_finished(*,handover_id,actor,key,packs,is_final,reason=''):
     elif obj.status!='disputed':obj.status='accepted' if _remaining(obj)==0 else 'partial'
     if obj.status=='accepted':obj.decision_by=actor;obj.decided_at=timezone.now()
     obj.save(update_fields=['received_packs','status','reason','decision_by','decided_at'])
+    _ev={'accepted':'handover_accepted','partial':'handover_partial','disputed':'handover_disputed'}.get(obj.status)
+    if _ev:
+        _notify(_ev,actor=actor,sender=obj.sent_by,receiver=actor,
+                extra_roles=('md',) if obj.status=='disputed' else (),
+                reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix=f'{obj.status}:{receipt.pk}',
+                payload={'material':obj.material,'packs':obj.packs,'received_packs':obj.received_packs,'reason':obj.reason})
     return receipt
 
 @transaction.atomic
@@ -206,6 +251,9 @@ def flag_finished(*,handover_id,actor,reason):
     if not reason.strip(): raise ValidationError('Enter a reason for review.')
     obj.status='disputed';obj.reason=reason.strip();obj.decision_by=actor;obj.decided_at=timezone.now()
     obj.save(update_fields=['status','reason','decision_by','decided_at'])
+    _notify('needs_review',actor=actor,sender=obj.sent_by,receiver=actor,
+            reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix='flagged',
+            payload={'material':obj.material,'packs':obj.packs,'reason':obj.reason})
     return obj
 
 @transaction.atomic
@@ -221,6 +269,9 @@ def return_finished(*,handover_id,actor,key,packs):
     stock.packs+=packs;stock.save(update_fields=['packs'])
     FinishedStockEvent.objects.create(material=obj.material,pack_size_kg=obj.pack_size_kg,packs=packs,kind='returned',recorded_by=actor,occurred_on=obj.date,handover=obj,goods_return=returned)
     obj.returned_packs+=packs;obj.returned_by=actor;obj.returned_at=timezone.now();obj.save(update_fields=['returned_packs','returned_by','returned_at'])
+    _notify('returns_waiting',actor=actor,sender=obj.sent_by,receiver=obj.recipient,
+            reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix=f'returned:{returned.pk}',
+            payload={'material':obj.material,'packs':obj.packs,'returned_packs':obj.returned_packs})
     return returned
 
 @transaction.atomic
@@ -234,6 +285,10 @@ def resolve_finished(*,handover_id,actor,note):
     obj.status='accepted' if obj.returned_packs==0 else ('returned' if obj.received_packs==0 else 'resolved')
     obj.resolved_by=actor;obj.resolved_at=timezone.now();obj.resolution_note=note.strip()
     obj.save(update_fields=['status','resolved_by','resolved_at','resolution_note'])
+    _notify('handover_accepted',actor=actor,sender=obj.sent_by,receiver=obj.recipient,
+            extra_users=(obj.sent_by,obj.recipient),
+            reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix='resolved',
+            payload={'material':obj.material,'packs':obj.packs,'status':obj.status,'resolution_note':obj.resolution_note})
     return obj
 
 @transaction.atomic
@@ -257,7 +312,12 @@ def record_finished_store_count(*,actor,key,material,pack_size_kg,counted_packs,
     if not isinstance(scope,str) or not scope.strip() or len(scope.strip())>300: raise ValidationError('Describe what was counted.')
     if not isinstance(note,str) or len(note.strip())>1000: raise ValidationError('Note must be at most 1,000 characters.')
     position=FinishedStoreStock.objects.select_for_update().filter(material=material,pack_size_kg=size).first()
-    return FinishedStoreCount.objects.create(request_key=key,material=material,pack_size_kg=size,counted_packs=counted,counted_at=counted_at,scope=scope.strip(),note=note.strip(),recorded_balance=position.packs if position else None,recorded_by=actor)
+    count_obj=FinishedStoreCount.objects.create(request_key=key,material=material,pack_size_kg=size,counted_packs=counted,counted_at=counted_at,scope=scope.strip(),note=note.strip(),recorded_balance=position.packs if position else None,recorded_by=actor)
+    if count_obj.recorded_balance is not None and counted!=count_obj.recorded_balance:
+        _notify('discrepancy',actor=actor,sender=actor,receiver=actor,extra_roles=('gm','md'),
+                reference=f'bag_stock:finished_store_count:{count_obj.pk}',dedupe_suffix='count_difference',
+                payload={'material':material,'counted_packs':counted,'recorded_balance':count_obj.recorded_balance})
+    return count_obj
 
 @transaction.atomic
 def send_sales_goods(*,actor,key,date,material,pack_size_kg,packs,recipient):
@@ -274,6 +334,9 @@ def send_sales_goods(*,actor,key,date,material,pack_size_kg,packs,recipient):
     obj=SalesGoodsHandover.objects.create(request_key=key,date=date,material=material,pack_size_kg=size,packs=packs,sent_by=actor,recipient=recipient)
     stock.packs-=packs;stock.save(update_fields=['packs'])
     SalesGoodsEvent.objects.create(handover=obj,kind='sent',recorded_by=actor)
+    _notify('handover_waiting',actor=actor,sender=actor,receiver=recipient,
+            reference=f'bag_stock:sales_goods_handover:{obj.pk}',dedupe_suffix='waiting',
+            payload={'material':material,'packs':packs,'pack_size_kg':str(size)})
     return obj
 
 @transaction.atomic
@@ -294,6 +357,10 @@ def decide_sales_goods(*,handover_id,actor,accept,reason=''):
     else:obj.status='disputed'
     obj.reason='' if accept else reason.strip();obj.decided_by=actor;obj.decided_at=timezone.now()
     obj.save(update_fields=['status','reason','decided_by','decided_at'])
+    _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
+            sender=obj.sent_by,receiver=actor,extra_roles=() if accept else ('md',),
+            reference=f'bag_stock:sales_goods_handover:{obj.pk}',dedupe_suffix=obj.status,
+            payload={'material':obj.material,'packs':obj.packs,'reason':obj.reason})
     return obj
 
 @transaction.atomic
@@ -307,4 +374,7 @@ def return_sales_goods(*,handover_id,actor):
     SalesGoodsEvent.objects.create(handover=obj,kind='returned',recorded_by=actor)
     obj.status='returned';obj.returned_by=actor;obj.returned_at=timezone.now()
     obj.save(update_fields=['status','returned_by','returned_at'])
+    _notify('returns_waiting',actor=actor,sender=obj.sent_by,receiver=obj.recipient,
+            reference=f'bag_stock:sales_goods_handover:{obj.pk}',dedupe_suffix='returned',
+            payload={'material':obj.material,'packs':obj.packs})
     return obj

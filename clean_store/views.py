@@ -13,7 +13,7 @@ import datetime
 def _get_clean_store_balance(material_type):
     """Clean raw store balance = receipts - issuances + returns (per material type)."""
     receipts = CleanRawReceipt.objects.filter(material_type=material_type).aggregate(total=db_models.Sum('num_bags'))['total'] or 0
-    issued = CleanRawIssuance.objects.filter(material_type=material_type).aggregate(total=db_models.Sum('num_bags'))['total'] or 0
+    issued = CleanRawIssuance.objects.filter(material_type=material_type).exclude(status='rejected').aggregate(total=db_models.Sum('num_bags'))['total'] or 0
     returned = CleanRawReturn.objects.filter(material_type=material_type, status='accepted').aggregate(total=db_models.Sum('num_bags'))['total'] or 0
     return receipts - issued + returned
 
@@ -72,7 +72,7 @@ def dashboard(request):
     })
 
 
-@role_required('store_officer', 'manager', 'md')
+@role_required('store_officer', 'manager', md_read='clean store officer or GM')
 @store_type_required('raw')
 def receive_clean(request):
     """Receive clean bags into store from a cleaning process (handled by Store Officer)."""
@@ -153,7 +153,7 @@ def receive_clean(request):
     })
 
 
-@role_required('store_officer', 'manager', 'md')
+@role_required('store_officer', 'manager', md_read='clean store officer or GM')
 @store_type_required('raw')
 def issue_clean(request):
     """Issue clean bags from store to a production officer."""
@@ -205,7 +205,7 @@ def issue_clean(request):
     })
 
 
-@role_required('store_officer', 'manager', 'md')
+@role_required('store_officer', 'manager', md_read='clean store officer or GM')
 @store_type_required('raw')
 def acknowledge_return(request, return_id):
     """Receive Handshake acknowledgement for returned clean bags from production."""

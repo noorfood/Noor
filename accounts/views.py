@@ -1,6 +1,8 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
-from accounts.models import User
+from accounts.models import User, LoginAttempt
+from datetime import timedelta
+from django.utils import timezone
 from accounts.mixins import get_current_user, role_required
 from audit.utils import log_action
 from django.contrib.auth.password_validation import validate_password
@@ -10,12 +12,67 @@ from django.middleware.csrf import rotate_token
 from django.views.decorators.http import require_POST
 from accounts.session_security import session_fingerprint
 
+
+import logging
+_log=logging.getLogger(__name__)
+def _notify(event,**kw):
+    """Fire a notification; never fail the business action (log + swallow)."""
+    try:
+        from api_v1.notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event,**kw)
+    except Exception:
+        _log.exception("notification failed: %s",event)
+        return None
+
+def _deactivate_devices(user_id):
+    try:
+        from api_v1.notifications import deactivate_user_devices
+        with transaction.atomic():
+            return deactivate_user_devices(user_id)
+    except Exception:
+        _log.exception("device deactivation failed for user %s",user_id)
+        return None
+
+def _staff_changed(actor,staff,action,reference=None,extra_payload=None):
+    _notify('staff_changed',actor=actor,sender=actor,receiver=staff,
+            extra_users=(staff,) if staff is not None else (),extra_roles=('md',),
+            reference=reference or f'accounts:staff:{staff.pk if staff else "deleted"}',
+            dedupe_suffix=f'{action}:{timezone.now().isoformat()}',
+            payload={'action':action,**(extra_payload or {})})
+
+def _security_alert(actor,staff,action,reference):
+    _notify('security_alert',actor=actor,sender=actor,receiver=staff,extra_roles=('md',),
+            reference=reference,dedupe_suffix=f'{action}:{timezone.now().isoformat()}',
+            payload={'action':action})
+
+def _login_lockout_alert(username):
+    day=timezone.localdate().isoformat()
+    _notify('security_alert',actor=None,sender=None,receiver=None,extra_roles=('md',),
+            reference=f'accounts:login_lockout:{username}:{day}',
+            dedupe_suffix=f'{username}:{day}',
+            payload={'action':'login_lockout','username':username,'date':day})
+
 def password_problem(password, user):
+    if len(password or '') < 10:
+        return 'Password must be at least 10 characters.'
+    if (password or '').isdigit():
+        return 'Password cannot be only numbers.'
+    if user is not None and getattr(user, 'username', '') and user.username.lower() in password.lower():
+        return 'Password cannot contain the username.'
     try:
         validate_password(password, user=user)
     except ValidationError as exc:
         return " ".join(exc.messages)
     return None
+
+def _client_ip(request):
+    return (request.META.get('HTTP_X_FORWARDED_FOR','').split(',')[0].strip() or request.META.get('REMOTE_ADDR',''))[:64]
+
+def _login_locked(username, ip):
+    since = timezone.now() - timedelta(minutes=15)
+    return LoginAttempt.objects.filter(username=username, ip_address=ip, success=False, created_at__gte=since).count() >= 5
+
 
 
 
@@ -27,6 +84,11 @@ def login_view(request):
     if request.method == 'POST':
         username = request.POST.get('username', '').strip()
         password = request.POST.get('password', '')
+        ip = _client_ip(request)
+        if _login_locked(username, ip):
+            _login_lockout_alert(username)
+            error = 'Invalid username or password.'
+            return render(request, 'accounts/login.html', {'error': error})
         try:
             user = User.objects.get(username=username, status='active')
             if user.can_login and user.check_password(password):
@@ -34,7 +96,7 @@ def login_view(request):
                 import re
                 if re.fullmatch(r'[0-9a-f]{64}', user.password_hash or ''):
                     user.set_password(password)
-                    user.save(update_fields=['password_hash', 'plain_password'])
+                    user.save(update_fields=['password_hash'])
                 request.session.flush()
                 rotate_token(request)
                 request.session['password_fingerprint'] = session_fingerprint(user)
@@ -45,11 +107,21 @@ def login_view(request):
                 # Store actual identities for Impersonation engine
                 request.session['actual_user_id'] = user.pk
                 request.session['actual_user_role'] = user.role
+                LoginAttempt.objects.create(username=username, ip_address=ip, success=True)
+                LoginAttempt.objects.filter(username=username, ip_address=ip, success=False).delete()
                 log_action(request, user, 'accounts', 'LOGIN', f'User {username} logged in')
+                if user.must_change_password:
+                    return redirect('accounts:change_password')
                 return redirect('dashboard')
             else:
+                LoginAttempt.objects.create(username=username, ip_address=ip, success=False)
+                if _login_locked(username, ip):
+                    _login_lockout_alert(username)
                 error = 'Invalid username or password.'
         except User.DoesNotExist:
+            LoginAttempt.objects.create(username=username, ip_address=ip, success=False)
+            if _login_locked(username, ip):
+                _login_lockout_alert(username)
             error = 'Invalid username or password.'
 
     return render(request, 'accounts/login.html', {'error': error})
@@ -59,6 +131,7 @@ def login_view(request):
 def logout_view(request):
     user = get_current_user(request)
     if user:
+        _deactivate_devices(user.pk)
         log_action(request, user, 'accounts', 'LOGOUT', f'User {user.username} logged out')
     request.session.flush()
     return redirect('login')
@@ -149,6 +222,7 @@ def staff_register(request):
                     new_staff.set_password(password)
                     new_staff.save()
                     log_action(request, user, 'accounts', 'REGISTER_STAFF', f'Registered new staff: {username} ({role})')
+                _staff_changed(user,new_staff,'registered',extra_payload={'role':role,'username':username})
                 messages.success(request, f"Staff '{full_name}' registered successfully.")
                 return redirect('accounts:staff_list')
 
@@ -192,6 +266,7 @@ def staff_edit(request, pk):
             if old_role != role:
                 log_msg += f' (Role changed from {old_role} to {role})'
             log_action(request, user, 'accounts', 'EDIT_STAFF', log_msg)
+            _staff_changed(user,staff,'edited',extra_payload={'role':role,'username':staff.username})
             
             messages.success(request, f"Profile for '{full_name}' updated.")
             return redirect('accounts:staff_list')
@@ -239,8 +314,13 @@ def staff_reset_password(request, pk):
             if not error:
                 with transaction.atomic():
                     staff.set_password(password)
-                    staff.save(update_fields=['password_hash', 'plain_password'])
+                    staff.must_change_password=True
+                    staff.save(update_fields=['password_hash','must_change_password'])
+                    LoginAttempt.objects.filter(username=staff.username).delete()
                     log_action(request, user, 'accounts', 'RESET_PASSWORD', f'Reset password for user: {staff.username}')
+                _staff_changed(user,staff,'password_reset',
+                               extra_payload={'username':staff.username,'must_change_password':True})
+                _security_alert(user,staff,'password_reset',f'accounts:staff:{staff.pk}')
                 messages.success(request, f"Password reset for '{staff.full_name}'.")
                 return redirect('accounts:staff_list')
 
@@ -275,7 +355,12 @@ def staff_action(request, pk):
                 return redirect('accounts:staff_list')
 
             staff.save()
+            if action in ('suspend','dismiss'):
+                _deactivate_devices(staff.pk)
             log_action(request, user, 'accounts', f'STAFF_{action.upper()}', f'{action.title()} user: {staff.username}')
+            _staff_changed(user,staff,action,extra_payload={'username':staff.username,'status':staff.status})
+            if action in ('suspend','dismiss'):
+                _security_alert(user,staff,action,f'accounts:staff:{staff.pk}')
             messages.success(request, f"Staff '{staff.full_name}' is now {staff.get_status_display().lower()}.")
     
     return redirect('accounts:staff_list')
@@ -283,6 +368,45 @@ def staff_action(request, pk):
 
 @role_required('md')
 def staff_delete(request, pk):
+    from django.apps import apps
     from django.http import HttpResponseForbidden
-    return HttpResponseForbidden('Permanent deletion is unavailable.')
+    user=get_current_user(request); staff=get_object_or_404(User,pk=pk)
+    if staff.pk==user.pk: return HttpResponseForbidden('You cannot delete yourself.')
+    if request.method!='POST': return HttpResponseForbidden('Delete requires POST confirmation.')
+    total=0
+    for model in apps.get_models():
+        for f in model._meta.fields:
+            if f.is_relation and f.related_model is User and model is not User:
+                total+=model.objects.filter(**{f.name:staff}).count()
+    if total:
+        return HttpResponseForbidden(f'Cannot delete: {total} linked records. Dismiss or suspend instead.')
+    name=staff.full_name; deleted_pk=staff.pk; deleted_username=staff.username; staff.delete()
+    _notify('staff_changed',actor=user,sender=user,receiver=None,extra_roles=('md',),
+            reference=f'accounts:staff:{deleted_pk}',dedupe_suffix='deleted',
+            payload={'action':'deleted','username':deleted_username})
+    log_action(request,user,'accounts','STAFF_DELETED',f'Deleted zero-record staff account: {name}')
+    messages.success(request,'Staff account deleted.')
+    return redirect('accounts:staff_list')
 
+def change_password_view(request):
+    user = get_current_user(request)
+    if not user:
+        return redirect('login')
+    error = None
+    if request.method == 'POST':
+        password = request.POST.get('password', '')
+        confirm = request.POST.get('confirm_password', '')
+        if password != confirm:
+            error = 'Passwords do not match.'
+        else:
+            error = password_problem(password, user)
+            if not error:
+                with transaction.atomic():
+                    user.set_password(password)
+                    user.must_change_password = False
+                    user.save(update_fields=['password_hash', 'must_change_password'])
+                    log_action(request, user, 'accounts', 'CHANGE_PASSWORD', f'User {user.username} changed password')
+                request.session.flush()
+                messages.success(request, 'Password changed. Please log in again.')
+                return redirect('login')
+    return render(request, 'accounts/change_password.html', {'current_user': user, 'error': error})

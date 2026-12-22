@@ -65,11 +65,8 @@ class DirectSalePartialTests(TestCase):
         self.assertEqual(sale.customer_phone, '08031234567')
         self.assertEqual(sale.customer_location, 'Kano')
         self.assertEqual(sale.date, timezone.localdate())
-        # Not outstanding until the MD confirms it.
-        resp = self.client_gm.get(reverse('sales:outstanding_balances'))
-        self.assertNotContains(resp, 'Amina')
-        sale.status = 'confirmed'
-        sale.save()
+        # Counts immediately when GM records it; MD confirms money, not sale.
+        self.assertEqual(sale.status, 'confirmed')
         resp = self.client_gm.get(reverse('sales:outstanding_balances'))
         self.assertContains(resp, 'Amina')
         self.assertContains(resp, '11000')

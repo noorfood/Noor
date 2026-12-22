@@ -2,6 +2,8 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.db.models import Sum
 from accounts.mixins import get_current_user, role_required, store_type_required
+from accounts.models import User
+from decimal import Decimal
 from audit.utils import log_action
 from procurement.models import RawMaterialReceipt, RawMaterialIssuance, CleaningLossConfig
 import datetime
@@ -134,13 +136,13 @@ def issue_raw(request):
                         from pricing.models import CleaningCostConfig, OperationalExpense
                         cost_config = CleaningCostConfig.get_active_config(material_type, date_val)
                         if cost_config and cost_config.cleaning_cost_per_bag > 0:
-                            cleaning_amt = float(cost_config.cleaning_cost_per_bag) * num_bags_issued
+                            cleaning_amt = Decimal(cost_config.cleaning_cost_per_bag) * num_bags_issued
                             OperationalExpense.objects.create(
                                 date=date_val,
                                 description=f"Automated: Cleaning Fee for {num_bags_issued} bags of {material_type.title()}",
                                 amount=cleaning_amt,
                                 notes=f"Generated from Raw Issuance #{issuance.pk} to {issued_to_name}",
-                                recorded_by=user if user.role == 'md' else User.objects.filter(role='md').first()
+                                recorded_by=user
                             )
                     except Exception as exp_err:
                         print(f"Failed to record auto-expense: {str(exp_err)}")

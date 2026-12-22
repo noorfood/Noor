@@ -1,0 +1,3 @@
+{% extends 'rebuild/base.html' %}{% block content %}<h1>Master records: {{ kind }}</h1>
+<form method="post">{% csrf_token %}<input name="name" required placeholder="Name"><input name="phone" placeholder="Phone"><input name="state" placeholder="State"><button>Add / find by phone</button></form>
+<ul>{% for r in records %}<li>{{ r.name }} {{ r.phone }}</li>{% empty %}<li>No records</li>{% endfor %}</ul>{% endblock %}

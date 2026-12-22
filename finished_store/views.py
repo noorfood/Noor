@@ -179,7 +179,7 @@ def issue_fg(request):
     })
 
 
-@role_required('store_officer', 'md')
+@role_required('store_officer', md_read='finished store officer')
 @store_type_required('finished')
 def create_sm_collection(request):
     """
@@ -309,7 +309,7 @@ def acknowledge_return(request, return_id):
     return redirect('finished_store:list')
 
 
-@role_required('store_officer', 'md', 'manager')
+@role_required('store_officer', 'manager', md_read='finished store officer or GM')
 @store_type_required('finished')
 def acknowledge_issuance(request, issuance_id):
     """

@@ -9,6 +9,28 @@ from accounts.models import User
 import datetime
 
 
+
+import logging
+_log=logging.getLogger(__name__)
+def _notify(event,**kw):
+    """Fire a notification; never fail the business action (log + swallow)."""
+    try:
+        from django.db import transaction
+        from api_v1.notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event,**kw)
+    except Exception:
+        _log.exception("notification failed: %s",event)
+        return None
+
+def _config_changed(user,reference,payload):
+    # MD receipt: the MD who set it gets the confirmation (incl. set-cost).
+    # Cost values are never put in the payload/body.
+    from django.utils import timezone as _tz
+    _notify('config_changed',actor=user,sender=user,receiver=user,extra_users=(user,),
+            extra_roles=('md',),reference=reference,
+            dedupe_suffix=f'set:{_tz.now().isoformat()}',payload=payload)
+
 COMMISSION_CHANNEL_CHOICES = [
     ('sales_team', 'Sales Team'),
 ]
@@ -76,6 +98,8 @@ def new_price(request):
                         ds.save(update_fields=['unit_price', 'total_sale_value'])
                         updated_count += 1
 
+                _config_changed(user,f'pricing:price_config:{price.pk}',
+                                {'kind':'price','channel':channel,'material':material_type,'product_size':product_size})
                 log_action(request, user, 'pricing', 'SET_PRICE',
                            f'Price: {channel}/{material_type}/{product_size} = ₦{price_per_unit} from {effective_from}. Auto-updated {updated_count} records.',
                            'PriceConfig', price.pk)
@@ -134,6 +158,8 @@ def new_commission(request):
                     product_size=product_size, commission_pct=commission_pct,
                     effective_from=effective_from, created_by=user, notes=notes,
                 )
+                _config_changed(user,f'pricing:commission_config:{cfg.pk}',
+                                {'kind':'commission','channel':channel,'material':material_type,'product_size':product_size})
                 log_action(request, user, 'pricing', 'SET_COMMISSION',
                            f'Commission: {channel}/{material_type}/{product_size} = {commission_pct}% from {effective_from}',
                            'CommissionConfig', cfg.pk)
@@ -195,6 +221,14 @@ def new_target(request):
                     week=week, target_type=target_type,
                     defaults={'target_qty': target_qty, 'created_by': user, 'notes': notes},
                 )
+                _config_changed(user,f'pricing:sales_target:{obj.pk}',
+                                {'kind':'target','sales_manager_id':sm.pk,'target_qty':target_qty})
+                from django.utils import timezone as _tz
+                _notify('target_progress',actor=user,sender=user,receiver=sm,extra_users=(sm,),
+                        reference=f'pricing:sales_target:{obj.pk}',
+                        dedupe_suffix=f'set:{_tz.now().isoformat()}',
+                        payload={'target_qty':target_qty,'material':material_type,'target_type':target_type,
+                                 'month':month,'week':week,'year':year})
                 log_action(request, user, 'pricing', 'SET_TARGET',
                            f'Target: {sm.full_name} | {material_type}/{product_size} | {target_type} {week or month}/{year} = {target_qty} sacks',
                            'SalesTarget', obj.pk)
@@ -255,6 +289,14 @@ def new_expense(request):
                     notes=notes,
                     recorded_by=user,
                 )
+                if amount>50000:
+                    _notify('expense_approval_needed',actor=user,sender=user,receiver=None,
+                            extra_roles=('md',),reference=f'pricing:expense:{exp.pk}',
+                            dedupe_suffix='approval',payload={'amount':str(amount),'description':description})
+                else:
+                    _notify('team_event',actor=user,sender=user,receiver=None,
+                            extra_roles=('gm',),reference=f'pricing:expense:{exp.pk}',
+                            dedupe_suffix='recorded',payload={'amount':str(amount),'description':description})
                 log_action(request, user, 'pricing', 'NEW_EXPENSE',
                            f'Recorded expense: {description} | \u20a6{amount:,.0f}',
                            'OperationalExpense', exp.pk)
@@ -312,6 +354,7 @@ def new_packaging_cost(request):
                     created_by=user,
                     notes=notes,
                 )
+                _config_changed(user,f'pricing:packaging_cost:{cost.pk}',{'kind':'packaging_cost'})
                 log_action(request, user, 'pricing', 'SET_PACKAGING_COST',
                            f'Set Packaging Costs (Global): Sack=₦{cost_per_sack}, Nylon=₦{nylon_cost_per_piece}',
                            'PackagingCostConfig', cost.pk)
@@ -357,6 +400,8 @@ def new_cleaning_cost(request):
                     created_by=user,
                     notes=notes,
                 )
+                _config_changed(user,f'pricing:cleaning_cost:{cost.pk}',
+                                {'kind':'cleaning_cost','material':material_type})
                 log_action(request, user, 'pricing', 'SET_CLEANING_COST',
                            f'Set Cleaning Cost for {material_type}: ₦{cleaning_cost_per_bag}',
                            'CleaningCostConfig', cost.pk)
@@ -409,6 +454,7 @@ def new_labour_cost(request):
                     b.save()
                 updated_count = updated_batches.count()
 
+                _config_changed(user,f'pricing:labour_cost:{cost.pk}',{'kind':'labour_cost'})
                 log_action(request, user, 'pricing', 'SET_LABOUR_COST',
                            f'Set Labour Cost (Global): ₦{labour_cost_per_sack}. Auto-updated {updated_count} milling records.',
                            'LabourCostConfig', cost.pk)

@@ -1,0 +1,505 @@
+"""Notification core: event matrix, recipient resolution, dedupe, push.
+
+One entry point for every business event: :func:`notify_event`. Callers name
+the event and the people involved (``actor``/``sender``/``receiver``); the
+:data:`MATRIX` decides who else must hear about it. Design rules:
+
+* Recipient intent: the *receiver* is told something is waiting for them;
+  the *sender* is told the outcome. The MD is told about review / dispute /
+  correction / damaged decisions, credit overrides, expense approvals,
+  config, staff and merge changes, backup, security, confirmed money and
+  other major events. The GM is told about money waiting, warehouse
+  verification, cleaning count differences, discrepancies and the daily
+  cash reminder. Role events go to the named store/production/sales roles.
+  Nobody unrelated is notified.
+* ``critical`` events (confirm / review / security / config and the other
+  MD-decision events) cannot be switched off by a
+  :class:`~api_v1.models.NotificationPreference`; non-critical categories
+  can be disabled per user.
+* Push text is ALWAYS the generic matrix title/body: no amounts, no names,
+  nothing from ``payload`` -- a lock screen must not leak business data.
+  The in-app row may carry the caller's title/body and the reference.
+  Push ``data`` is only ``{event, reference, screen, deep_link,
+  notification_id}``, all strings.
+* Dedupe: ``event_key = "<event>:<reference>:<dedupe_suffix>"`` (trimmed to
+  200 chars) is unique per user, so replaying the same event creates no
+  second row and sends no second push. Repeatable events (reminders,
+  test push) must pass a distinct ``dedupe_suffix`` per occurrence.
+* Inactive (suspended/dismissed) and missing users are skipped silently.
+* Push goes only to the recipient's own *active* devices. Transport is
+  injectable (``transport=`` argument, else
+  ``settings.NOOR_PUSH_TRANSPORT`` object/callable, else FCM from env --
+  see ``sync_push_storage.resolve_push_transport``). Outcomes land on
+  ``Notification.push_status``: ``sent|not_configured|no_device|failed``.
+  The in-app row exists regardless; polling is the fallback.
+"""
+from django.db import IntegrityError, transaction
+
+from .models import Device, Notification, NotificationPreference
+from .sync_push_storage import PushNotConfigured, resolve_push_transport
+
+__all__ = [
+    "MATRIX", "EVENT_MATRIX", "ROLE_TOKENS",
+    "users_for_role", "notify_event", "notify_user", "notify_roles",
+    "register_device", "unregister_device", "deactivate_user_devices",
+]
+
+#: Recipient tokens usable in MATRIX entries.
+ROLE_TOKENS = ("actor", "sender", "receiver", "md", "gm", "raw_store",
+               "production", "finished_store", "sales_manager")
+
+
+def _e(recipients, critical, category, title, body, screen):
+    return {"recipients": list(recipients), "critical": bool(critical),
+            "category": category, "title": title, "body": body,
+            "screen": screen}
+
+
+# Titles/bodies are deliberately generic: no amounts, no names, ever.
+MATRIX = {
+    # -- Handovers: receiver waits, sender hears the outcome ---------------
+    "handover_waiting": _e(
+        ["receiver"], True, "handover", "Handover waiting",
+        "A handover is waiting for your confirmation.", "handover_detail"),
+    "handover_accepted": _e(
+        ["sender"], False, "handover", "Handover accepted",
+        "Your handover was accepted.", "handover_detail"),
+    "handover_partial": _e(
+        ["sender", "gm", "md"], True, "handover", "Handover partly accepted",
+        "A handover was only partly accepted and needs review.",
+        "handover_detail"),
+    "handover_disputed": _e(
+        ["sender", "gm", "md"], True, "handover", "Handover disputed",
+        "A handover is disputed and needs a decision.", "handover_detail"),
+    # -- Review / corrections: MD decides, requester hears the outcome -----
+    "needs_review": _e(
+        ["md", "gm"], True, "review", "Item needs review",
+        "An item is waiting for review.", "review_queue"),
+    "correction_requested": _e(
+        ["md", "gm"], True, "review", "Correction requested",
+        "A correction was requested and needs a decision.",
+        "correction_detail"),
+    "correction_decided": _e(
+        ["sender", "actor"], False, "review", "Correction decided",
+        "A correction request was decided.", "correction_detail"),
+    # -- Money: receiver + GM while waiting, sender + MD when confirmed ----
+    "money_waiting": _e(
+        ["receiver", "gm"], True, "money", "Money waiting",
+        "Money is waiting for confirmation.", "money_detail"),
+    "money_confirmed": _e(
+        ["sender", "md"], True, "money", "Money confirmed",
+        "Money was confirmed.", "money_detail"),
+    "money_disputed": _e(
+        ["sender", "gm", "md"], True, "money", "Money disputed",
+        "Money is disputed and needs a decision.", "money_detail"),
+    "direct_sale_recorded": _e(
+        ["actor", "gm", "md"], False, "sales",
+        "Direct sale recorded", "A direct sale was recorded.",
+        "direct_sale_detail"),
+    "direct_sale_money_confirmed": _e(
+        ["sender", "gm", "md"], True, "money",
+        "Direct sale money confirmed",
+        "Direct sale money was confirmed.", "direct_sale_detail"),
+    # -- Warehouse / cleaning ----------------------------------------------
+    "warehouse_waiting_verification": _e(
+        ["gm"], True, "warehouse", "Warehouse verification waiting",
+        "A warehouse record is waiting for verification.",
+        "warehouse_verification"),
+    "warehouse_verified": _e(
+        ["sender", "gm", "md"], False, "warehouse", "Warehouse verified",
+        "A warehouse record was verified.", "warehouse_verification"),
+    "warehouse_not_verified": _e(
+        ["sender", "gm", "md"], True, "warehouse",
+        "Warehouse not verified",
+        "A warehouse record was not verified and needs review.",
+        "warehouse_verification"),
+    "cleaning_return_waiting": _e(
+        ["receiver"], True, "cleaning", "Cleaning return waiting",
+        "A cleaning return is waiting for your confirmation.",
+        "cleaning_detail"),
+    "cleaning_count_difference": _e(
+        ["sender", "receiver", "gm"], True, "cleaning",
+        "Cleaning count difference",
+        "A cleaning count difference needs review.", "cleaning_detail"),
+    # -- Stock / production --------------------------------------------------
+    "bran_event": _e(
+        ["receiver", "gm"], False, "stock", "Bran event",
+        "A bran movement was recorded.", "stock"),
+    "stock_warning": _e(
+        ["receiver", "gm"], False, "stock",
+        "Stock warning", "Stock needs attention.", "stock"),
+    "production_recorded": _e(
+        ["gm", "finished_store"], False, "production",
+        "Production recorded", "Production was recorded.", "production"),
+    "finished_recorded": _e(
+        ["receiver", "gm"], False, "production",
+        "Finished goods recorded", "Finished goods were recorded.",
+        "finished_goods"),
+    "returns_waiting": _e(
+        ["receiver"], False, "returns", "Returns waiting",
+        "Returns are waiting to be received.", "returns"),
+    "damaged_decision_needed": _e(
+        ["md", "gm"], True, "returns", "Damaged goods decision needed",
+        "Damaged goods are waiting for a decision.", "damaged"),
+    # -- Team / targets / commission ----------------------------------------
+    "team_event": _e(
+        ["actor", "gm", "md"], False, "team", "Team update",
+        "There is a team update.", "team"),
+    "target_progress": _e(
+        ["receiver"], False, "target", "Target progress",
+        "Target progress was updated.", "targets"),
+    "target_reached": _e(
+        ["receiver", "gm", "md"], False, "target",
+        "Target reached", "A target was reached.", "targets"),
+    "commission_statement_ready": _e(
+        ["receiver"], False, "commission",
+        "Commission statement ready",
+        "A commission statement is ready.", "commission"),
+    "commission_payable": _e(
+        ["receiver", "gm", "md"], True, "commission",
+        "Commission payable", "Commission is payable.", "commission"),
+    # -- Credit / customers ---------------------------------------------------
+    "credit_warning": _e(
+        ["actor", "gm"], False, "credit", "Credit warning",
+        "A credit limit needs attention.", "credit"),
+    "credit_blocked": _e(
+        ["actor", "gm", "md"], True, "credit",
+        "Credit blocked", "Credit was blocked.", "credit"),
+    "credit_override_requested": _e(
+        ["md", "gm"], True, "credit", "Credit override requested",
+        "A credit override was requested and needs a decision.", "credit"),
+    "customer_overdue": _e(
+        ["receiver", "gm"], False, "customer",
+        "Customer overdue", "A customer payment is overdue.", "customers"),
+    # -- Expenses / cash / discrepancy ---------------------------------------
+    "expense_approval_needed": _e(
+        ["md", "gm"], True, "expense", "Expense approval needed",
+        "An expense is waiting for approval.", "expenses"),
+    "expense_decided": _e(
+        ["actor", "sender"], False, "expense", "Expense decided",
+        "An expense request was decided.", "expenses"),
+    "daily_cash_reminder": _e(
+        ["actor", "gm"], False, "cash", "Daily cash reminder",
+        "Please complete the daily cash record.", "daily_cash"),
+    "discrepancy": _e(
+        ["gm", "md"], True, "discrepancy", "Discrepancy found",
+        "A discrepancy needs review.", "discrepancy_detail"),
+    # -- Admin / system: MD owns config, staff, merge, backup, security -----
+    "config_changed": _e(
+        ["md", "gm"], True, "config", "Settings changed",
+        "A cost, price, commission, target or threshold setting changed.",
+        "settings"),
+    "staff_changed": _e(
+        ["md", "gm"], True, "staff", "Staff record changed",
+        "A staff record changed.", "staff"),
+    "merge_suggestion": _e(
+        ["md", "gm"], True, "review", "Merge suggestion",
+        "A possible duplicate record needs review.", "merge_suggestions"),
+    "backup_due": _e(
+        ["md", "gm"], False, "system", "Backup due",
+        "A backup is due.", "backup"),
+    "backup_result": _e(
+        ["md", "gm"], False, "system", "Backup result",
+        "A backup finished. Check the result.", "backup"),
+    "security_alert": _e(
+        ["md", "gm"], True, "security", "Security alert",
+        "A security event needs attention.", "security"),
+    "ageing_reminder": _e(
+        ["actor", "gm"], True, "ageing", "Ageing reminder",
+        "An old item still needs attention.", "ageing"),
+    "ageing_escalation": _e(
+        ["actor", "gm", "md"], True, "ageing", "Ageing escalation",
+        "An old item was escalated and needs a decision.", "ageing"),
+    "test_push": _e(
+        ["actor"], False, "system", "Test notification",
+        "This is a test notification.", "notifications"),
+}
+
+EVENT_MATRIX = MATRIX
+
+_ROLE_FILTERS = {
+    "md": {"role": "md"},
+    "managing_director": {"role": "md"},
+    "gm": {"role": "manager"},
+    "manager": {"role": "manager"},
+    "general_manager": {"role": "manager"},
+    "raw_store": {"role": "store_officer", "store_type": "raw"},
+    "raw": {"role": "store_officer", "store_type": "raw"},
+    "finished_store": {"role": "store_officer", "store_type": "finished"},
+    "finished": {"role": "store_officer", "store_type": "finished"},
+    "production": {"role": "production_officer"},
+    "production_officer": {"role": "production_officer"},
+    "sales_manager": {"role": "sales_manager"},
+}
+
+
+def users_for_role(role_key):
+    """Active ``accounts.User`` list for a role token.
+
+    ``md`` -> role md; ``gm``/``manager`` -> role manager; ``raw_store`` /
+    ``finished_store`` -> store_officer with that store_type; ``production``
+    -> production_officer; ``sales_manager`` -> sales_manager. Only
+    ``status='active'`` users. Unknown token raises ``ValueError``.
+    Tokens are case-insensitive.
+    """
+    if isinstance(role_key, str):
+        role_key = role_key.strip().lower()
+    try:
+        filters = _ROLE_FILTERS[role_key]
+    except (KeyError, TypeError):
+        raise ValueError(f"unknown role token: {role_key!r}") from None
+    from accounts.models import User
+    return list(User.objects.filter(status="active", **filters).order_by("id"))
+
+
+def _uid_of(user):
+    """User object or int id -> int id; None -> None."""
+    if user is None:
+        return None
+    uid = getattr(user, "pk", user)
+    if isinstance(uid, str) and uid.strip().isdigit():
+        uid = int(uid.strip())
+    if isinstance(uid, bool) or not isinstance(uid, int):
+        raise ValueError("user must be a user object with an integer pk or an int id")
+    return uid
+
+
+def _active_ids(ids):
+    """Subset of ids that are existing, active accounts.User rows."""
+    ids = [i for i in dict.fromkeys(ids) if i is not None]
+    if not ids:
+        return set()
+    from accounts.models import User
+    return set(User.objects.filter(pk__in=ids, status="active")
+               .values_list("pk", flat=True))
+
+
+def _resolve_recipient_ids(entry, actor, sender, receiver,
+                           extra_users, extra_roles, only_users):
+    """Ordered, deduped recipient ids (active users only)."""
+    if only_users is not None:
+        # Targeted helpers: matrix supplies metadata, not recipients.
+        ids = [_uid_of(u) for u in only_users]
+    else:
+        named = {"actor": actor, "sender": sender, "receiver": receiver}
+        ids = []
+        for token in entry["recipients"]:
+            if token in named:
+                uid = _uid_of(named[token])
+                if uid is not None:
+                    ids.append(uid)
+            else:
+                ids.extend(u.pk for u in users_for_role(token))
+    ids.extend(_uid_of(u) for u in (extra_users or ()))
+    for role in (extra_roles or ()):
+        ids.extend(u.pk for u in users_for_role(role))
+    ids = [i for i in dict.fromkeys(ids) if i is not None]
+    active = _active_ids(ids)
+    return [i for i in ids if i in active]
+
+
+def notify_event(event, *, actor=None, sender=None, receiver=None,
+                 reference="", title=None, body=None, deep_link="",
+                 screen="", payload=None, extra_users=(), extra_roles=(),
+                 dedupe_suffix="", transport=None, _only_users=None):
+    """Notify everyone the matrix says must hear about ``event``.
+
+    ``actor``/``sender``/``receiver``/``extra_users`` accept user objects or
+    int ids; ``extra_roles`` accepts role tokens (see
+    :func:`users_for_role`). Returns the list of ``Notification`` rows
+    (newly created plus already-existing deduped ones), in recipient order.
+    Users skipped by a disabled non-critical preference, or inactive/missing
+    users, get no row and are not returned.
+
+    Push is attempted only for newly created rows, only to that user's
+    active devices, with the generic matrix title/body. ``title``/``body``
+    override the in-app text only.
+    """
+    try:
+        entry = MATRIX[event]
+    except (KeyError, TypeError):
+        raise ValueError(f"unknown notification event: {event!r}") from None
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError("payload must be a dict or None")
+    reference = "" if reference is None else str(reference)
+    event_key = f"{event}:{reference}:{dedupe_suffix or ''}"[:200]
+    eff_screen = (screen or entry["screen"])[:120]
+    eff_deep_link = str(deep_link or "")[:300]
+    eff_title = (title or entry["title"])[:255]
+    if body is not None:
+        eff_body = str(body)
+    else:
+        eff_body = entry["body"]
+        if reference:
+            eff_body += f" Reference: {reference}."
+
+    recipient_ids = _resolve_recipient_ids(
+        entry, actor, sender, receiver, extra_users, extra_roles, _only_users)
+    if not recipient_ids:
+        return []
+
+    if not entry["critical"]:
+        disabled = set(NotificationPreference.objects.filter(
+            user_id__in=recipient_ids, category=entry["category"],
+            enabled=False).values_list("user_id", flat=True))
+        recipient_ids = [i for i in recipient_ids if i not in disabled]
+        if not recipient_ids:
+            return []
+
+    rows, created_rows = [], []
+    for uid in recipient_ids:
+        defaults = {
+            "title": eff_title, "body": eff_body, "kind": event[:60],
+            "reference": reference[:80], "category": entry["category"],
+            "deep_link": eff_deep_link, "screen": eff_screen,
+            "payload": dict(payload or {}),
+        }
+        try:
+            with transaction.atomic():
+                row, created = Notification.objects.get_or_create(
+                    user_id=uid, event_key=event_key, defaults=defaults)
+        except IntegrityError:  # concurrent replay won the race
+            row = Notification.objects.get(user_id=uid, event_key=event_key)
+            created = False
+        rows.append(row)
+        if created:
+            created_rows.append(row)
+
+    if created_rows:
+        _push_created(event, entry, created_rows, reference,
+                      eff_screen, eff_deep_link, transport)
+    return rows
+
+
+def _push_created(event, entry, created_rows, reference, screen,
+                  deep_link, transport):
+    """Best-effort push for newly created rows; sets push_status on each."""
+    try:
+        resolved = resolve_push_transport(transport)
+    except PushNotConfigured:
+        for row in created_rows:
+            _set_push_status(row, "not_configured")
+        return
+    for row in created_rows:
+        tokens = list(Device.objects.filter(user_id=row.user_id,
+                                            is_active=True)
+                      .exclude(push_token="")
+                      .exclude(push_token__isnull=True)
+                      .values_list("push_token", flat=True))
+        tokens = list(dict.fromkeys(t for t in tokens if t and t.strip()))
+        if not tokens:
+            _set_push_status(row, "no_device")
+            continue
+        data = {"event": str(event), "reference": str(reference),
+                "screen": str(screen), "deep_link": str(deep_link),
+                "notification_id": str(row.pk)}
+        sent = 0
+        not_configured = False
+        for token in tokens:
+            try:
+                # Generic matrix text only: never payload amounts/names,
+                # never the caller's in-app title/body.
+                resolved.send(token, entry["title"], entry["body"], data)
+                sent += 1
+            except PushNotConfigured:
+                not_configured = True
+                break
+            except Exception:
+                continue
+        if not_configured:
+            _set_push_status(row, "not_configured")
+        else:
+            _set_push_status(row, "sent" if sent else "failed")
+
+
+def _set_push_status(row, status):
+    if row.push_status != status:
+        row.push_status = status
+        row.save(update_fields=["push_status"])
+
+
+def notify_user(user_or_id, event, **kw):
+    """Notify exactly one user about ``event`` (matrix metadata, critical /
+    preference / dedupe / push rules still apply; matrix recipients do not).
+    ``extra_users``/``extra_roles`` in ``kw`` add further targeted users."""
+    return notify_event(event, _only_users=[user_or_id], **kw)
+
+
+def notify_roles(roles, event, **kw):
+    """Notify exactly the active users in ``roles`` about ``event`` (matrix
+    metadata and rules apply; matrix recipients do not)."""
+    users = []
+    for role in roles:
+        users.extend(users_for_role(role))
+    return notify_event(event, _only_users=users, **kw)
+
+
+# --------------------------------------------------------------------------
+# Device registration / rotation (shared phones: own-login only)
+# --------------------------------------------------------------------------
+
+def register_device(user, device_id, push_token="", platform=""):
+    """Register/refresh ``user``'s device and return the ``Device`` row.
+
+    Token rotation: a non-empty ``push_token`` is removed from every other
+    device row holding it (another user on a shared phone, or a stale row
+    for this user) and those rows are deactivated, so a push token only
+    ever reaches the user who most recently logged in with it. An empty
+    ``push_token``/``platform`` leaves the stored value untouched.
+    """
+    uid = _uid_of(user)
+    if uid is None:
+        raise ValueError("user is required")
+    device_id = str(device_id or "").strip()
+    if not device_id:
+        raise ValueError("device_id is required")
+    push_token = str(push_token or "").strip()
+    platform = str(platform or "").strip()
+    with transaction.atomic():
+        if push_token:
+            Device.objects.filter(push_token=push_token).exclude(
+                user_id=uid, device_id=device_id).update(
+                    push_token="", is_active=False)
+        device, _created = Device.objects.get_or_create(
+            user_id=uid, device_id=device_id)
+        updates = []
+        if push_token and device.push_token != push_token:
+            device.push_token = push_token
+            updates.append("push_token")
+        if platform and device.platform != platform:
+            device.platform = platform
+            updates.append("platform")
+        if not device.is_active:
+            device.is_active = True
+            updates.append("is_active")
+        if updates:
+            device.save(update_fields=updates + ["last_seen_at"])
+    return device
+
+
+def unregister_device(user, device_id=None, push_token=None):
+    """Deactivate ``user``'s device(s) and clear their push tokens.
+
+    Matches by ``device_id`` and/or ``push_token``; with neither, all of the
+    user's devices are unregistered. Returns how many rows were updated.
+    """
+    uid = _uid_of(user)
+    if uid is None:
+        raise ValueError("user is required")
+    qs = Device.objects.filter(user_id=uid)
+    if device_id is not None:
+        qs = qs.filter(device_id=str(device_id))
+    if push_token is not None:
+        qs = qs.filter(push_token=str(push_token))
+    return qs.update(push_token="", is_active=False)
+
+
+def deactivate_user_devices(user_id):
+    """Logout: deactivate all of the user's devices (tokens kept, so a
+    later ``register_device`` on re-login reactivates them; push already
+    skips inactive devices). Returns how many rows were updated."""
+    uid = _uid_of(user_id)
+    if uid is None:
+        raise ValueError("user_id is required")
+    return Device.objects.filter(user_id=uid, is_active=True).update(
+        is_active=False)

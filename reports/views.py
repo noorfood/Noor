@@ -92,7 +92,7 @@ def dashboard_legacy(request):
         md_metrics[mat]['issued'] = iss_qs.aggregate(t=Sum('qty_issued'))['t'] or 0
 
         # 4. Sold - Filtered
-        sm_res_qs = SalesResult.objects.filter(material_type=mat)
+        sm_res_qs = SalesResult.objects.filter(is_corrected=False, material_type=mat)
         if date_from_obj: sm_res_qs = sm_res_qs.filter(date__gte=date_from_obj)
         if date_to_obj:   sm_res_qs = sm_res_qs.filter(date__lte=date_to_obj)
         sm_sold_eq = float(sum(r.equivalent_sacks_sold for r in sm_res_qs))
@@ -126,8 +126,8 @@ def dashboard_legacy(request):
             m_coll_all = SalesManagerCollection.objects.filter(sales_manager=sm, material_type='maize', status='accepted').aggregate(t=Sum('total_value'))['t'] or 0
             w_coll_all = SalesManagerCollection.objects.filter(sales_manager=sm, material_type='wheat', status='accepted').aggregate(t=Sum('total_value'))['t'] or 0
             
-            m_comm_all = SalesResult.objects.filter(recorded_by=sm, material_type='maize').aggregate(t=Sum('commission_amount'))['t'] or 0
-            w_comm_all = SalesResult.objects.filter(recorded_by=sm, material_type='wheat').aggregate(t=Sum('commission_amount'))['t'] or 0
+            m_comm_all = SalesResult.objects.filter(is_corrected=False, recorded_by=sm, material_type='maize').aggregate(t=Sum('commission_amount'))['t'] or 0
+            w_comm_all = SalesResult.objects.filter(is_corrected=False, recorded_by=sm, material_type='wheat').aggregate(t=Sum('commission_amount'))['t'] or 0
             
             m_net_owed_all = float(m_coll_all) - float(m_comm_all)
             w_net_owed_all = float(w_coll_all) - float(w_comm_all)
@@ -873,7 +873,7 @@ def company_flow(request):
         coll_val = sum(c.total_value for c in maize_coll) + sum(c.total_value for c in wheat_coll)
         
         # Real Sold (Promoter level)
-        res_qs = _filter_date(SalesResult.objects.filter(recorded_by=sm))
+        res_qs = _filter_date(SalesResult.objects.filter(is_corrected=False, recorded_by=sm))
         sold_eq = float(sum(r.equivalent_sacks_sold for r in res_qs))
         res_val = res_qs.aggregate(t=Sum('gross_value'))['t'] or 0
 
@@ -1047,7 +1047,7 @@ def md_insights(request):
     sp_ranks = []
     for sp in all_sps:
         issued_qs = SalesDistributionRecord.objects.filter(sales_person=sp)
-        res_qs = SalesResult.objects.filter(sales_person=sp)
+        res_qs = SalesResult.objects.filter(is_corrected=False, sales_person=sp)
         
         if date_from_obj:
             issued_qs = issued_qs.filter(date__gte=date_from_obj)
@@ -1126,7 +1126,7 @@ def md_insights(request):
     this_month = today.month
     
     current_month_colls = SalesManagerCollection.objects.filter(status='accepted', date__year=this_year, date__month=this_month)
-    current_month_sales = SalesResult.objects.filter(date__year=this_year, date__month=this_month)
+    current_month_sales = SalesResult.objects.filter(is_corrected=False, date__year=this_year, date__month=this_month)
     
     weeks_list = ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5']
     weekly_chart_data = {w: {'colls': 0, 'sales': 0} for w in weeks_list}

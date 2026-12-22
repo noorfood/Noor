@@ -20,5 +20,7 @@ urlpatterns = [
     path('audit/', include('audit.urls', namespace='audit')),
     path('reports/', include('reports.urls', namespace='reports')),
     path('admin/', admin.site.urls),
-    path('data-explorer/', include('data_explorer.urls', namespace='data_explorer')),
+    path('', include('api_v1.urls')),
+    path('masterdata/', include('masterdata.urls')),
+    path('receipts/', include('ledger.urls')),
 ]

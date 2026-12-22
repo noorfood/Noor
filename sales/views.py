@@ -256,7 +256,7 @@ def dashboard(request):
         # profit — these are the handover obligation.
         from commerce.models import ReportedSale
         from reconciliation.models import MoneyReceipt
-        handover_total = SalesResult.objects.filter(recorded_by=user).aggregate(t=Sum('amount_returned'))['t'] or 0
+        handover_total = SalesResult.objects.filter(is_corrected=False, recorded_by=user).aggregate(t=Sum('amount_returned'))['t'] or 0
         remittance_total = MoneyReceipt.objects.filter(sales_manager=user).aggregate(t=Sum('cash_received') + Sum('transfer_received'))['t'] or 0
         money_from_team = float(handover_total) + float(remittance_total)
         money_paid = float(SalesManagerPayment.objects.filter(sales_manager=user, status='confirmed').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
@@ -375,7 +375,7 @@ def sm_report(request):
     maize_holding = get_sm_goods_holding(sm, 'maize')
     wheat_holding = get_sm_goods_holding(sm, 'wheat')
     money_outstanding = get_sm_money_outstanding(sm)
-    handover_total = SalesResult.objects.filter(recorded_by=sm).aggregate(t=Sum('amount_returned'))['t'] or 0
+    handover_total = SalesResult.objects.filter(is_corrected=False, recorded_by=sm).aggregate(t=Sum('amount_returned'))['t'] or 0
     remittance_total = MoneyReceipt.objects.filter(sales_manager=sm).aggregate(t=Sum('cash_received') + Sum('transfer_received'))['t'] or 0
     money_from_team = float(handover_total) + float(remittance_total)
     money_paid = float(SalesManagerPayment.objects.filter(sales_manager=sm, status='confirmed').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
@@ -1657,7 +1657,7 @@ def record_direct_sale(request):
                         balance=total_value - amount_paid,
                         recorded_by=user,
                         notes=notes,
-                        status='pending_md' if user.role == 'manager' else 'confirmed'
+                        status='confirmed'
                     )
                     if user.role == 'md':
                         sale.confirmed_by = user
@@ -1731,48 +1731,8 @@ def list_direct_sales(request):
 
 @role_required('md')
 def md_confirm_direct_sale(request, pk):
-    """MD confirms or rejects a direct sale payment."""
-    user = get_current_user(request)
-    sale = get_object_or_404(DirectSalePayment, pk=pk)
-    
-    if request.method == 'POST':
-        action = request.POST.get('action')
-        md_notes = request.POST.get('md_notes', '').strip()
-        
-        if action == 'confirm':
-            sale.status = 'confirmed'
-            sale.confirmed_by = user
-            sale.confirmed_at = timezone.now()
-            sale.md_notes = md_notes
-            sale.save()
-            log_action(request, user, 'sales', 'CONFIRM_DIRECT_SALE',
-                       f'Confirmed direct sale #{sale.pk}', 'DirectSalePayment', sale.pk)
-            messages.success(request, f'Direct Sale #{sale.pk} has been Confirmed.')
-            
-        elif action == 'reject':
-            sale.status = 'rejected'
-            sale.confirmed_by = user
-            sale.confirmed_at = timezone.now()
-            sale.md_notes = md_notes
-            sale.save()
-            log_action(request, user, 'sales', 'REJECT_DIRECT_SALE',
-                       f'Rejected direct sale #{sale.pk}: {md_notes}', 'DirectSalePayment', sale.pk)
-            messages.warning(request, f'Direct Sale #{sale.pk} has been Rejected.')
-            
-        return redirect('sales:list_direct_sales')
-        
-    return render(request, 'sales/md_confirm_sale.html', {
-        'current_user': user,
-        'sale': sale,
-    })
-# ─────────────────────────────────────────────────────────────────────────────
-# GM DIRECT SALE REMITTANCE (GM sends money to MD/Company)
-# ─────────────────────────────────────────────────────────────────────────────
-
-# ─────────────────────────────────────────────────────────────────────────────
-# OUTSTANDING BALANCES (MD/GM request, Nov 2026)
-# Customers who still owe money on a confirmed direct sale.
-# ─────────────────────────────────────────────────────────────────────────────
+    from django.http import HttpResponseForbidden
+    return HttpResponseForbidden('MD confirms money sent by GM, not each direct sale.')
 
 @role_required('manager', 'md')
 def outstanding_balances(request):

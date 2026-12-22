@@ -4,22 +4,24 @@ from django.urls import reverse
 from accounts.models import User
 
 
+from django.test import override_settings
+@override_settings(NOOR_ALLOW_LEGACY_SHA256=True)
 class PasswordUpgradeTests(TestCase):
     def setUp(self):
-        self.user = User.objects.create(username='staff', full_name='Store Officer', role='store_officer', store_type='raw', status='active', password_hash=hashlib.sha256(b'old-test-password').hexdigest(), plain_password='old-test-password')
+        self.user = User.objects.create(username='staff', full_name='Store Officer', role='store_officer', store_type='raw', status='active', password_hash=hashlib.sha256(b'old-test-password').hexdigest())
 
     def test_legacy_password_is_upgraded_on_login(self):
         response = self.client.post(reverse('login'), {'username': 'staff', 'password': 'old-test-password'})
         self.assertRedirects(response, reverse('dashboard'), fetch_redirect_response=False)
         self.user.refresh_from_db()
         self.assertTrue(self.user.password_hash.startswith('pbkdf2_'))
-        self.assertIsNone(self.user.plain_password)
+        self.assertFalse(hasattr(self.user,'plain_password'))
         self.assertTrue(self.user.check_password('old-test-password'))
         self.assertFalse(self.user.check_password('wrong'))
 
     def test_new_password_does_not_store_plaintext(self):
         self.user.set_password('new-test-password')
-        self.assertIsNone(self.user.plain_password)
+        self.assertFalse(hasattr(self.user,'plain_password'))
         self.assertNotEqual(self.user.password_hash, hashlib.sha256(b'new-test-password').hexdigest())
         self.assertTrue(self.user.check_password('new-test-password'))
 
@@ -37,9 +39,10 @@ class AccessHardeningTests(TestCase):
     def test_explorer_mutations_and_staff_delete_are_blocked(self):
         from audit.models import AuditLog
         log=AuditLog.objects.create(module='test',action='KEEP')
-        for url in (reverse('data_explorer:clear_database'),reverse('data_explorer:edit',args=['audit-log',log.pk]),reverse('data_explorer:delete',args=['audit-log',log.pk]),reverse('data_explorer:bulk_delete',args=['audit-log']),reverse('accounts:staff_delete',args=[self.raw.pk])):
-            for method in (self.client.get,self.client.post):self.assertEqual(method(url).status_code,403)
-        self.assertTrue(AuditLog.objects.filter(pk=log.pk).exists());self.assertTrue(User.objects.filter(pk=self.raw.pk).exists())
+        for url in ('/data-explorer/','/data-explorer/clear-database/','/data-explorer/audit-log/%s/edit/'%log.pk):
+            for method in (self.client.get,self.client.post):self.assertEqual(method(url).status_code,404)
+        self.assertEqual(self.client.post(reverse('accounts:staff_delete',args=[self.raw.pk])).status_code,302)  # zero-record delete allowed
+        self.assertTrue(AuditLog.objects.filter(pk=log.pk).exists());self.assertFalse(User.objects.filter(pk=self.raw.pk).exists())
     def test_impersonation_cannot_start(self):
         self.assertEqual(self.client.get(reverse('accounts:md_impersonate',args=[self.raw.pk])).status_code,403)
         self.assertNotIn('impersonate_id',self.client.session)

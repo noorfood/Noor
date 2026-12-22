@@ -31,7 +31,7 @@
 .sign-out-form{margin:0}.sign-out-form button{background:none;border:0;padding:0;cursor:pointer;font-family:inherit}
 
 /* MIGRATION COMPATIBILITY (added in-place in M19, 2026-11-04): legacy class names and CSS variables used by templates not yet hand-rewritten to native rebuild components. These rules only map old names to the rebuild palette; they do not bring back main.css. Remove a rule when its folder is hand-rewritten. */
-:root{--slate-50:#f5f8fb;--slate-100:#edf1f5;--slate-200:#dfe7ef;--slate-300:#cbd7e3;--slate-400:#8295a9;--slate-500:#697e92;--slate-600:#52687c;--slate-700:#455a70;--slate-800:#344d65;--slate-900:#1d344c;--navy:#173d72;--indigo:#164783;--emerald:#195934}
+:root{--slate-50:#f5f8fb;--slate-100:#edf1f5;--slate-200:#dfe7ef;--slate-300:#cbd7e3;--slate-400:#8295a9;--slate-500:#697e92;--slate-600:#52687c;--slate-700:#455a70;--slate-800:#344d65;--slate-900:#1d344c;--indigo:#164783;--emerald:#195934}
 .form-label{display:block;font-size:14px;font-weight:700;color:#344d65;margin-bottom:8px}
 .form-input{display:block;width:100%;min-width:0;min-height:46px;border:1px solid #cbd7e3;border-radius:7px;background:#fff;color:#1d344c;padding:10px 12px}
 .form-input:focus{border-color:#376ca8}

@@ -1,0 +1,1181 @@
+"""One dispatcher for all registry endpoints + special handlers.
+Error format (brief 10.1): {code, message, fields, request_id}.
+Pagination: cursor (base64 of last id), limit<=100, filters status/from/to/product/person/q.
+Writes honour Idempotency-Key and run enforcement.py service checks
+(custody transitions, partial caps, credit limit, proof thresholds, version).
+Signing is real challenge-response (signing.py): X-Signature-Method plus
+challenge/signature or PIN in body on signed actions; see docs/API_EXAMPLES.md."""
+import base64, hashlib, json, secrets, uuid
+from datetime import date
+from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, connection
+from django.http import HttpResponse, JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from . import auth as A
+from .models import (ApiRecord, Attachment, Device, ExportJob, IdempotencyRecord,
+                     Notification, PasswordResetRequest)
+from .registry import ENDPOINTS
+from .serializers import serialize
+from . import enforcement as E
+from . import signing as S
+from .sync_push_storage import replay_sync_batch, validate_attachment, AttachmentValidationError
+
+SIGN_METHODS = {"fingerprint", "pin", "password", "biometric"}
+STATUS_BY_ACTION = {"accept": "received", "dispute": "needs_review", "resolve": "resolved",
+                    "verify": "delivered", "return": "returned", "suspend": "suspended",
+                    "dismiss": "dismissed", "reinstate": "active", "read": "read"}
+
+# ---- notification wiring ---------------------------------------------------
+# Core lives in api_v1/notifications.py (notify_event + device registry).
+# Imported lazily to avoid circulars; every call is log-and-swallow so a
+# push/in-app failure never fails the business action. A savepoint keeps a
+# notification DB error from poisoning an outer transaction.
+import logging as _logging
+_log = _logging.getLogger(__name__)
+
+
+def _notify(event, **kw):
+    try:
+        from django.db import transaction as _tx
+        from .notifications import notify_event
+        with _tx.atomic():
+            return notify_event(event, **kw)
+    except ImportError:
+        _log.warning("notifications core unavailable; dropped %s", event)
+        return None
+    except Exception:
+        _log.exception("notification failed: %s", event)
+        return None
+
+
+def _device_call(name, *args, **kw):
+    """Call a core device-registry function. Returns (ok, result);
+    (False, None) means the caller should use the direct Device fallback."""
+    try:
+        from django.db import transaction as _tx
+        from . import notifications as _core
+        fn = getattr(_core, name)
+        with _tx.atomic():
+            return True, fn(*args, **kw)
+    except ImportError:
+        _log.warning("notifications core unavailable; device fallback for %s", name)
+        return False, None
+    except Exception:
+        _log.exception("device registry call failed: %s", name)
+        return False, None
+
+
+def _deactivate_devices(user_id):
+    return _device_call("deactivate_user_devices", user_id)[1]
+
+
+def _user_by_id(uid):
+    if uid in (None, ""):
+        return None
+    try:
+        return A.user_model().objects.filter(pk=int(uid)).first()
+    except (TypeError, ValueError):
+        return None
+
+
+def _party(obj, *id_fields):
+    """Resolve a party user from an object's *_id fields (or ApiRecord owner)."""
+    if obj is None:
+        return None
+    for f in id_fields:
+        uid = getattr(obj, f, None)
+        if uid:
+            return _user_by_id(uid)
+    return None
+
+
+def _sender_of(obj):
+    return _party(obj, "sent_by_id", "sender_id", "recorded_by_id",
+                  "requested_by_id", "issued_by_id", "owner_id", "created_by_id")
+
+
+def _receiver_of(obj, data=None):
+    data = data or {}
+    for k in ("recipient_id", "receiver_id", "recipient", "receiver"):
+        if data.get(k):
+            u = _user_by_id(data[k])
+            if u:
+                return u
+    return _party(obj, "recipient_id", "receiver_id")
+
+
+def _amount_of(data, obj=None):
+    for k in ("amount", "total_amount", "total", "credit_amount", "balance"):
+        if (data or {}).get(k) is not None:
+            try:
+                return float(data[k])
+            except (TypeError, ValueError):
+                pass
+    v = getattr(obj, "amount", None)
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _config_changed(user, reference, payload):
+    # MD receipt: the MD who set it gets the confirmation (incl. set-cost).
+    # Cost values are never put in the payload/body.
+    from django.utils import timezone as _tz
+    _notify("config_changed", actor=user, sender=user, receiver=user,
+            extra_users=(user,), extra_roles=("md",), reference=reference,
+            dedupe_suffix=f"set:{_tz.now().isoformat()}", payload=payload)
+
+
+def _get_preferences(user):
+    """No /notifications/preferences/ route exists in the registry, so
+    preferences ride on the notifications list payload + read action data.
+    Stored as NotificationPreference rows (category -> enabled, default
+    enabled; critical categories ignore a disabled preference in core)."""
+    prefs = {}
+    try:
+        from .notifications import MATRIX
+        prefs = {entry["category"]: True for entry in MATRIX.values()}
+    except Exception:
+        pass
+    try:
+        from .models import NotificationPreference
+        for row in NotificationPreference.objects.filter(user_id=user.pk):
+            prefs[row.category] = bool(row.enabled)
+        return prefs
+    except Exception:
+        _log.exception("reading notification preferences failed")
+    rec = ApiRecord.objects.filter(kind="notification-preferences",
+                                   owner_id=user.pk).order_by("-id").first()
+    if rec:
+        prefs.update(rec.payload or {})
+    return prefs
+
+
+def _save_preferences(user, prefs):
+    if not isinstance(prefs, dict):
+        return _get_preferences(user)
+    try:
+        from django.db import transaction as _tx
+        from .models import NotificationPreference
+        with _tx.atomic():
+            for category, enabled in prefs.items():
+                NotificationPreference.objects.update_or_create(
+                    user_id=user.pk, category=str(category)[:60],
+                    defaults={"enabled": bool(enabled)})
+    except Exception:
+        _log.exception("saving notification preferences failed")
+        merged = {**_get_preferences(user), **prefs}
+        rec = ApiRecord.objects.filter(kind="notification-preferences",
+                                       owner_id=user.pk).order_by("-id").first()
+        if rec is None:
+            ApiRecord.objects.create(kind="notification-preferences",
+                                     reference=f"user:{user.pk}",
+                                     payload=merged, owner_id=user.pk)
+        else:
+            rec.payload = merged
+            rec.save(update_fields=["payload", "updated_at"])
+    return _get_preferences(user)
+
+
+def _notify_credit_blocked(ep, data, user, role):
+    amount = data.get("credit_amount", data.get("amount_on_credit",
+                        data.get("amount", data.get("balance"))))
+    digest = hashlib.sha256(json.dumps(
+        {"user": user.pk, "resource": ep["resource"], "amount": str(amount),
+         "customer": str(data.get("customer_id") or data.get("customer") or ""),
+         "date": date.today().isoformat()},
+        sort_keys=True).encode()).hexdigest()[:16]
+    reference = str(data.get("reference") or
+                    f"api:credit_blocked:{user.pk}:{ep['resource']}:{digest}")
+    payload = {"resource": ep["resource"], "amount": str(amount),
+               "customer": data.get("customer_id") or data.get("customer")}
+    _notify("credit_blocked", actor=user, sender=user, receiver=user,
+            extra_users=(user,), extra_roles=("gm",), reference=reference,
+            dedupe_suffix=digest, payload=payload)
+    _notify("credit_override_requested", actor=user, sender=user, receiver=None,
+            extra_roles=("md",), reference=reference,
+            dedupe_suffix=f"override:{digest}", payload=payload)
+
+
+def _notify_create(ep, data, user, role, obj):
+    """Generic create/config hook for resources not covered by a service
+    (the API create path bypasses services, so this fires exactly once)."""
+    res = ep["resource"]
+    ref = f"api:{res}:{getattr(obj, 'pk', '')}"
+    payload = {"resource": res}
+    if res == "warehouse-deliveries":
+        _notify("warehouse_waiting_verification", actor=user, sender=user,
+                receiver=None, extra_roles=("gm",), reference=ref,
+                dedupe_suffix="waiting", payload=payload)
+    elif res == "expenses":
+        amount = _amount_of(data, obj)
+        if amount is not None and amount > 50000:
+            _notify("expense_approval_needed", actor=user, sender=user,
+                    receiver=None, extra_roles=("md",), reference=ref,
+                    dedupe_suffix="approval",
+                    payload={**payload, "amount": str(amount)})
+        else:
+            _notify("team_event", actor=user, sender=user, receiver=None,
+                    extra_roles=("gm",), reference=ref,
+                    dedupe_suffix="recorded",
+                    payload={**payload, "amount": str(amount)})
+    elif res == "corrections":
+        receiver = None
+        handover = getattr(obj, "handover", None)
+        if handover is not None:
+            receiver = (_user_by_id(getattr(handover, "recipient_id", None))
+                        if getattr(handover, "sender_id", None) == user.pk
+                        else _user_by_id(getattr(handover, "sender_id", None)))
+        _notify("correction_requested", actor=user, sender=user,
+                receiver=receiver, extra_roles=("md", "gm"), reference=ref,
+                dedupe_suffix="requested", payload=payload)
+    elif res in ("prices", "commissions", "cost-rates", "credit-limits",
+                 "thresholds"):
+        _config_changed(user, ref, {**payload, "kind": res})
+    elif res == "targets":
+        _config_changed(user, ref, {**payload, "kind": "target"})
+        sm = _party(obj, "sales_manager_id") or _user_by_id(
+            data.get("sales_manager_id") or data.get("sales_manager"))
+        if sm is not None:
+            from django.utils import timezone as _tz
+            _notify("target_progress", actor=user, sender=user, receiver=sm,
+                    extra_users=(sm,), reference=ref,
+                    dedupe_suffix=f"set:{_tz.now().isoformat()}",
+                    payload={**payload, "target_qty": data.get("target_qty")})
+    elif res == "direct-sales":
+        _notify("direct_sale_recorded", actor=user, sender=user, receiver=None,
+                extra_roles=("md",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "reported-sales":
+        _notify("team_event", actor=user, sender=user, receiver=None,
+                extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "distributions":
+        _notify("team_event", actor=user, sender=user,
+                receiver=_receiver_of(obj, data), extra_roles=("gm",),
+                reference=ref, dedupe_suffix="recorded", payload=payload)
+    elif res == "bran":
+        _notify("bran_event", actor=user, sender=user, receiver=user,
+                extra_roles=("raw_store",), reference=ref,
+                dedupe_suffix="recorded", payload=payload)
+    elif res == "stock-adjustments":
+        _notify("needs_review", actor=user, sender=user, receiver=None,
+                extra_roles=("md",), reference=ref, dedupe_suffix="requested",
+                payload=payload)
+    elif res == "team-members":
+        _notify("team_event", actor=user, sender=user, receiver=None,
+                extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "customers":
+        phone = str(data.get("phone") or "").strip()
+        duplicate = bool(data.get("duplicate_phone") or
+                         data.get("possible_duplicate") or
+                         data.get("merge_suggestion"))
+        if not duplicate and phone:
+            duplicate = any(
+                str((r.payload or {}).get("phone") or "").strip() == phone
+                for r in ApiRecord.objects.filter(kind="customers")
+                .exclude(pk=getattr(obj, "pk", None))[:200])
+        if duplicate:
+            _notify("merge_suggestion", actor=user, sender=user, receiver=user,
+                    extra_users=(user,), extra_roles=("gm",), reference=ref,
+                    dedupe_suffix="duplicate_phone",
+                    payload={**payload, "phone": phone})
+    elif res == "daily-records":
+        _notify("team_event", actor=user, sender=user, receiver=None,
+                extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "cleaning-jobs":
+        _notify("cleaning_return_waiting", actor=user, sender=user,
+                receiver=user, extra_roles=("raw_store",), reference=ref,
+                dedupe_suffix="waiting", payload=payload)
+    elif res in ("production-handovers", "finished-handovers",
+                 "sales-handovers"):
+        _notify("handover_waiting", actor=user, sender=user,
+                receiver=_receiver_of(obj, data), reference=ref,
+                dedupe_suffix="waiting", payload=payload)
+    elif res == "money-handovers":
+        _notify("money_waiting", actor=user, sender=user,
+                receiver=_receiver_of(obj, data), reference=ref,
+                dedupe_suffix="waiting", payload=payload)
+    elif res == "milling-records":
+        _notify("production_recorded", actor=user, sender=user, receiver=user,
+                extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "packaging-records":
+        _notify("finished_recorded", actor=user, sender=user, receiver=user,
+                extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
+                payload=payload)
+    elif res == "store-counts":
+        counted = getattr(obj, "counted_packs", None)
+        recorded = getattr(obj, "recorded_balance", None)
+        if counted is not None and recorded is not None and counted != recorded:
+            _notify("discrepancy", actor=user, sender=user, receiver=user,
+                    extra_roles=("gm", "md"), reference=ref,
+                    dedupe_suffix="count_difference",
+                    payload={**payload, "counted_packs": counted,
+                             "recorded_balance": recorded})
+
+
+def _notify_action(ep, action, data, user, role, pid, parent, created=None):
+    """Generic action hook: outcome events go to the original sender
+    (sender=parent recorded_by/sent_by, receiver=actor)."""
+    res = ep["resource"]
+    ref = f"api:{res}:{pid}"
+    sender = _sender_of(parent)
+    payload = {"resource": res, "action": action}
+    created_pk = getattr(created, "pk", "")
+    if action == "verify" and res == "warehouse-deliveries":
+        decision = str(data.get("decision") or data.get("status") or "").lower()
+        not_verified = (data.get("verified") is False or decision in
+                        ("rejected", "not_verified", "disputed", "dispute",
+                         "failed", "difference"))
+        _notify("warehouse_not_verified" if not_verified else "warehouse_verified",
+                actor=user, sender=sender, receiver=user,
+                extra_users=(sender,) if sender else (),
+                reference=ref, dedupe_suffix="not_verified" if not_verified else "verified",
+                payload=payload)
+    elif action == "cost":
+        from django.utils import timezone as _tz
+        _notify("config_changed", actor=user, sender=user, receiver=user,
+                extra_users=(user,), extra_roles=("md",), reference=ref,
+                dedupe_suffix=f"cost:{_tz.now().isoformat()}",
+                payload={**payload, "kind": "set_cost"})
+    elif action == "accept":
+        _notify("handover_accepted", actor=user, sender=sender, receiver=user,
+                reference=ref, dedupe_suffix="accepted", payload=payload)
+    elif action == "dispute":
+        _notify("handover_disputed", actor=user, sender=sender, receiver=user,
+                extra_roles=("md",), reference=ref, dedupe_suffix="disputed",
+                payload=payload)
+    elif action == "resolve":
+        receiver = _receiver_of(parent, data)
+        parties = tuple(u for u in (sender, receiver) if u is not None)
+        _notify("handover_accepted", actor=user, sender=sender,
+                receiver=receiver, extra_users=parties, reference=ref,
+                dedupe_suffix="resolved", payload=payload)
+    elif action == "return":
+        if res == "production-handovers":
+            _notify("handover_disputed", actor=user, sender=sender,
+                    receiver=user, extra_roles=("md",), reference=ref,
+                    dedupe_suffix="returned", payload=payload)
+        else:
+            _notify("returns_waiting", actor=user, sender=sender,
+                    receiver=_receiver_of(parent, data), reference=ref,
+                    dedupe_suffix=f"returned:{created_pk}", payload=payload)
+    elif action == "returns" and res == "finished-handovers":
+        _notify("returns_waiting", actor=user, sender=sender,
+                receiver=_receiver_of(parent, data), reference=ref,
+                dedupe_suffix=f"returned:{created_pk}", payload=payload)
+    elif action == "returns" and res == "cleaning-jobs":
+        issued = getattr(parent, "issued_bags", None)
+        clean = data.get("clean_bags")
+        differ = bool(data.get("counts_differ")) or (
+            clean is not None and issued is not None
+            and str(clean) != str(issued))
+        if data.get("is_final") and differ:
+            for ev in ("needs_review", "cleaning_count_difference"):
+                _notify(ev, actor=user, sender=sender, receiver=user,
+                        reference=ref, dedupe_suffix="count_difference",
+                        payload=payload)
+    elif action == "receipts" and res == "finished-handovers":
+        packs = getattr(parent, "packs", None)
+        received = data.get("received_packs", data.get("packs",
+                            data.get("received_qty")))
+        try:
+            received_n = float(received) if received is not None else None
+            packs_n = float(packs) if packs is not None else None
+        except (TypeError, ValueError):
+            received_n = packs_n = None
+        if data.get("dispute") or (data.get("is_final") and received_n is not None
+                                   and packs_n is not None and received_n < packs_n):
+            ev, extra = "handover_disputed", ("md",)
+        elif data.get("is_final") or (received_n is not None and packs_n is not None
+                                      and received_n >= packs_n):
+            ev, extra = "handover_accepted", ()
+        else:
+            ev, extra = "handover_partial", ()
+        _notify(ev, actor=user, sender=sender, receiver=user, extra_roles=extra,
+                reference=ref, dedupe_suffix=f"receipt:{created_pk}",
+                payload=payload)
+    elif action == "receipts" and res == "money-handovers":
+        route = getattr(parent, "route", "")
+        _notify("money_confirmed", actor=user, sender=sender, receiver=user,
+                extra_roles=("md",) if route == "gm_to_md" else (),
+                reference=ref, dedupe_suffix=f"receipt:{created_pk}",
+                payload=payload)
+    elif action == "flags" and res == "money-handovers":
+        _notify("money_disputed", actor=user, sender=sender, receiver=user,
+                extra_roles=("md",), reference=ref,
+                dedupe_suffix=f"flag:{created_pk}", payload=payload)
+    elif action == "flags":
+        _notify("needs_review", actor=user, sender=sender, receiver=user,
+                reference=ref, dedupe_suffix=f"flag:{created_pk}",
+                payload=payload)
+    elif action == "messages":
+        receiver = _receiver_of(parent, data)
+        if receiver is not None and receiver.pk == user.pk:
+            receiver = sender
+        _notify("team_event", actor=user, sender=user, receiver=receiver,
+                extra_users=(receiver,) if receiver else (), reference=ref,
+                dedupe_suffix=f"message:{created_pk}", payload=payload)
+    elif action == "decision" and res == "corrections":
+        _notify("correction_decided", actor=user, sender=sender, receiver=user,
+                extra_users=(sender,) if sender else (), reference=ref,
+                dedupe_suffix=f"decided:{data.get('decision', '')}",
+                payload={**payload, "decision": data.get("decision")})
+    elif action == "decision":
+        _notify("team_event", actor=user, sender=sender, receiver=user,
+                extra_users=(sender,) if sender else (), reference=ref,
+                dedupe_suffix=f"decided:{data.get('decision', '')}",
+                payload={**payload, "decision": data.get("decision")})
+    elif action == "payments":
+        _notify("team_event", actor=user, sender=user, receiver=None,
+                extra_roles=("md",) if res == "direct-sales" else ("gm",),
+                reference=ref, dedupe_suffix=f"payment:{created_pk}",
+                payload=payload)
+    elif action == "results":
+        _notify("team_event", actor=user, sender=user, receiver=None,
+                extra_roles=("gm",), reference=ref,
+                dedupe_suffix=f"result:{created_pk}", payload=payload)
+
+
+
+def err(status, code, message, fields=None):
+    return JsonResponse({"code": code, "message": message, "fields": fields or {},
+                         "request_id": uuid.uuid4().hex}, status=status)
+
+
+def ok(data, status=200, **extra):
+    body = {"data": data, "request_id": uuid.uuid4().hex}; body.update(extra)
+    return JsonResponse(body, status=status)
+
+
+def body_of(request):
+    if request.method in ("GET",): return {}
+    if request.content_type and "multipart" in request.content_type:
+        return dict(request.POST)
+    try: return json.loads(request.body or b"{}")
+    except Exception: return {}
+
+
+def bound_model(ep):
+    if not ep.get("model"): return None
+    try: return apps.get_model(ep["model"])
+    except (LookupError, ValueError): return None
+
+
+def paginate(request, items):
+    try: limit = min(max(int(request.GET.get("limit", 50)), 1), 100)
+    except ValueError: limit = 50
+    cursor = request.GET.get("cursor", "")
+    start = 0
+    if cursor:
+        try: start = int(base64.urlsafe_b64decode(cursor + "==").decode())
+        except Exception: start = 0
+    page = items[start:start + limit]
+    nxt = base64.urlsafe_b64encode(str(start + limit).encode()).decode().rstrip("=") if start + limit < len(items) else None
+    return page, {"next_cursor": nxt, "limit": limit, "count": len(page)}
+
+
+def filtered_qs(request, model):
+    qs = model.objects.all()
+    fields = {f.name for f in model._meta.concrete_fields}
+    if "status" in fields and request.GET.get("status"): qs = qs.filter(status=request.GET["status"])
+    if "role" in fields and request.GET.get("role"): qs = qs.filter(role=request.GET["role"])
+    date_field = next((f for f in ("date", "created_at", "timestamp") if f in fields), None)
+    if date_field and request.GET.get("from"): qs = qs.filter(**{f"{date_field}__gte": request.GET["from"]})
+    if date_field and request.GET.get("to"): qs = qs.filter(**{f"{date_field}__lte": request.GET["to"]})
+    for param, cand in (("product", ("material_type", "material", "product_size")),
+                        ("person", ("supplier", "cleaner", "buyer_name", "full_name"))):
+        f = next((c for c in cand if c in fields), None)
+        if f and request.GET.get(param): qs = qs.filter(**{f"{f}__icontains": request.GET[param]})
+    if request.GET.get("q"):
+        from django.db.models import Q
+        q = Q()
+        for f in model._meta.concrete_fields:
+            if f.get_internal_type() in ("CharField", "TextField"):
+                q |= Q(**{f"{f.name}__icontains": request.GET["q"]})
+        if q: qs = qs.filter(q)
+    return qs.order_by("-pk")[:500]
+
+
+def generic_qs(ep, user, role):
+    qs = ApiRecord.objects.filter(kind=ep["resource"])
+    if role not in ("md", "gm"):
+        qs = qs.filter(owner_id=user.pk) if ep["resource"] not in (
+            "customers", "cleaners", "suppliers", "machines", "products", "pack-sizes") else qs
+    return qs[:500]
+
+
+def create_bound(model, payload, user, parent_id=None):
+    """Create a real model row from payload: only known fields, auto-fill
+    actor FKs + date. Raises ValidationError with field messages."""
+    fields = {f.name: f for f in model._meta.concrete_fields}
+    DENY = {"status","decided_by","decided_at","confirmed_by","confirmed_at","is_locked",
+            "resolved_by","resolved_at","decision_by","returned_by","returned_at",
+            "sender","sent_by","created_by","approved_by","cost_approved_by"}
+    kwargs = {}
+    for k, v in payload.items():
+        if k in DENY: continue
+        if k == "recorded_by" and getattr(user,"role",None) != "md": continue
+        if k in ("cost_per_bag","total_cost","landed_cost","cost_status") and getattr(user,"role",None) != "md": continue
+        if k in fields and k not in ("id", "password_hash", "plain_password"):
+            if fields[k].is_relation: kwargs[f"{k}_id"] = v
+            else: kwargs[k] = v
+        elif k.endswith("_id") and k[:-3] in fields:
+            kwargs[k] = v
+    for name, f in fields.items():
+        if name in kwargs or f"{name}_id" in kwargs: continue
+        if f.is_relation and f.related_model is A.user_model():
+            kwargs[f"{name}_id"] = user.pk
+        elif name in ("date", "effective_from") and not f.null:
+            kwargs[name] = date.today().isoformat()
+        elif name == "year" and not f.null:
+            kwargs[name] = date.today().year
+    if parent_id:
+        for name, f in fields.items():
+            if f.is_relation and f"{name}_id" not in kwargs and name not in kwargs:
+                try:
+                    kwargs[f"{name}_id"] = int(parent_id); break
+                except (TypeError, ValueError): pass
+    obj = model(**kwargs)
+    obj.full_clean(exclude=[f.name for f in model._meta.concrete_fields if f.auto_created])
+    obj.save()
+    return obj
+
+
+def make_generic(ep, payload, user, role, parent_id=None, status="recorded"):
+    ref = payload.get("reference") or f"{ep['resource'][:3].upper()}-{secrets.token_hex(6).upper()}"
+    return ApiRecord.objects.create(kind=ep["resource"], reference=ref, status=status,
+        parent_id=str(parent_id or ""), payload=payload, owner_id=user.pk, owner_role=role)
+
+
+
+# ---- round-2 enforcement integration ---------------------------------------
+PARENT_MODELS = {
+    "cleaning-jobs": "bag_stock.CleaningJob", "corrections": "commerce.MoneyCorrectionRequest",
+    "direct-sales": "sales.SalesRecord", "distributions": "sales.SalesDistributionRecord",
+    "finished-handovers": "bag_stock.FinishedHandover", "handovers": "bag_stock.FinishedHandover",
+    "money-handovers": "commerce.MoneyHandover", "production-handovers": "bag_stock.ProductionTransfer",
+    "raw-receipts": "procurement.RawMaterialReceipt", "reported-sales": "commerce.ReportedSale",
+    "sales-handovers": "bag_stock.SalesGoodsHandover", "warehouse-deliveries": "finished_store.WarehouseDelivery",
+}
+CREDIT_RESOURCES = {"direct-sales", "reported-sales", "distributions", "sales", "sales-results"}
+
+def _credit_limit_for(data):
+    # server-side only: client-supplied credit_limit is ignored (reviewer B5)
+    rec = ApiRecord.objects.filter(kind="credit-limits").order_by("-id").first()
+    if rec:
+        return (rec.payload or {}).get("default_limit") or (rec.payload or {}).get("limit")
+    return None
+
+def enforce_write(ep, data, user, role):
+    """Raise E.ApiError on any rule breach. Called before every write."""
+    res = ep["resource"]
+    # money amount sanity where an amount is supplied on money/sale/expense writes
+    if data.get("amount") is not None and res in ("money-handovers","direct-sales","reported-sales","expenses","payments","money"):
+        E.validate_money_amount(data["amount"])
+    # cash proof >100k (any cash money movement)
+    if str(data.get("method","")).lower() == "cash" and data.get("amount") is not None:
+        att = data.get("attachment_id") or data.get("proof_attachment_id")
+        E.cash_proof_required(data["amount"], att)
+        if att and not Attachment.objects.filter(pk=att).exists() if str(att).count("-")==4 else att and False:
+            raise E.ApiError(422,"proof_not_found","Proof attachment not found.",{"attachment_id":["Not found."]})
+    # expense receipt >10k
+    if res == "expenses" and data.get("amount") is not None:
+        att = data.get("attachment_id") or data.get("receipt_attachment_id")
+        E.expense_receipt_required(data["amount"], att)
+        if att and len(str(att))==36 and not Attachment.objects.filter(pk=att).exists():
+            raise E.ApiError(422,"proof_not_found","Receipt attachment not found.",{"attachment_id":["Not found."]})
+    # partial caps when both quantities supplied
+    sent = data.get("sent_qty", data.get("sent_packs", data.get("packs_sent")))
+    recv = data.get("received_qty", data.get("received_packs"))
+    if sent is not None and recv is not None:
+        E.validate_partial(sent, recv, data.get("already_received", 0))
+    # stock reservation
+    if data.get("available_stock") is not None and data.get("requested_qty") is not None:
+        E.check_stock_reservation(data["available_stock"], data["requested_qty"], data.get("already_reserved", 0))
+    # credit limit on every credit sale path (SM + GM direct)
+    credit_amt = data.get("credit_amount", data.get("amount_on_credit", data.get("balance") if res in CREDIT_RESOURCES else None))
+    if credit_amt is None and str(data.get("payment_type","")).lower() == "credit":
+        credit_amt = data.get("amount") or data.get("total_amount")
+    if credit_amt is not None and (res in CREDIT_RESOURCES or data.get("payment_type")):
+        result = E.check_credit_limit(data.get("outstanding_balance", 0), credit_amt,
+            _credit_limit_for(data), override=bool(data.get("credit_override")), actor_role=role)
+        if result.get("override"):
+            E.audit_override(actor_id=user.pk, actor_role=role,
+                customer_id=data.get("customer_id") or data.get("customer"),
+                outstanding=result["outstanding"], new_credit_amount=result["new_credit_amount"],
+                limit=result["limit"], reason=data.get("override_reason",""))
+
+def parent_obj(ep, pid):
+    label = PARENT_MODELS.get(ep["resource"])
+    if not label or pid is None or not str(pid).isdigit(): return None, None
+    try: model = apps.get_model(label)
+    except (LookupError, ValueError): return None, None
+    return model, model.objects.filter(pk=pid).first()
+
+def enforce_action(ep, data, user, role, pid, action):
+    """Validate custody action against the real parent row; update its status.
+    Returns parent obj or None. Raises E.ApiError."""
+    model, obj = parent_obj(ep, pid)
+    if model is not None and obj is None:
+        raise E.ApiError(404, "not_found", "Record not found.")
+    if obj is None:
+        if ep["resource"] == "stock-adjustments":
+            rec = ApiRecord.objects.filter(kind="stock-adjustments", pk=pid).first() if str(pid).isdigit() else None
+            if rec is None: raise E.ApiError(404, "not_found", "Stock adjustment not found.")
+            new_status = E.validate_transition(ep["resource"], rec.status, data.get("decision") or action)
+            rec.status = new_status; rec.save(update_fields=["status","updated_at"]); return rec
+        return None
+    # version conflict
+    if hasattr(obj, "version"):
+        E.check_version(obj.version, data.get("version", data.get("if_match")))
+    sender = getattr(obj, "sent_by_id", None) or getattr(obj, "sender_id", None) or getattr(obj, "recorded_by_id", None)
+    receiver = getattr(obj, "recipient_id", None) or getattr(obj, "receiver_id", None)
+    if action in ("accept","dispute","verify","resolve","return") and receiver:
+        E.validate_sender_receiver(sender, receiver, user.pk, action)
+    # partial receipt cap against real packs/bags
+    sent_qty = getattr(obj, "packs", None) or getattr(obj, "bags", None) or getattr(obj, "quantity", None)
+    recv = data.get("received_qty", data.get("received_packs", data.get("qty_received")))
+    if recv is not None and sent_qty is not None:
+        already = getattr(obj, "received_packs", 0) or 0
+        outcome = E.validate_partial(sent_qty, recv, already)
+        if hasattr(obj, "received_packs"):
+            obj.received_packs = int(already) + int(float(recv))
+    if action == "cost" and hasattr(obj, "cost_per_bag"):
+        from django.utils import timezone as _tz
+        for f in ("cost_per_bag","total_cost","cost_status"):
+            if f in data: setattr(obj, f, data[f])
+        if hasattr(obj, "cost_approved_by_id"): obj.cost_approved_by_id = user.pk
+        if hasattr(obj, "cost_approved_at"): obj.cost_approved_at = _tz.now()
+        obj.save()
+        return obj
+    if hasattr(obj, "status") and action in ("accept","dispute","resolve","verify","return","decision"):
+        decision = data.get("decision")
+        act = decision if action == "decision" and decision else action
+        try:
+            canonical = E.validate_transition(ep["resource"], obj.status, act)
+            choices = {c[0] for c in obj._meta.get_field("status").choices or []}
+            alias = {"received":"accepted","needs_review":"disputed","delivered":"accepted",
+                     "partially_received":"partial","resolved":"resolved","returned":"returned"}
+            obj.status = canonical if not choices or canonical in choices else alias.get(canonical, canonical)
+        except E.ApiError:
+            # child-record actions (receipts/returns/flags) don't move parent status
+            if action not in ("accept","dispute","verify","resolve"):
+                pass
+            else:
+                raise
+        if obj.__class__.__name__ == "MoneyCorrectionRequest":
+            from django.utils import timezone as _tz
+            obj.decision_note = data.get("decision_note","") or data.get("note","")
+            obj.decided_by_id = user.pk; obj.decided_at = _tz.now()
+            obj.save(update_fields=["status","decision_note","decided_by","decided_at"])
+        elif action == "cost" and hasattr(obj, "cost_per_bag"):
+            for f in ("cost_per_bag","total_cost","cost_status"):
+                if f in data: setattr(obj, f, data[f])
+            obj.save()
+        else:
+            obj.save()
+    elif hasattr(obj, "received_packs") and recv is not None:
+        obj.save(update_fields=["received_packs"])
+    return obj
+
+class _InternalRequest:
+    def __init__(self, method, path, body, user, role):
+        self.method=method; self.path=path; self.body=json.dumps(body or {}).encode()
+        self.GET={}; self.FILES={}; self.content_type="application/json"
+        self.headers={}; self._user=user; self._role=role
+
+def dispatch_internal(method, path, body, user, role, idem_key=""):
+    """Replay one queued action through the real endpoint handler."""
+    import re as _re
+    for ep in ENDPOINTS:
+        if ep["method"] != method: continue
+        pattern = "^" + _re.sub(r"\{(id|sale|stage|code|ref)\}", r"(?P<\1>[^/]+)", ep["path"]) + "$"
+        m = _re.match(pattern, path)
+        if not m: continue
+        if ep["resource"] == "auth" or path.startswith("/api/v1/auth/"):
+            return 403, {"code":"forbidden_role","message":"Auth actions cannot be replayed from sync.","fields":{}}
+        if ep["roles"] and role not in ep["roles"] and not (method=="GET" and role in ("md","gm")):
+            return 403, {"code":"forbidden_role","message":"Your role cannot use this endpoint.","fields":{}}
+        req = _InternalRequest(method, path, body, user, role)
+        try:
+            resp = handle(req, ep, user, role, m.groupdict())
+        except E.ApiError as e:
+            return e.status, e.to_dict()
+        try: payload = json.loads(resp.content or b"{}")
+        except Exception: payload = {"data": resp.content.decode(errors="ignore")}
+        return resp.status_code, payload
+    return 404, {"code":"not_found","message":"Endpoint not found.","fields":{"path":[path]}}
+
+def require_signing(data, user, role, request):
+    """Signed actions need challenge signature, PIN, or password (brief signing)."""
+    if data.get("challenge_id") and data.get("signature"):
+        S.verify_signature(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""),
+            data["challenge_id"], data["signature"], data.get("signature_method","fingerprint")); return
+    if data.get("pin"):
+        S.verify_pin(user.pk, data["pin"]); return
+    if data.get("password"):
+        S.verify_password_reentry(user, data["password"]); return
+    raise E.ApiError(422, "signing_required",
+        "Sign this action with fingerprint challenge, PIN, or password.",
+        {"signature": ["Signing is required for this action."]})
+
+# ---- special handlers -------------------------------------------------------
+def special(request, ep, user, role, params):
+    path, method, data = ep["path"], ep["method"], body_of(request)
+    if path == "/health/":
+        try:
+            with connection.cursor() as c: c.execute("SELECT 1")
+            return ok({"status": "ok", "database": "ok"})
+        except Exception:
+            return err(503, "database_unavailable", "Database check failed.")
+    if path == "/api/v1/schema/":
+        from .openapi import build_schema
+        return JsonResponse(build_schema())
+    if path == "/api/v1/docs/":
+        rows = "".join(f"<tr><td>{e['method']}</td><td>{e['path']}</td><td>{e['group']}</td></tr>" for e in ENDPOINTS)
+        return HttpResponse(f"<!doctype html><title>Noor API docs</title><h1>Noor Foods API v1</h1>"
+            f"<p>OpenAPI: <a href='/api/v1/schema/'>/api/v1/schema/</a> (import into Swagger/Postman).</p>"
+            f"<table>{rows}</table>")
+    if path == "/api/v1/app/config/":
+        return ok({"version": "1.0.0", "min_supported_version": "1.0.0",
+                   "feature_flags": {"offline_sync": True, "push": True},
+                   "roles": A.ROLES, "pack": {"size": "10kg", "pieces": 10}})
+    if path == "/api/v1/content/help/":
+        return ok({"topics": [{"title": "Signing in", "body": "Use your username and password. PIN or fingerprint signs actions."},
+                              {"title": "No activity", "body": "Press No activity today when there is no work."}]})
+    if path == "/api/v1/auth/login/":
+        u = A.find_user(data.get("username", ""))
+        if not u or not A.check_user_password(u, data.get("password", "")):
+            return err(401, "invalid_credentials", "Username or password is wrong.")
+        if A.user_status(u) != "active":
+            return err(403, "account_suspended", "This account cannot sign in.")
+        if not A.role_of(u):
+            return err(403, "no_role", "This account has no API role.")
+        return ok(A.issue_tokens(u, data.get("device_id") or request.headers.get("X-Device-Id", "")))
+    if path == "/api/v1/auth/refresh/":
+        tokens, code = A.rotate_refresh(data.get("refresh", ""), data.get("device_id") or request.headers.get("X-Device-Id", ""))
+        return ok(tokens) if tokens else err(401, code, "Refresh token is not valid.")
+    if path == "/api/v1/auth/reset-requests/":
+        PasswordResetRequest.objects.create(username=data.get("username", ""))
+        _day = date.today().isoformat()
+        _notify("security_alert", actor=None, sender=None, receiver=None,
+                extra_roles=("md",),
+                reference=f"api:reset_request:{data.get('username','')}:{_day}",
+                dedupe_suffix=f"{data.get('username','')}:{_day}",
+                payload={"action": "reset_request", "username": data.get("username", "")})
+        return ok({"status": "waiting_for_md", "message": "Ask the MD to reset your password."}, 201)
+    if path == "/api/v1/auth/logout/":
+        A.revoke_all_refresh(user.pk)
+        _deactivate_devices(user.pk)
+        return ok({"status": "signed_out"})
+    if path == "/api/v1/auth/me/":
+        return ok(A.public_user(user))
+    if path == "/api/v1/auth/password/change/":
+        if not A.check_user_password(user, data.get("current_password", "")):
+            return err(422, "wrong_current_password", "Current password is wrong.", {"current_password": ["Wrong."]})
+        if len(data.get("new_password", "")) < 8:
+            return err(422, "weak_password", "New password needs at least 8 characters.", {"new_password": ["Too short."]})
+        user.set_password(data["new_password"]); user.save()
+        A.revoke_all_refresh(user.pk)
+        return ok({"status": "password_changed", "locked": True})
+    if path == "/api/v1/sync/":
+        items = data.get("items", [])
+        if not isinstance(items, list):
+            return err(422, "validation_failed", "items must be a list.", {"items":["Must be a list."]})
+        results = replay_sync_batch(user, role, items,
+            lambda method, p, b, key: dispatch_internal(method, p, b, user, role, key))
+        return ok({"results": results}, 201)
+    if path == "/api/v1/auth/signing/challenge/":
+        try: return ok(S.issue_challenge(user.pk, data.get("device_id") or request.headers.get("X-Device-Id","")))
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/signing/verify/":
+        try:
+            out = S.verify_signature(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""),
+                data.get("challenge_id",""), data.get("signature",""), data.get("method","fingerprint"))
+            return ok(out)
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/signing/register-key/":
+        try:
+            S.verify_password_reentry(user, data.get("password",""))
+            return ok(S.register_device_key(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""), data.get("public_key","")))
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/pin/set/":
+        try:
+            S.verify_password_reentry(user, data.get("password",""))
+            return ok(S.set_pin(user.pk, data.get("pin","")))
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/pin/verify/":
+        try: return ok(S.verify_pin(user.pk, data.get("pin","")))
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/pin/reset/":
+        try: return ok(S.reset_pin(role, data.get("user_id")))
+        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+    if path == "/api/v1/auth/password/reentry/":
+        try: pw_ok = S.verify_password_reentry(user, data.get("password",""))
+        except S.SigningError: pw_ok = False
+        if pw_ok:
+            ApiRecord.objects.create(kind="signing_event", reference="password",
+                payload={"method":"password","device_id":request.headers.get("X-Device-Id","")},
+                owner_id=user.pk, owner_role=role)
+            return ok({"signed": True, "method": "password"})
+        return err(422, "wrong_password", "Password is wrong.", {"password":["Wrong."]})
+    if path == "/api/v1/commissions/statement/":
+        from .commission_api import build_statement, statement_from_records
+        q = request.GET
+        try:
+            if role == "sales_manager" and q.get("sm_id") and str(q["sm_id"]) != str(user.pk):
+                return err(403, "forbidden_role", "You can only see your own statement.")
+            if q.get("from_records") or not q.get("packs_sold"):
+                out = statement_from_records(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
+                    target_packs=q.get("target_packs",0), allowance_pct=q.get("allowance_pct","10"))
+            else:
+                out = build_statement(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
+                    packs_sold=q.get("packs_sold",0), collected_cash=q.get("collected_cash",0),
+                    target_packs=q.get("target_packs",0), allowance_pct=q.get("allowance_pct","10"),
+                    pack_price=q.get("pack_price"))
+            return ok(out)
+        except (KeyError, ValueError) as e:
+            return err(422, "validation_failed", str(e)[:200])
+    return err(404, "not_found", "Not found.")
+
+
+def aggregate(request, ep, user, role, params):
+    model = bound_model(ep)
+    data = {"resource": ep["path"], "role": role}
+    if ep["resource"] == "dashboards":
+        waiting = ApiRecord.objects.filter(status__in=("pending","needs_review","partially_received")).count()
+        data.update({"custody_summary": {"records": ApiRecord.objects.count()},
+                     "actions_waiting": waiting,
+                     "quick_counts": {"notifications_unread": Notification.objects.filter(user_id=user.pk, is_read=False).count()},
+                     "daily_record_status": "recorded" if ApiRecord.objects.filter(kind="daily-records", owner_id=user.pk).exists() else "unknown"})
+    if model is not None:
+        try:
+            qs = filtered_qs(request, model)
+            data["count"] = qs.count()
+            data["latest"] = [serialize(o, role) for o in qs[:10]]
+        except Exception:
+            data["count"] = 0; data["latest"] = []
+    else:
+        qs = generic_qs(ep, user, role)
+        data["count"] = qs.count()
+        data["latest"] = [serialize(o, role) for o in qs[:10]]
+    if params: data["params"] = params
+    return ok(data)
+
+
+@csrf_exempt
+def dispatch(request, ep, **params):
+    method = request.method
+    if method != ep["method"]:
+        return err(405, "method_not_allowed", f"Use {ep['method']}.")
+    user = role = None
+    if not ep["public"]:
+        user, role, code = A.authenticate(request)
+        if code:
+            return err(401 if code != "account_suspended" else 403, code,
+                       "Sign in required." if code == "authentication_required" else "Token or account is not valid.")
+        # role gate: writes strict; reads also allow md/gm oversight (MD cannot submit operational records)
+        allowed = ep["roles"]
+        if allowed and role not in allowed:
+            # MD credit-override path: MD may submit a credit sale only with explicit override (logged)
+            md_override = role == "md" and ep["resource"] in CREDIT_RESOURCES and bool(body_of(request).get("credit_override"))
+            if not (method == "GET" and role in ("md", "gm")) and not md_override:
+                return err(403, "forbidden_role", "Your role cannot use this endpoint.")
+    sig = request.headers.get("X-Signature-Method")
+    if sig and sig.lower() not in SIGN_METHODS:
+        return err(422, "bad_signature_method", "Unknown signature method.", {"X-Signature-Method": ["Use fingerprint, pin or password."]})
+
+    # idempotency replay (writes)
+    idem_key = request.headers.get("Idempotency-Key", "")
+    body_hash = hashlib.sha256(request.body or b"").hexdigest()
+    if idem_key and method in ("POST", "PUT", "PATCH") and user is not None:
+        prev = IdempotencyRecord.objects.filter(user_id=user.pk, key=idem_key, method=method, path=request.path).first()
+        if prev:
+            if prev.body_hash != body_hash:
+                return err(409, "idempotency_conflict", "Idempotency-Key was used with a different body.")
+            return JsonResponse(prev.response, status=prev.status_code)
+
+    response = handle(request, ep, user, role, params)
+
+    if idem_key and method in ("POST", "PUT", "PATCH") and user is not None and response.status_code < 500:
+        try:
+            IdempotencyRecord.objects.create(user_id=user.pk, key=idem_key, method=method,
+                path=request.path, body_hash=body_hash, status_code=response.status_code,
+                response=json.loads(response.content or b"{}"))
+        except IntegrityError:
+            pass
+    return response
+
+
+def handle(request, ep, user, role, params):
+    kind, method, data = ep["kind"], ep["method"], body_of(request)
+    model = bound_model(ep)
+    pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
+
+    if kind == "special":
+        return special(request, ep, user, role, params)
+    if ep["path"] in ("/api/v1/receipts/{code}/", "/api/v1/receipts/{ref}/"):
+        rec = ApiRecord.objects.filter(reference=pid).first()
+        if not rec:
+            return err(404, "receipt_not_found", "Receipt not found.")
+        p = rec.payload or {}
+        return ok({"reference": rec.reference, "status": rec.status,
+                   "quantity": p.get("quantity") or p.get("qty"), "date": p.get("date") or rec.created_at.date().isoformat()})
+    if kind == "aggregate":
+        return aggregate(request, ep, user, role, params)
+
+    if ep["resource"] == "devices":
+        device_id = request.headers.get("X-Device-Id") or data.get("device_id") or "default"
+        dev = Device.objects.filter(user_id=user.pk, device_id=device_id).first()
+        if method == "PATCH":
+            if data.get("public_key"):
+                try:
+                    S.verify_password_reentry(user, data.get("password",""))
+                except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+            if "push_token" in data and not data.get("push_token"):
+                _device_call("unregister_device", user, device_id)
+                dev = Device.objects.filter(user_id=user.pk, device_id=device_id).first()
+                if dev is None:
+                    dev = Device.objects.create(user_id=user.pk, device_id=device_id)
+                dev.push_token = ""
+            else:
+                token = data.get("push_token", dev.push_token if dev else "")
+                platform = data.get("platform", dev.platform if dev else "")
+                _ok, _result = _device_call("register_device", user, device_id,
+                                            push_token=token or "", platform=platform or "")
+                dev = _result if isinstance(_result, Device) else \
+                    Device.objects.filter(user_id=user.pk, device_id=device_id).first()
+                if dev is None:
+                    dev, _created = Device.objects.get_or_create(user_id=user.pk, device_id=device_id)
+                    dev.push_token = token or ""; dev.platform = platform or ""
+            if data.get("public_key"):
+                try:
+                    S.register_device_key(user.pk, device_id, data["public_key"])
+                    dev.refresh_from_db()
+                except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+            if "biometric_enabled" in data: dev.biometric_enabled = data["biometric_enabled"]
+            if "platform" in data: dev.platform = data["platform"]
+            dev.save()
+            return ok(serialize(dev, role))
+        dev, _created = Device.objects.get_or_create(user_id=user.pk, device_id=device_id)
+        return ok(serialize(dev, role))
+    if ep["resource"] == "notifications":
+        if ep["path"].endswith("read-all/"):
+            from django.utils import timezone as _tz
+            Notification.objects.filter(user_id=user.pk, is_read=False).update(is_read=True, read_at=_tz.now())
+            prefs = _save_preferences(user, data["preferences"]) \
+                if isinstance(data.get("preferences"), dict) else _get_preferences(user)
+            return ok({"status": "all_read", "unread_count": 0, "preferences": prefs})
+        if kind == "action":
+            n = Notification.objects.filter(pk=pid, user_id=user.pk).first()
+            if not n: return err(404, "not_found", "Notification not found.")
+            from django.utils import timezone as _tz
+            n.is_read = True; n.read_at = _tz.now(); n.save(update_fields=["is_read", "read_at"])
+            out = serialize(n, role)
+            if isinstance(data.get("preferences"), dict):
+                out["preferences"] = _save_preferences(user, data["preferences"])
+            out["unread_count"] = Notification.objects.filter(user_id=user.pk, is_read=False).count()
+            return ok(out)
+    if ep["resource"] == "attachments" and method == "POST":
+        f = request.FILES.get("file")
+        if not f:
+            return err(422, "validation_failed", "A real file is required.", {"file": ["Upload a file."]})
+        if f and f.size > 5 * 1024 * 1024:
+            return err(422, "file_too_large", "File is over 5 MB.", {"file": ["Maximum 5 MB."]})
+        try:
+            validate_attachment(getattr(f, "name", data.get("filename","")),
+                getattr(f, "content_type", data.get("content_type","")), getattr(f, "size", data.get("size_bytes",0)) or 0)
+        except AttachmentValidationError as e:
+            return err(422, "validation_failed", "Attachment is not valid.", e.fields)
+        att = Attachment.objects.create(file=f, filename=getattr(f, "name", data.get("filename", "")),
+            content_type=getattr(f, "content_type", ""), size_bytes=getattr(f, "size", 0), owner_id=user.pk)
+        return ok({"id": str(att.id), "filename": att.filename, "size_bytes": att.size_bytes,
+                   "locked": True, "private": True}, 201)
+    if ep["resource"] == "exports" and method == "POST":
+        # synchronous export generation (no worker yet): build CSV rows now, mark ready
+        rows = ApiRecord.objects.all()[:1000]
+        csv_text = "id,kind,reference,status,created_at\n" + "\n".join(
+            f"{r.id},{r.kind},{r.reference},{r.status},{r.created_at.isoformat()}" for r in rows)
+        job = ExportJob.objects.create(requested_by=user.pk, report=data.get("report", "weekly"),
+                                       fmt=data.get("format", "csv"), params=data, status="ready")
+        out = serialize(job, role); out["rows"] = rows.count(); out["csv"] = csv_text
+        ApiRecord.objects.create(kind="export", reference=str(job.id), status="ready",
+            payload={"report": job.report, "rows": rows.count()}, owner_id=user.pk, owner_role=role)
+        return ok(out, 201)
+
+    if kind == "list":
+        if ep["resource"] == "staff" and role not in ("md", "gm"):
+            return err(403, "forbidden_role", "Staff list is for MD/GM.")
+        if ep["resource"] == "notifications":
+            items = [serialize(o, role) for o in Notification.objects.filter(user_id=user.pk)[:500]]
+        elif model is not None:
+            try: items = [serialize(o, role) for o in filtered_qs(request, model)]
+            except Exception: items = [serialize(o, role) for o in generic_qs(ep, user, role)]
+        else:
+            items = [serialize(o, role) for o in generic_qs(ep, user, role)]
+        pass  # empty list is honest; seed_demo_data provides demo products
+        page, meta = paginate(request, items)
+        if ep["resource"] == "notifications":
+            meta["unread_count"] = Notification.objects.filter(user_id=user.pk, is_read=False).count()
+            meta["preferences"] = _get_preferences(user)
+        return ok(page, **meta)
+
+    if kind == "detail":
+        obj = None
+        if model is not None:
+            try: obj = model.objects.filter(pk=pid).first()
+            except Exception: obj = None
+        if obj is None:
+            obj = ApiRecord.objects.filter(kind=ep["resource"], pk=pid).first() if str(pid).isdigit() else \
+                  ApiRecord.objects.filter(reference=pid).first()
+        if obj is None:
+            return err(404, "not_found", "Record not found.")
+        return ok(serialize(obj, role))
+
+    if kind in ("create", "config_write"):
+        try: enforce_write(ep, data, user, role)
+        except E.ApiError as e:
+            if e.code in ("credit_limit_exceeded", "credit_override_forbidden"):
+                _notify_credit_blocked(ep, data, user, role)
+            return err(e.status, e.code, e.message, e.fields)
+        if ep["resource"] == "staff" and method == "POST":
+            return create_staff(data, user, role)
+        if model is not None and ep["resource"] not in ("notifications",):
+            try:
+                if method == "PUT" and kind == "config_write":
+                    obj = model.objects.order_by("-pk").first()
+                    if obj is not None:
+                        fields = {f.name for f in model._meta.concrete_fields}
+                        for k, v in data.items():
+                            if k in fields and k not in ("id",): setattr(obj, k, v)
+                        obj.full_clean(exclude=[f.name for f in model._meta.concrete_fields if f.auto_created])
+                        obj.save(); _notify_create(ep, data, user, role, obj)
+                        return ok(serialize(obj, role), 200)
+                obj = create_bound(model, data, user)
+                _notify_create(ep, data, user, role, obj)
+                return ok(serialize(obj, role), 201 if method == "POST" else 200)
+            except ValidationError as e:
+                return err(422, "validation_failed", "Check the fields.", dict(getattr(e, "message_dict", {}) or {"detail": e.messages}))
+            except (IntegrityError, ValueError, TypeError) as e:
+                return err(422, "validation_failed", str(e)[:200])
+        rec = make_generic(ep, data, user, role, status=data.get("status", "recorded"))
+        _notify_create(ep, data, user, role, rec)
+        return ok(serialize(rec, role), 201 if method == "POST" else 200)
+
+    if kind == "action":
+        action = ep["path"].rstrip("/").split("/")[-1]
+        _pm, _parent_before = parent_obj(ep, pid)
+        if _parent_before is None and str(pid).isdigit():
+            _parent_before = ApiRecord.objects.filter(kind=ep["resource"], pk=pid).first()
+        try:
+            enforce_write(ep, data, user, role)
+            if action in ("accept","dispute","verify","resolve") and ep["resource"] not in ("staff","notifications"):
+                _m,_o = parent_obj(ep, pid)
+                if _m is not None and _o is None: raise E.ApiError(404,"not_found","Record not found.")
+                require_signing(data, user, role, request)
+            if ep["resource"] not in ("staff", "notifications"):
+                enforce_action(ep, data, user, role, pid, action)
+        except E.ApiError as e:
+            if e.code in ("credit_limit_exceeded", "credit_override_forbidden"):
+                _notify_credit_blocked(ep, data, user, role)
+            return err(e.status, e.code, e.message, e.fields)
+        if ep["resource"] == "staff":
+            return staff_action(pid, action, data, role, actor=user)
+        parent_model_label = ep["model"]
+        # parent-model actions update the parent (done in enforce_action); never duplicate it
+        if ep["resource"] in PARENT_MODELS and parent_model_label == PARENT_MODELS[ep["resource"]]:
+            _, parent = parent_obj(ep, pid)
+            if parent is None: return err(404, "not_found", "Record not found.")
+            rec = make_generic(ep, {**data, "action": action, "parent_id": pid}, user, role,
+                               parent_id=pid, status=getattr(parent, "status", action))
+            _notify_action(ep, action, data, user, role, pid, parent, created=rec)
+            out = serialize(parent, role); out["event_id"] = rec.id; out["locked"] = True
+            return ok(out, 200)
+        if model is not None:
+            try:
+                obj = create_bound(model, data, user, parent_id=pid)
+                _notify_action(ep, action, data, user, role, pid, _parent_before, created=obj)
+                return ok(serialize(obj, role), 201)
+            except ValidationError as e:
+                return err(422, "validation_failed", "Check the fields.", dict(getattr(e, "message_dict", {}) or {"detail": e.messages}))
+            except (IntegrityError, ValueError, TypeError) as e:
+                return err(422, "validation_failed", str(e)[:200])
+        status = data.get("decision") or STATUS_BY_ACTION.get(action, action)
+        rec = make_generic(ep, {**data, "action": action, "parent_id": pid}, user, role,
+                           parent_id=pid, status=status)
+        _notify_action(ep, action, data, user, role, pid, _parent_before, created=rec)
+        out = serialize(rec, role); out["locked"] = True
+        return ok(out, 201)
+    return err(404, "not_found", "Not found.")
+
+
+def create_staff(data, user, role):
+    if not data.get("username") or not data.get("role"):
+        return err(422, "validation_failed", "username and role are required.",
+                   {"username": ["Required."], "role": ["Required."]})
+    User = A.user_model()
+    if User.objects.filter(username=data["username"]).exists():
+        return err(409, "username_taken", "Username already exists.")
+    if data.get("role") not in ("md","manager","sales_manager","production_officer","store_officer"):
+        return err(422, "validation_failed", "Unknown role.", {"role": ["Unknown role."]})
+    temp = secrets.token_urlsafe(12)
+    kwargs = {"username": data["username"]}
+    fields = {f.name for f in User._meta.concrete_fields}
+    for k in ("full_name", "role", "store_type", "notes", "email", "first_name"):
+        if k in data and k in fields: kwargs[k] = data[k]
+    u = User(**kwargs); u.set_password(temp); u.save()
+    _notify("staff_changed", actor=user, sender=user, receiver=u, extra_users=(u,),
+            extra_roles=("md",), reference=f"api:staff:{u.pk}",
+            dedupe_suffix="registered",
+            payload={"action": "registered", "username": u.username, "role": data.get("role")})
+    out = A.public_user(u); out["temporary_password"] = temp; out["must_change_password"] = True
+    return ok(out, 201)
+
+
+def staff_action(pid, action, data, role, actor=None):
+    from django.utils import timezone as _tz
+    u = A.user_model().objects.filter(pk=pid).first()
+    if not u: return err(404, "not_found", "Staff member not found.")
+    if action == "reset-password":
+        temp = secrets.token_urlsafe(9); u.set_password(temp)
+        if hasattr(u, "must_change_password"): u.must_change_password = True
+        u.save()
+        A.revoke_all_refresh(u.pk)
+        _deactivate_devices(u.pk)
+        _notify("staff_changed", actor=actor, sender=actor, receiver=u,
+                extra_users=(u,), extra_roles=("md",),
+                reference=f"api:staff:{u.pk}",
+                dedupe_suffix=f"password_reset:{_tz.now().isoformat()}",
+                payload={"action": "password_reset", "username": u.username,
+                         "must_change_password": True})
+        _notify("security_alert", actor=actor, sender=actor, receiver=u,
+                extra_roles=("md",), reference=f"api:staff:{u.pk}",
+                dedupe_suffix=f"password_reset:{_tz.now().isoformat()}",
+                payload={"action": "password_reset", "username": u.username})
+        return ok({**A.public_user(u), "temporary_password": temp, "must_change_password": True})
+    status = STATUS_BY_ACTION.get(action)
+    if status and hasattr(u, "status"):
+        u.status = status; u.save(update_fields=["status"])
+    elif status and hasattr(u, "is_active"):
+        u.is_active = status == "active"; u.save(update_fields=["is_active"])
+    if action in ("suspend", "dismiss"):
+        A.revoke_all_refresh(u.pk)
+        _deactivate_devices(u.pk)
+    _notify("staff_changed", actor=actor, sender=actor, receiver=u,
+            extra_users=(u,), extra_roles=("md",),
+            reference=f"api:staff:{u.pk}",
+            dedupe_suffix=f"{action}:{_tz.now().isoformat()}",
+            payload={"action": action, "username": u.username,
+                     "status": getattr(u, "status", status)})
+    if action in ("suspend", "dismiss"):
+        _notify("security_alert", actor=actor, sender=actor, receiver=u,
+                extra_roles=("md",), reference=f"api:staff:{u.pk}",
+                dedupe_suffix=f"{action}:{_tz.now().isoformat()}",
+                payload={"action": action, "username": u.username})
+    return ok(A.public_user(u))
