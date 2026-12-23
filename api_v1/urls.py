@@ -3,6 +3,7 @@ Include in project urls as: path('', include('api_v1.urls'))  (paths are absolut
 including /health/ outside /api/v1/ per brief 10.10)."""
 import re
 from django.urls import path
+from django.views.decorators.csrf import csrf_exempt
 from .registry import ENDPOINTS
 from .views import dispatch
 
@@ -24,6 +25,6 @@ for route, eps in sorted(_seen.items(), key=lambda kv: (kv[0].count('<'), -len(k
                 if ep["method"] == request.method:
                     return dispatch(request, ep, **params)
             return dispatch(request, eps[0], **params)  # 405 with structured error
-        return view
+        return csrf_exempt(view)
     name = re.sub(r"[^a-z0-9]+", "_", route.lower()).strip("_")
     urlpatterns.append(path(route, make_view(), name=name))
