@@ -1,0 +1,55 @@
+{% extends "rebuild/base.html" %}
+{% block title %}Decisions{% endblock %}
+{% block breadcrumb %}Decisions{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">Management</div><h1>Decisions</h1></div></div>
+
+<section class="panel"><div class="panel-header"><div><div class="panel-kicker">COMMISSION</div><h2>Waiting MD approval</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Statement</th><th>Sales manager</th><th>Period</th><th class="number">Payable</th><th>Action</th></tr></thead><tbody>
+{% for r in commissions_pending %}<tr><td>COM-{{ r.pk }}</td><td>#{{ r.sales_manager_id }}</td><td>{{ r.period_start }} – {{ r.period_end }}</td><td class="number">{{ r.amount_payable }}</td>
+<td>{% if role == 'md' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ r.pk }}"><button class="button button-primary" name="action" value="commission_approve">Approve</button> <button class="button button-secondary" name="action" value="commission_reject">Reject</button></form>{% else %}MD decides{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">COMMISSION</div><h2>Approved — waiting payment</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Statement</th><th>Sales manager</th><th class="number">Payable</th><th>Action</th></tr></thead><tbody>
+{% for r in commissions_approved %}<tr><td>COM-{{ r.pk }}</td><td>#{{ r.sales_manager_id }}</td><td class="number">{{ r.amount_payable }}</td>
+<td>{% if role == 'gm' %}<form method="post">{% csrf_token %}<input type="hidden" name="id" value="{{ r.pk }}"><input name="method" placeholder="cash/transfer" size="10"> <input name="reference" placeholder="reference" size="12"> <button class="button button-primary" name="action" value="commission_pay">Record payment</button></form>{% else %}GM records payment{% endif %}</td></tr>
+{% empty %}<tr><td colspan="4" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">EXPENSES</div><h2>Waiting decision</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Date</th><th>Description</th><th class="number">Amount</th><th>Action</th></tr></thead><tbody>
+{% for e in expenses_pending %}<tr><td>{{ e.date }}</td><td>{{ e.description }}</td><td class="number">{{ e.amount }}</td>
+<td><form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ e.pk }}"><button class="button button-primary" name="action" value="expense_approve">Approve</button> <button class="button button-secondary" name="action" value="expense_reject">Reject</button></form></td></tr>
+{% empty %}<tr><td colspan="4" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">DIRECT SALES</div><h2>Waiting MD confirmation</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Date</th><th>Buyer</th><th class="number">Qty</th><th class="number">Total</th><th class="number">Balance</th><th>Action</th></tr></thead><tbody>
+{% for s in direct_pending %}<tr><td>{{ s.date }}</td><td>{{ s.buyer_name }}</td><td class="number">{{ s.qty_sold }}</td><td class="number">{{ s.total_sale_value }}</td><td class="number">{{ s.balance }}</td>
+<td>{% if role == 'md' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ s.pk }}"><button class="button button-primary" name="action" value="direct_confirm">Confirm</button> <button class="button button-secondary" name="action" value="direct_reject">Reject</button></form>{% else %}MD decides{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">WAREHOUSE</div><h2>Deliveries waiting verification</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Date</th><th>Delivery</th><th>Supply to</th><th class="number">Qty</th><th>Action</th></tr></thead><tbody>
+{% for d in warehouse_pending %}<tr><td>{{ d.date }}</td><td>{{ d.delivery_name }}</td><td>{{ d.supply_to }}</td><td class="number">{{ d.quantity }}</td>
+<td>{% if role == 'gm' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ d.pk }}"><input name="note" placeholder="reason" size="14"> <button class="button button-secondary" name="action" value="warehouse_reject">Reject</button></form>{% else %}GM verifies/rejects{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">STOCK</div><h2>Adjustments waiting MD decision</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Reference</th><th>Detail</th><th>Status</th><th>Action</th></tr></thead><tbody>
+{% for a in stock_adjustments %}<tr><td>{{ a.reference }}</td><td>{{ a.payload }}</td><td>{{ a.status }}</td>
+<td>{% if role == 'md' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ a.pk }}"><button class="button button-primary" name="action" value="adjustment_approve">Approve</button> <button class="button button-secondary" name="action" value="adjustment_reject">Reject</button></form>{% else %}MD decides{% endif %}</td></tr>
+{% empty %}<tr><td colspan="4" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">DEVICES</div><h2>My signed-in devices</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Device</th><th>Platform</th><th>Active</th><th>Last seen</th><th>Action</th></tr></thead><tbody>
+{% for d in my_devices %}<tr><td>{{ d.device_id }}</td><td>{{ d.platform }}</td><td>{{ d.is_active }}</td><td>{{ d.last_seen_at }}</td>
+<td>{% if d.is_active %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ d.pk }}"><button class="button button-secondary" name="action" value="device_revoke">Sign out</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty-state">No devices.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

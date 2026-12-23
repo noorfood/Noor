@@ -516,7 +516,9 @@ def create_bound(model, payload, user, parent_id=None):
     fields = {f.name: f for f in model._meta.concrete_fields}
     DENY = {"status","decided_by","decided_at","confirmed_by","confirmed_at","is_locked",
             "resolved_by","resolved_at","decision_by","returned_by","returned_at",
-            "sender","sent_by","created_by","approved_by","cost_approved_by"}
+            "sender","sent_by","created_by","approved_by","cost_approved_by",
+            "review_status","reviewed_by","reviewed_at","review_note","decision_note",
+            "md_notes","confirmed_by_name","confirm_note","resolution_note"}
     kwargs = {}
     for k, v in payload.items():
         if k in DENY: continue
@@ -529,7 +531,12 @@ def create_bound(model, payload, user, parent_id=None):
             kwargs[k] = v
     for name, f in fields.items():
         if name in kwargs or f"{name}_id" in kwargs: continue
-        if f.is_relation and f.related_model is A.user_model():
+        if f.is_relation and f.related_model is A.user_model() and name not in (
+                "decided_by", "confirmed_by", "resolved_by", "decision_by",
+                "returned_by", "approved_by", "cost_approved_by", "reviewed_by"):
+            # Decision/confirmation FKs stay empty until the decision happens;
+            # auto-filling them breaks model constraints (e.g. money handover
+            # pending must have no decider, direct sale confirmer must be MD).
             kwargs[f"{name}_id"] = user.pk
         elif name in ("date", "effective_from") and not f.null:
             kwargs[name] = date.today().isoformat()
@@ -557,7 +564,7 @@ def make_generic(ep, payload, user, role, parent_id=None, status="recorded"):
 # ---- round-2 enforcement integration ---------------------------------------
 PARENT_MODELS = {
     "cleaning-jobs": "bag_stock.CleaningJob", "corrections": "commerce.MoneyCorrectionRequest",
-    "direct-sales": "sales.SalesRecord", "distributions": "sales.SalesDistributionRecord",
+    "direct-sales": "sales.DirectSalePayment",  # G11 parent bug fix, "distributions": "sales.SalesDistributionRecord",
     "finished-handovers": "bag_stock.FinishedHandover", "handovers": "bag_stock.FinishedHandover",
     "money-handovers": "commerce.MoneyHandover", "production-handovers": "bag_stock.ProductionTransfer",
     "raw-receipts": "procurement.RawMaterialReceipt", "reported-sales": "commerce.ReportedSale",
@@ -565,12 +572,41 @@ PARENT_MODELS = {
 }
 CREDIT_RESOURCES = {"direct-sales", "reported-sales", "distributions", "sales", "sales-results"}
 
+def _customer_record(data):
+    cid = data.get("customer_id") or data.get("customer")
+    if cid and str(cid).isdigit():
+        rec = ApiRecord.objects.filter(kind="customers", pk=cid).first()
+        if rec: return rec
+    name = str(data.get("buyer") or data.get("buyer_name") or data.get("customer_name") or "").strip()
+    if name:
+        for rec in ApiRecord.objects.filter(kind="customers")[:1000]:
+            if str((rec.payload or {}).get("name") or "").strip().lower() == name.lower():
+                return rec
+    return None
+
 def _credit_limit_for(data):
-    # server-side only: client-supplied credit_limit is ignored (reviewer B5)
+    # Per-customer limit wins (G14); else global default. Client-sent
+    # credit_limit in the sale payload is never trusted.
+    rec = _customer_record(data)
+    if rec and (rec.payload or {}).get("credit_limit") not in (None, ""):
+        return (rec.payload or {}).get("credit_limit")
     rec = ApiRecord.objects.filter(kind="credit-limits").order_by("-id").first()
     if rec:
         return (rec.payload or {}).get("default_limit") or (rec.payload or {}).get("limit")
     return None
+
+def _server_outstanding(data):
+    """Computed outstanding for the identified customer, or None."""
+    rec = _customer_record(data)
+    name = str((rec.payload or {}).get("name") if rec else
+               data.get("buyer") or data.get("buyer_name") or "").strip()
+    if not name:
+        return None
+    from .aggregates import customer_balances
+    for c in customer_balances()["customers"]:
+        if c["name"].lower() == name.lower():
+            return c["outstanding_balance"]
+    return "0.00"
 
 def enforce_write(ep, data, user, role):
     """Raise E.ApiError on any rule breach. Called before every write."""
@@ -603,7 +639,10 @@ def enforce_write(ep, data, user, role):
     if credit_amt is None and str(data.get("payment_type","")).lower() == "credit":
         credit_amt = data.get("amount") or data.get("total_amount")
     if credit_amt is not None and (res in CREDIT_RESOURCES or data.get("payment_type")):
-        result = E.check_credit_limit(data.get("outstanding_balance", 0), credit_amt,
+        _outstanding = _server_outstanding(data)
+        if _outstanding is None:
+            _outstanding = data.get("outstanding_balance", 0)
+        result = E.check_credit_limit(_outstanding, credit_amt,
             _credit_limit_for(data), override=bool(data.get("credit_override")), actor_role=role)
         if result.get("override"):
             E.audit_override(actor_id=user.pk, actor_role=role,
@@ -781,7 +820,9 @@ def special(request, ep, user, role, params):
             return err(422, "wrong_current_password", "Current password is wrong.", {"current_password": ["Wrong."]})
         if len(data.get("new_password", "")) < 8:
             return err(422, "weak_password", "New password needs at least 8 characters.", {"new_password": ["Too short."]})
-        user.set_password(data["new_password"]); user.save()
+        user.set_password(data["new_password"])
+        if hasattr(user, "must_change_password"): user.must_change_password = False
+        user.save()
         A.revoke_all_refresh(user.pk)
         return ok({"status": "password_changed", "locked": True})
     if path == "/api/v1/sync/":
@@ -832,8 +873,16 @@ def special(request, ep, user, role, params):
             if role == "sales_manager" and q.get("sm_id") and str(q["sm_id"]) != str(user.pk):
                 return err(403, "forbidden_role", "You can only see your own statement.")
             if q.get("from_records") or not q.get("packs_sold"):
+                from .gaps import resolve_target_packs
+                _tp = resolve_target_packs(q.get("sm_id") or user.pk,
+                                           q["period_start"], q.get("target_packs"))
+                if not _tp:
+                    return err(422, "validation_failed",
+                               "No sales target is set for this sales manager "
+                               "for that month. The MD must set a target first.",
+                               {"target_packs": ["No target set for that month."]})
                 out = statement_from_records(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
-                    target_packs=q.get("target_packs",0), allowance_pct=q.get("allowance_pct","10"))
+                    target_packs=_tp, allowance_pct=q.get("allowance_pct","10"))
             else:
                 out = build_statement(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
                     packs_sold=q.get("packs_sold",0), collected_cash=q.get("collected_cash",0),
@@ -848,6 +897,55 @@ def special(request, ep, user, role, params):
 def aggregate(request, ep, user, role, params):
     model = bound_model(ep)
     data = {"resource": ep["path"], "role": role}
+    # v2 computed figures (G3); count/latest below stay for compatibility.
+    try:
+        from . import aggregates as _AG
+        _path = ep["path"]
+        if ep["resource"] == "dashboards":
+            data["figures"] = _AG.dashboard_figures(role, user)
+        elif _path.startswith("/api/v1/stock/"):
+            data["balances"] = _AG.stock_balances()
+            data["figures"] = data["balances"]
+        elif _path == "/api/v1/money/summary/":
+            data["figures"] = _AG.money_summary()
+        elif _path.startswith("/api/v1/money/trace/"):
+            data["figures"] = _AG.money_trace(params.get("sale") or params.get("id"))
+        elif _path == "/api/v1/oversight/aged/":
+            data["figures"] = _AG.aged_handovers()
+        elif _path.startswith("/api/v1/oversight/custodians/"):
+            data["figures"] = _AG.custodian_figures(params.get("id"))
+        elif _path in ("/api/v1/oversight/", "/api/v1/decisions/", "/api/v1/settings/"):
+            data["figures"] = _AG.oversight_counts()
+        elif _path == "/api/v1/customers/balances/":
+            data["figures"] = _AG.customer_balances()
+            data["balances"] = data["figures"]["customers"]
+        elif _path.startswith("/api/v1/customers/") and _path.endswith("/balance/"):
+            _bal = _AG.customer_balances()
+            _cid = str(params.get("id") or "")
+            data["figures"] = {"customer": next(
+                (c for c in _bal["customers"] if str(c["customer_id"]) == _cid), None),
+                "total_outstanding": _bal["total_outstanding"], "basis": _bal["basis"]}
+        elif _path.startswith("/api/v1/reports/"):
+            data["figures"] = _AG.report_figures(_path, user, role, params)
+        elif _path.startswith("/api/v1/team-members/"):
+            data["figures"] = _AG.team_ledger(params.get("id"))
+        elif _path == "/api/v1/targets/mine/":
+            _T = apps.get_model("pricing.SalesTarget")
+            data["figures"] = {"targets": [serialize(o, role) for o in
+                                _T.objects.filter(sales_manager_id=user.pk).order_by("-id")[:20]]}
+        elif _path.endswith("/thread/"):
+            _Note = apps.get_model("bag_stock.FinishedReviewNote")
+            _hid = params.get("id")
+            _notes = _Note.objects.filter(handover_id=_hid).order_by("id")[:200] \
+                if str(_hid).isdigit() else []
+            data["messages"] = [serialize(o, role) for o in _notes]
+            data["figures"] = {"message_count": len(data["messages"])}
+        elif ep["resource"] == "bran":
+            data["figures"] = {"stock": _AG.stock_balances()["raw_store"]}
+        elif ep["resource"] == "ledger":
+            data["figures"] = {"stock": _AG.stock_balances()}
+    except Exception:
+        _log.exception("computed aggregate failed for %s", ep["path"])
     if ep["resource"] == "dashboards":
         waiting = ApiRecord.objects.filter(status__in=("pending","needs_review","partially_received")).count()
         data.update({"custody_summary": {"records": ApiRecord.objects.count()},
@@ -857,6 +955,10 @@ def aggregate(request, ep, user, role, params):
     if model is not None:
         try:
             qs = filtered_qs(request, model)
+            if ep["path"] == "/api/v1/targets/mine/" and role == "sales_manager":
+                qs = model.objects.filter(sales_manager_id=user.pk).order_by("-pk")[:500]
+            if ep["path"].endswith("/thread/") and str(params.get("id") or "").isdigit():
+                qs = model.objects.filter(pk=params["id"])
             data["count"] = qs.count()
             data["latest"] = [serialize(o, role) for o in qs[:10]]
         except Exception:
@@ -918,15 +1020,29 @@ def handle(request, ep, user, role, params):
     model = bound_model(ep)
     pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
 
+    if ep.get("source") == "v2-gaps":
+        from .gaps import handle_v2
+        _v2 = handle_v2(request, ep, user, role, params, data)
+        if isinstance(_v2, tuple) and _v2[0] == "paginate":
+            page, meta = paginate(request, _v2[1])
+            return ok(page, **meta)
+        if isinstance(_v2, tuple) and _v2[0] == "preferences":
+            if method == "PUT":
+                prefs = data.get("preferences") if isinstance(data.get("preferences"), dict) else data
+                return ok({"preferences": _save_preferences(user, prefs)})
+            return ok({"preferences": _get_preferences(user)})
+        if isinstance(_v2, tuple) and _v2[0] == "cleaning_close":
+            return _close_cleaning_job(user, role, data, _v2[1])
+        if _v2 is not None:
+            return _v2
     if kind == "special":
         return special(request, ep, user, role, params)
     if ep["path"] in ("/api/v1/receipts/{code}/", "/api/v1/receipts/{ref}/"):
-        rec = ApiRecord.objects.filter(reference=pid).first()
-        if not rec:
+        from .gaps import receipt_lookup
+        found = receipt_lookup(pid)
+        if not found:
             return err(404, "receipt_not_found", "Receipt not found.")
-        p = rec.payload or {}
-        return ok({"reference": rec.reference, "status": rec.status,
-                   "quantity": p.get("quantity") or p.get("qty"), "date": p.get("date") or rec.created_at.date().isoformat()})
+        return ok(found)
     if kind == "aggregate":
         return aggregate(request, ep, user, role, params)
 
@@ -998,15 +1114,20 @@ def handle(request, ep, user, role, params):
         return ok({"id": str(att.id), "filename": att.filename, "size_bytes": att.size_bytes,
                    "locked": True, "private": True}, 201)
     if ep["resource"] == "exports" and method == "POST":
-        # synchronous export generation (no worker yet): build CSV rows now, mark ready
-        rows = ApiRecord.objects.all()[:1000]
-        csv_text = "id,kind,reference,status,created_at\n" + "\n".join(
-            f"{r.id},{r.kind},{r.reference},{r.status},{r.created_at.isoformat()}" for r in rows)
-        job = ExportJob.objects.create(requested_by=user.pk, report=data.get("report", "weekly"),
-                                       fmt=data.get("format", "csv"), params=data, status="ready")
-        out = serialize(job, role); out["rows"] = rows.count(); out["csv"] = csv_text
+        from .gaps import build_export_csv
+        report = str(data.get("report", "weekly")).lower()
+        csv_text, row_count = build_export_csv(report, data)
+        if csv_text is None:
+            return err(422, "validation_failed",
+                       "Unknown report. Use weekly, sales, production, deliveries, money or expenses.",
+                       {"report": ["Unknown report."]})
+        job = ExportJob.objects.create(requested_by=user.pk, report=report,
+                                       fmt="csv", params=data, status="ready",
+                                       csv_text=csv_text)
+        out = serialize(job, role); out.pop("csv_text", None)
+        out["rows"] = row_count; out["csv"] = csv_text
         ApiRecord.objects.create(kind="export", reference=str(job.id), status="ready",
-            payload={"report": job.report, "rows": rows.count()}, owner_id=user.pk, owner_role=role)
+            payload={"report": job.report, "rows": row_count}, owner_id=user.pk, owner_role=role)
         return ok(out, 201)
 
     if kind == "list":
@@ -1015,7 +1136,15 @@ def handle(request, ep, user, role, params):
         if ep["resource"] == "notifications":
             items = [serialize(o, role) for o in Notification.objects.filter(user_id=user.pk)[:500]]
         elif model is not None:
-            try: items = [serialize(o, role) for o in filtered_qs(request, model)]
+            try:
+                _qs = filtered_qs(request, model)
+                if ep["resource"] in ("production-handovers", "finished-handovers",
+                                      "sales-handovers") and role not in ("md", "gm"):
+                    from django.db.models import Q as _Q
+                    _qs = [o for o in _qs if o.recipient_id == user.pk or o.sent_by_id == user.pk]
+                    items = [serialize(o, role) for o in _qs]
+                else:
+                    items = [serialize(o, role) for o in _qs]
             except Exception: items = [serialize(o, role) for o in generic_qs(ep, user, role)]
         else:
             items = [serialize(o, role) for o in generic_qs(ep, user, role)]
@@ -1036,6 +1165,11 @@ def handle(request, ep, user, role, params):
                   ApiRecord.objects.filter(reference=pid).first()
         if obj is None:
             return err(404, "not_found", "Record not found.")
+        if ep["resource"] in ("production-handovers", "finished-handovers",
+                              "sales-handovers") and role not in ("md", "gm") \
+                and hasattr(obj, "recipient_id") \
+                and user.pk not in (obj.recipient_id, obj.sent_by_id):
+            return err(403, "forbidden_role", "This handover is not yours.")
         return ok(serialize(obj, role))
 
     if kind in ("create", "config_write"):
@@ -1070,6 +1204,11 @@ def handle(request, ep, user, role, params):
 
     if kind == "action":
         action = ep["path"].rstrip("/").split("/")[-1]
+        if ep["resource"] == "warehouse-deliveries" and action == "verify" and \
+                str(data.get("decision") or "").lower() in ("rejected", "reject", "not_verified"):
+            return err(422, "validation_failed",
+                       "Use POST /warehouse-deliveries/{id}/reject/ to reject a delivery.",
+                       {"decision": ["Use the reject endpoint."]})
         _pm, _parent_before = parent_obj(ep, pid)
         if _parent_before is None and str(pid).isdigit():
             _parent_before = ApiRecord.objects.filter(kind=ep["resource"], pk=pid).first()
@@ -1094,14 +1233,39 @@ def handle(request, ep, user, role, params):
             if parent is None: return err(404, "not_found", "Record not found.")
             rec = make_generic(ep, {**data, "action": action, "parent_id": pid}, user, role,
                                parent_id=pid, status=getattr(parent, "status", action))
+            if ep["resource"] == "warehouse-deliveries" and action == "verify":
+                from django.utils import timezone as _tz2
+                parent.confirmed_at = _tz2.now()
+                parent.confirmed_by_name = getattr(user, "full_name", "") or ""
+                if data.get("note") or data.get("confirm_note"):
+                    parent.confirm_note = str(data.get("note") or data.get("confirm_note"))
+                parent.save(update_fields=["confirmed_at", "confirmed_by_name", "confirm_note"])
             _notify_action(ep, action, data, user, role, pid, parent, created=rec)
             out = serialize(parent, role); out["event_id"] = rec.id; out["locked"] = True
             return ok(out, 200)
         if model is not None:
+            # money receipt cap against real amount (G10)
+            if ep["resource"] == "money-handovers" and action == "receipts" and _parent_before is not None:
+                from .gaps import money_received_total
+                from decimal import Decimal as _D
+                try: _amt = _D(str(data.get("amount")))
+                except Exception: _amt = None
+                if _amt is not None and money_received_total(pid) + _amt > _D(str(_parent_before.amount)):
+                    return err(422, "partial_exceeds_sent",
+                               "Receipts would exceed the amount sent.",
+                               {"amount": ["More than the amount sent."]})
             try:
                 obj = create_bound(model, data, user, parent_id=pid)
+                _after_action(ep, action, data, user, role, pid, obj)
                 _notify_action(ep, action, data, user, role, pid, _parent_before, created=obj)
-                return ok(serialize(obj, role), 201)
+                out = serialize(obj, role)
+                if ep["resource"] == "money-handovers" and action == "receipts":
+                    _pm2, _parent2 = parent_obj(ep, pid)
+                    if _parent2 is not None:
+                        from .gaps import money_received_total
+                        out["handover_status"] = _parent2.status
+                        out["received_total"] = format(money_received_total(pid).quantize(__import__("decimal").Decimal("0.01")), "f")
+                return ok(out, 201)
             except ValidationError as e:
                 return err(422, "validation_failed", "Check the fields.", dict(getattr(e, "message_dict", {}) or {"detail": e.messages}))
             except (IntegrityError, ValueError, TypeError) as e:
@@ -1127,9 +1291,11 @@ def create_staff(data, user, role):
     temp = secrets.token_urlsafe(12)
     kwargs = {"username": data["username"]}
     fields = {f.name for f in User._meta.concrete_fields}
-    for k in ("full_name", "role", "store_type", "notes", "email", "first_name"):
+    for k in ("full_name", "role", "store_type", "sales_user_type", "notes", "email", "first_name"):
         if k in data and k in fields: kwargs[k] = data[k]
-    u = User(**kwargs); u.set_password(temp); u.save()
+    u = User(**kwargs); u.set_password(temp)
+    if hasattr(u, "must_change_password"): u.must_change_password = True
+    u.save()
     _notify("staff_changed", actor=user, sender=user, receiver=u, extra_users=(u,),
             extra_roles=("md",), reference=f"api:staff:{u.pk}",
             dedupe_suffix="registered",
@@ -1179,3 +1345,71 @@ def staff_action(pid, action, data, role, actor=None):
                 dedupe_suffix=f"{action}:{_tz.now().isoformat()}",
                 payload={"action": action, "username": u.username})
     return ok(A.public_user(u))
+
+
+def _close_cleaning_job(user, role, data, pid):
+    """G5: close a cleaning job; counts_differ from recorded returns."""
+    Job = apps.get_model("bag_stock.CleaningJob")
+    job = Job.objects.filter(pk=pid).first() if str(pid).isdigit() else None
+    if job is None:
+        return err(404, "not_found", "Cleaning job not found.")
+    if job.status == "closed":
+        return ok(serialize(job, role))
+    from django.db.models import Sum as _Sum
+    clean_total = job.returns.aggregate(t=_Sum("clean_bags"))["t"] or 0
+    job.counts_differ = bool(clean_total != job.issued_bags)
+    job.status = "needs_review" if job.counts_differ and not data.get("accept_difference") else "closed"
+    if data.get("force_close"):
+        job.status = "closed"
+    job.save(update_fields=["status", "counts_differ"])
+    out = serialize(job, role)
+    out["clean_bags_total"] = clean_total
+    return ok(out)
+
+
+def _after_action(ep, action, data, user, role, pid, obj):
+    """Parent updates the old API skipped (G5/G10/G11)."""
+    try:
+        if ep["resource"] == "cleaning-jobs" and action == "returns" and data.get("is_final"):
+            _close_cleaning_job(user, role, data, pid)
+        elif ep["resource"] == "finished-handovers" and action == "receipts":
+            _m, parent = parent_obj(ep, pid)
+            if parent is not None:
+                # receipts child rows are truth even without received_packs S-field
+                from django.db.models import Sum as _Sum
+                total = parent.__class__.objects.get(pk=pid)  # refresh base
+                Receipt = apps.get_model("bag_stock.FinishedPartialReceipt")
+                received = Receipt.objects.filter(handover_id=pid).aggregate(t=_Sum("packs"))["t"] or 0
+                parent.received_packs = min(received, parent.packs) if received else parent.received_packs
+                if data.get("is_final"):
+                    parent.status = "accepted" if received >= parent.packs else "disputed"
+                elif received:
+                    parent.status = "partial"
+                parent.save(update_fields=["received_packs", "status"])
+        elif ep["resource"] == "finished-handovers" and action == "returns":
+            _m, parent = parent_obj(ep, pid)
+            if parent is not None:
+                from django.db.models import Sum as _Sum
+                Ret = apps.get_model("bag_stock.FinishedPartialReturn")
+                parent.returned_packs = Ret.objects.filter(handover_id=pid).aggregate(t=_Sum("packs"))["t"] or 0
+                parent.save(update_fields=["returned_packs"])
+        elif ep["resource"] == "money-handovers" and action == "receipts":
+            _m, parent = parent_obj(ep, pid)
+            if parent is not None:
+                from .gaps import money_received_total
+                from decimal import Decimal as _D
+                if money_received_total(pid) >= _D(str(parent.amount)) and parent.status != "confirmed":
+                    from django.utils import timezone as _tz
+                    parent.status = "confirmed"; parent.decided_by_id = user.pk
+                    parent.decided_at = _tz.now()
+                    parent.save(update_fields=["status", "reason", "decided_by", "decided_at"])
+        elif ep["resource"] == "direct-sales" and action == "payments":
+            _m, parent = parent_obj(ep, pid)
+            if parent is not None:
+                from decimal import Decimal as _D
+                parent.balance = max(_D("0"), _D(str(parent.balance or 0)) - _D(str(obj.amount or 0)))
+                if parent.balance == 0:
+                    parent.payment_type = "full"
+                parent.save(update_fields=["balance", "payment_type"])
+    except Exception:
+        _log.exception("after-action parent update failed %s %s", ep["resource"], action)

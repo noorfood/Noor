@@ -114,6 +114,10 @@ class MillingRecord(models.Model):
     powder_bags=models.PositiveIntegerField(null=True,blank=True)
     machine=models.CharField(max_length=100,blank=True)
     officer=models.ForeignKey(User,on_delete=models.PROTECT,related_name='new_milling_records')
+    review_status=models.CharField(max_length=16,choices=[('pending','Waiting review'),('approved','Approved'),('rejected','Rejected'),('needs_review','Needs review')],default='pending')
+    reviewed_by=models.ForeignKey(User,on_delete=models.SET_NULL,null=True,blank=True,related_name='milling_reviews')
+    reviewed_at=models.DateTimeField(null=True,blank=True)
+    review_note=models.CharField(max_length=300,blank=True)
     created_at=models.DateTimeField(auto_now_add=True)
     class Meta:
         ordering=['-date','-created_at']
@@ -129,6 +133,10 @@ class PackagingRecord(models.Model):
     packs=models.PositiveIntegerField()
     pack_size_kg=models.DecimalField(max_digits=8,decimal_places=2)
     officer=models.ForeignKey(User,on_delete=models.PROTECT,related_name='new_packaging_records')
+    review_status=models.CharField(max_length=16,choices=[('pending','Waiting review'),('approved','Approved'),('rejected','Rejected'),('needs_review','Needs review')],default='pending')
+    reviewed_by=models.ForeignKey(User,on_delete=models.SET_NULL,null=True,blank=True,related_name='packaging_reviews')
+    reviewed_at=models.DateTimeField(null=True,blank=True)
+    review_note=models.CharField(max_length=300,blank=True)
     created_at=models.DateTimeField(auto_now_add=True)
     class Meta:
         ordering=['-date','-created_at']
@@ -271,7 +279,7 @@ class SalesGoodsHandover(models.Model):
     packs=models.PositiveIntegerField()
     sent_by=models.ForeignKey(User,on_delete=models.PROTECT,related_name='sales_goods_sent')
     recipient=models.ForeignKey(User,on_delete=models.PROTECT,related_name='sales_goods_assigned')
-    status=models.CharField(max_length=12,choices=[('pending','Waiting'),('received','Received'),('disputed','Needs review'),('returned','Returned')],default='pending')
+    status=models.CharField(max_length=12,choices=[('pending','Waiting'),('received','Received'),('disputed','Needs review'),('returned','Returned'),('resolved','Resolved')],default='pending')
     reason=models.CharField(max_length=300,blank=True)
     decided_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='sales_goods_decisions')
     decided_at=models.DateTimeField(null=True,blank=True)

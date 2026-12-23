@@ -238,6 +238,11 @@ class OperationalExpense(models.Model):
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     notes = models.TextField(blank=True)
     recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role__in': ['md', 'manager']})
+    # Decision flow (v2): recorder cannot decide own expense; MD/GM other party decides.
+    status = models.CharField(max_length=16, choices=[('pending','Waiting decision'),('approved','Approved'),('rejected','Rejected')], default='pending')
+    decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses_decided')
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

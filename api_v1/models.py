@@ -124,6 +124,7 @@ class ExportJob(models.Model):
     fmt = models.CharField(max_length=20, default="csv")
     status = models.CharField(max_length=30, default="queued")
     params = models.JSONField(default=dict)
+    csv_text = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -131,3 +132,28 @@ class PasswordResetRequest(models.Model):
     username = models.CharField(max_length=150)
     status = models.CharField(max_length=30, default="waiting_for_md")
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class CommissionStatementRecord(models.Model):
+    """Persisted commission statement (v2 G8): computed once, MD approves,
+    GM records payment. Amounts are the statement snapshot; never edited."""
+    sales_manager_id = models.IntegerField(db_index=True)
+    period_start = models.DateField()
+    period_end = models.DateField()
+    statement = models.JSONField(default=dict)
+    amount_payable = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    status = models.CharField(max_length=16, default="pending",
+        choices=[("pending", "Waiting MD approval"), ("approved", "Approved"),
+                 ("paid", "Paid"), ("rejected", "Rejected")])
+    created_by_id = models.IntegerField(null=True, blank=True)
+    approved_by_id = models.IntegerField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.CharField(max_length=300, blank=True)
+    paid_by_id = models.IntegerField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    payment_method = models.CharField(max_length=20, blank=True)
+    payment_reference = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-id"]

@@ -16,7 +16,8 @@ for ep in ENDPOINTS:
     # Register once per path with a method->endpoint map via closure list.
     _seen.setdefault(route, []).append(ep)
 
-for route, eps in _seen.items():
+# Literal routes (staff/directory/) must win over parameter routes (staff/<id>/).
+for route, eps in sorted(_seen.items(), key=lambda kv: (kv[0].count('<'), -len(kv[0]))):
     def make_view(eps=eps):
         def view(request, **params):
             for ep in eps:

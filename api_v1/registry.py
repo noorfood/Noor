@@ -17,3 +17,93 @@ ENDPOINTS += [
  {'method':'POST','path':'/api/v1/auth/password/reentry/','group':'Auth and account','roles':_ALL,'kind':'special','resource':'auth','model':None,'public':False,'source':'round2'},
  {'method':'GET','path':'/api/v1/commissions/statement/','group':'Sales manager','roles':['sales_manager','gm','md'],'kind':'special','resource':'commissions','model':None,'public':False,'source':'round2'},
 ]
+
+# ---- v2 gap endpoints (G1-G14, API_CONTRACT.md section 15) -----------------
+# Role widenings on existing routes (reads only; writes stay strict):
+for _ep in ENDPOINTS:
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/prices/":
+        _ep["roles"] = ["md", "gm", "sales_manager"]  # G2 price picker for SM/GM
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/production-handovers/":
+        _ep["roles"] = ["raw_store", "production"]  # G4 incoming list
+    if _ep["method"] == "GET" and _ep["path"] in ("/api/v1/finished-handovers/",
+                                                  "/api/v1/finished-handovers/{id}/",
+                                                  "/api/v1/finished-handovers/{id}/thread/"):
+        _ep["roles"] = ["production", "finished_store"]  # G4/G6
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/sales-handovers/":
+        _ep["roles"] = ["finished_store", "sales_manager"]  # G4 incoming list
+    if _ep["method"] == "POST" and _ep["path"] == "/api/v1/finished-handovers/{id}/messages/":
+        _ep["roles"] = ["production", "finished_store"]  # G6 both sides can message
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/warehouses/":
+        _ep["roles"] = ["finished_store", "gm", "md"]
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/team-members/":
+        _ep["roles"] = ["sales_manager", "gm", "md"]
+
+_ALL = ["finished_store", "gm", "md", "production", "raw_store", "sales_manager"]
+def _v2(method, path, group, roles, kind, resource, model=None):
+    return {"method": method, "path": path, "group": group, "roles": roles,
+            "kind": kind, "resource": resource, "model": model,
+            "public": False, "source": "v2-gaps"}
+
+ENDPOINTS += [
+    _v2("GET", "/api/v1/staff/directory/", "Shared", _ALL, "list", "staff-directory"),
+    _v2("GET", "/api/v1/production-handovers/{id}/", "Production", ["production", "raw_store"], "detail", "production-handovers", "bag_stock.ProductionTransfer"),
+    _v2("POST", "/api/v1/cleaning-jobs/{id}/close/", "Raw store", ["raw_store"], "action", "cleaning-jobs", "bag_stock.CleaningJob"),
+    _v2("POST", "/api/v1/milling-records/{id}/review/", "GM", ["gm", "md"], "action", "milling-records", "bag_stock.MillingRecord"),
+    _v2("GET", "/api/v1/milling-records/{id}/review-status/", "GM", ["gm", "md"], "detail", "milling-records", "bag_stock.MillingRecord"),
+    _v2("POST", "/api/v1/packaging-records/{id}/review/", "GM", ["gm", "md"], "action", "packaging-records", "bag_stock.PackagingRecord"),
+    _v2("GET", "/api/v1/packaging-records/{id}/review-status/", "GM", ["gm", "md"], "detail", "packaging-records", "bag_stock.PackagingRecord"),
+    _v2("GET", "/api/v1/stock-adjustments/", "MD", ["md", "gm"], "list", "stock-adjustments"),
+    _v2("GET", "/api/v1/stock-adjustments/{id}/", "MD", ["md", "gm", "finished_store"], "detail", "stock-adjustments"),
+    _v2("POST", "/api/v1/commissions/statements/", "Commission", ["sales_manager", "gm", "md"], "create", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("GET", "/api/v1/commissions/statements/", "Commission", ["sales_manager", "gm", "md"], "list", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("GET", "/api/v1/commissions/statements/{id}/", "Commission", ["sales_manager", "gm", "md"], "detail", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("POST", "/api/v1/commissions/statements/{id}/approve/", "Commission", ["md"], "action", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("POST", "/api/v1/commissions/statements/{id}/reject/", "Commission", ["md"], "action", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("POST", "/api/v1/commissions/statements/{id}/pay/", "Commission", ["gm"], "action", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("GET", "/api/v1/devices/", "Shared", _ALL, "list", "devices-list", "api_v1.Device"),
+    _v2("POST", "/api/v1/devices/{id}/revoke/", "Shared", _ALL, "action", "devices-list", "api_v1.Device"),
+    _v2("POST", "/api/v1/warehouse-deliveries/{id}/reject/", "GM", ["gm"], "action", "warehouse-deliveries", "finished_store.WarehouseDelivery"),
+    _v2("POST", "/api/v1/direct-sales/{id}/confirm/", "MD", ["md"], "action", "direct-sales", "sales.DirectSalePayment"),
+    _v2("POST", "/api/v1/direct-sales/{id}/reject/", "MD", ["md"], "action", "direct-sales", "sales.DirectSalePayment"),
+    _v2("POST", "/api/v1/expenses/{id}/approve/", "MD", ["md", "gm"], "action", "expenses", "pricing.OperationalExpense"),
+    _v2("POST", "/api/v1/expenses/{id}/reject/", "MD", ["md", "gm"], "action", "expenses", "pricing.OperationalExpense"),
+    _v2("GET", "/api/v1/expenses/{id}/", "MD", ["md", "gm"], "detail", "expenses", "pricing.OperationalExpense"),
+    _v2("POST", "/api/v1/sales-handovers/{id}/resolve/", "GM", ["gm", "md"], "action", "sales-handovers", "bag_stock.SalesGoodsHandover"),
+    _v2("POST", "/api/v1/money-handovers/{id}/confirm/", "GM", ["gm", "md"], "action", "money-handovers", "commerce.MoneyHandover"),
+    _v2("PATCH", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
+    _v2("PUT", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
+    _v2("POST", "/api/v1/staff/{id}/delete/", "MD", ["md"], "action", "staff", "accounts.User"),
+    _v2("GET", "/api/v1/attachments/{id}/", "Shared", _ALL, "detail", "attachments", "api_v1.Attachment"),
+    _v2("GET", "/api/v1/attachments/{id}/download/", "Shared", _ALL, "detail", "attachments", "api_v1.Attachment"),
+    _v2("GET", "/api/v1/exports/", "MD", ["md"], "list", "exports", "api_v1.ExportJob"),
+    _v2("GET", "/api/v1/exports/{id}/download/", "MD", ["md"], "detail", "exports", "api_v1.ExportJob"),
+    _v2("GET", "/api/v1/notifications/preferences/", "Shared", _ALL, "special", "notification-preferences"),
+    _v2("PUT", "/api/v1/notifications/preferences/", "Shared", _ALL, "special", "notification-preferences"),
+    _v2("PATCH", "/api/v1/customers/{id}/", "Sales", ["sales_manager", "gm", "md"], "action", "customers"),
+    _v2("GET", "/api/v1/customers/{id}/", "Sales", ["sales_manager", "gm", "md"], "detail", "customers"),
+    _v2("PATCH", "/api/v1/team-members/{id}/", "Sales", ["sales_manager"], "action", "team-members", "sales.SalesPerson"),
+    _v2("GET", "/api/v1/team-members/{id}/", "Sales", ["sales_manager", "gm", "md"], "detail", "team-members", "sales.SalesPerson"),
+    _v2("POST", "/api/v1/warehouses/", "MD", ["md", "gm"], "create", "warehouses", "finished_store.Warehouse"),
+    _v2("PATCH", "/api/v1/warehouses/{id}/", "MD", ["md", "gm"], "action", "warehouses", "finished_store.Warehouse"),
+    _v2("GET", "/api/v1/warehouses/{id}/", "Shared", ["finished_store", "gm", "md"], "detail", "warehouses", "finished_store.Warehouse"),
+    _v2("POST", "/api/v1/cleaners/", "MD", ["md", "gm"], "create", "cleaners"),
+    _v2("POST", "/api/v1/suppliers/", "MD", ["md", "gm"], "create", "suppliers"),
+    _v2("POST", "/api/v1/machines/", "MD", ["md", "gm"], "create", "machines"),
+    _v2("POST", "/api/v1/products/", "MD", ["md", "gm"], "create", "products"),
+    _v2("POST", "/api/v1/pack-sizes/", "MD", ["md", "gm"], "create", "pack-sizes"),
+    _v2("PATCH", "/api/v1/cleaners/{id}/", "MD", ["md", "gm"], "action", "cleaners"),
+    _v2("PATCH", "/api/v1/suppliers/{id}/", "MD", ["md", "gm"], "action", "suppliers"),
+    _v2("PATCH", "/api/v1/machines/{id}/", "MD", ["md", "gm"], "action", "machines"),
+    _v2("PATCH", "/api/v1/products/{id}/", "MD", ["md", "gm"], "action", "products"),
+    _v2("PATCH", "/api/v1/pack-sizes/{id}/", "MD", ["md", "gm"], "action", "pack-sizes"),
+]
+
+# App-called aliases (native app v2 V2 object): same handlers, app paths.
+ENDPOINTS += [
+    _v2("POST", "/api/v1/commissions/approve/", "Commission", ["md"], "action", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("POST", "/api/v1/commissions/pay/", "Commission", ["md", "gm"], "action", "commission-statements", "api_v1.CommissionStatementRecord"),
+    _v2("POST", "/api/v1/expenses/{id}/decision/", "MD", ["md", "gm"], "action", "expenses", "pricing.OperationalExpense"),
+    _v2("DELETE", "/api/v1/devices/{id}/", "Shared", _ALL, "action", "devices-list", "api_v1.Device"),
+    _v2("POST", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
+    _v2("DELETE", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
+]

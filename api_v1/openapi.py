@@ -35,8 +35,8 @@ def build_schema():
             op["requestBody"] = {"content": {"application/json": {"schema": {"type": "object"}}}}
         paths.setdefault(ep["path"], {})[ep["method"].lower()] = op
     return {"openapi": "3.1.0",
-            "info": {"title": "Noor Foods API", "version": "1.0.0",
-                     "description": "150 catalogue endpoints (114 both + 7 README + 29 brief) + schema/docs/health. Receipt {code}; POST+PUT /targets/."},
+            "info": {"title": "Noor Foods API", "version": "2.0.0",
+                     "description": f"{len(ENDPOINTS)} operations. Receipt {{code}}; POST+PUT /targets/. v2 adds G1-G14 gap endpoints (see docs/API_V2_GAPS.md)."},
             "servers": [{"url": "/"}],
             "components": {"securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}},
             "paths": paths}

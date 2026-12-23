@@ -6,7 +6,7 @@ from django.db import models
 
 ALWAYS_HIDE = {"password", "password_hash", "plain_password", "profit", "margin",
                "profit_margin", "gross_profit", "net_profit", "public_key", "pin_hash",
-               "challenge_sha256", "expected_signature_sha256", "key_fingerprint"}
+               "challenge_sha256", "expected_signature_sha256", "key_fingerprint", "csv_text"}
 MD_ONLY = {"landed_cost", "landed_cost_per_bag", "cost_per_bag", "total_cost"}
 MANAGER_ONLY = {"flag_level", "flag_reason", "loss_pct", "loss_kg", "loss_weight_kg",
                 "expected_loss_pct", "normal_max_loss_pct", "warning_max_loss_pct",

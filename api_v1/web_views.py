@@ -1,0 +1,126 @@
+"""Website parity pages (v2): decisions module.
+
+One role-gated page in the existing sunflower/blue rebuild brand covering
+the new functions that need web parity: commission approvals/payments,
+expense decisions, direct-sale MD confirm/reject, warehouse reject,
+stock adjustments, and device sign-out. Session auth matches the rest
+of the website (request.session['user_id'] / ['user_role']).
+"""
+from django.apps import apps
+from django.contrib import messages
+from django.shortcuts import redirect, render
+from django.utils import timezone
+
+from .models import ApiRecord, CommissionStatementRecord, Device, RefreshTokenRecord
+
+
+def _current_user(request):
+    uid = request.session.get("user_id")
+    if not uid:
+        return None
+    User = apps.get_model("accounts", "User")
+    user = User.objects.filter(pk=uid, status="active").first()
+    return user
+
+
+def _role(user):
+    from .auth import role_of
+    return role_of(user) if user else None
+
+
+def decisions_home(request):
+    user = _current_user(request)
+    if user is None:
+        return redirect("login")
+    role = _role(user)
+    if role not in ("md", "gm"):
+        return render(request, "rebuild/access_denied.html", status=403)
+
+    if request.method == "POST":
+        _handle_post(request, user, role)
+        return redirect("decisions_home")
+
+    Expense = apps.get_model("pricing", "OperationalExpense")
+    Direct = apps.get_model("sales", "DirectSalePayment")
+    Delivery = apps.get_model("finished_store", "WarehouseDelivery")
+    context = {
+        "role": role,
+        "commissions_pending": CommissionStatementRecord.objects.filter(status="pending")[:50],
+        "commissions_approved": CommissionStatementRecord.objects.filter(status="approved")[:50],
+        "expenses_pending": Expense.objects.filter(status="pending").order_by("-date")[:50],
+        "direct_pending": Direct.objects.filter(status="pending_md").order_by("-date")[:50],
+        "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],
+        "stock_adjustments": ApiRecord.objects.filter(
+            kind="stock-adjustments",
+            status__in=("recorded", "pending", "needs_review"))[:50],
+        "my_devices": Device.objects.filter(user_id=user.pk).order_by("-last_seen_at")[:20],
+    }
+    return render(request, "rebuild/decisions.html", context)
+
+
+def _handle_post(request, user, role):
+    action = request.POST.get("action", "")
+    pk = request.POST.get("id", "")
+    note = request.POST.get("note", "")[:300]
+    if not str(pk).isdigit():
+        messages.error(request, "Missing record.")
+        return
+
+    if action in ("commission_approve", "commission_reject") and role == "md":
+        rec = CommissionStatementRecord.objects.filter(pk=pk, status="pending").first()
+        if rec:
+            rec.status = "approved" if action == "commission_approve" else "rejected"
+            rec.approved_by_id = user.pk; rec.approved_at = timezone.now()
+            rec.decision_note = note; rec.save()
+            messages.success(request, f"Commission statement {rec.pk} {rec.status}.")
+    elif action == "commission_pay" and role == "gm":
+        rec = CommissionStatementRecord.objects.filter(pk=pk, status="approved").first()
+        if rec:
+            rec.status = "paid"; rec.paid_by_id = user.pk; rec.paid_at = timezone.now()
+            rec.payment_method = request.POST.get("method", "")[:20]
+            rec.payment_reference = request.POST.get("reference", "")[:120]
+            rec.save()
+            messages.success(request, f"Commission statement {rec.pk} marked paid.")
+    elif action in ("expense_approve", "expense_reject"):
+        Expense = apps.get_model("pricing", "OperationalExpense")
+        obj = Expense.objects.filter(pk=pk, status="pending").first()
+        if obj and obj.recorded_by_id == user.pk:
+            messages.error(request, "You recorded this expense; the other of MD/GM must decide it.")
+        elif obj:
+            obj.status = "approved" if action == "expense_approve" else "rejected"
+            obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
+            obj.decision_note = note; obj.save()
+            messages.success(request, f"Expense {obj.pk} {obj.status}.")
+    elif action in ("direct_confirm", "direct_reject") and role == "md":
+        Direct = apps.get_model("sales", "DirectSalePayment")
+        obj = Direct.objects.filter(pk=pk, status="pending_md").first()
+        if obj:
+            obj.status = "confirmed" if action == "direct_confirm" else "rejected"
+            obj.confirmed_by_id = user.pk; obj.confirmed_at = timezone.now()
+            obj.md_notes = note; obj.save()
+            messages.success(request, f"Direct sale {obj.pk} {obj.status}.")
+    elif action == "warehouse_reject" and role == "gm":
+        Delivery = apps.get_model("finished_store", "WarehouseDelivery")
+        obj = Delivery.objects.filter(pk=pk, status="pending").first()
+        if obj:
+            obj.status = "rejected"; obj.confirmed_at = timezone.now()
+            obj.confirm_note = note; obj.confirmed_by_name = user.full_name
+            obj.save()
+            messages.success(request, f"Warehouse delivery {obj.pk} rejected.")
+    elif action in ("adjustment_approve", "adjustment_reject") and role == "md":
+        rec = ApiRecord.objects.filter(kind="stock-adjustments", pk=pk).first()
+        if rec and rec.status in ("recorded", "pending", "needs_review"):
+            rec.status = "approved" if action == "adjustment_approve" else "rejected"
+            rec.save(update_fields=["status", "updated_at"])
+            messages.success(request, f"Stock adjustment {rec.pk} {rec.status}.")
+    elif action == "device_revoke":
+        dev = Device.objects.filter(pk=pk, user_id=user.pk).first()
+        if dev:
+            dev.is_active = False; dev.push_token = ""; dev.public_key = ""
+            dev.save(update_fields=["is_active", "push_token", "public_key", "last_seen_at"])
+            RefreshTokenRecord.objects.filter(
+                user_id=user.pk, device_id=dev.device_id,
+                revoked_at__isnull=True).update(revoked_at=timezone.now())
+            messages.success(request, "Device signed out.")
+    else:
+        messages.error(request, "That action is not allowed for your role.")
