@@ -1,0 +1,20 @@
+{% extends 'rebuild/base.html' %}{% block title %}Corrections{% endblock %}{% block breadcrumb %}Corrections{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">CORRECTIONS</div><h1>Record corrections</h1></div></div>
+<p>Ask the MD to approve a correction. If he approves, the edit opens and the record shows as edited, with the old record and the correction both kept.</p>
+<section class="panel form-panel"><div class="form-heading"><h2>Request a correction</h2></div>
+<form method="post">{% csrf_token %}<div class="form-grid">
+<div class="field"><label>Record type</label><select name="resource" required><option value="">Select record type</option>
+{% for r in resources %}<option value="{{ r }}"{% if r == prefill_resource %} selected{% endif %}>{{ r }}</option>{% endfor %}</select></div>
+<div class="field"><label>Record number</label><input name="record_id" type="number" min="1" required value="{{ prefill_record }}"></div>
+<div class="field field-wide"><label>What do you want to change?</label><textarea name="requested_change" rows="3" required></textarea></div>
+<div class="field field-wide"><label>Reason</label><textarea name="reason" rows="2"></textarea></div>
+</div><div class="form-actions"><button class="button button-primary" type="submit">Send request to MD</button></div></form></section>
+<section class="panel list-panel"><div class="panel-header"><h2>{% if current_user.role == 'md' %}Correction requests{% else %}My requests{% endif %}</h2></div>
+<div class="record-list">
+{% for c in corrections %}<a class="record-row record-link" href="{% url 'operations:correction_detail' c.pk %}">
+<div><strong>{{ c.resource }} #{{ c.record_id }}</strong><span>{{ c.requested_change|truncatechars:90 }}</span></div>
+<div class="record-value"><span class="status-pill">{{ c.get_status_display }}</span>{% if c.status == 'applied' %}<span>Edited</span>{% endif %}</div></a>
+{% empty %}<div class="simple-empty">No correction requests yet.</div>{% endfor %}
+</div></section>
+{% endblock %}

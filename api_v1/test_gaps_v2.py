@@ -146,27 +146,34 @@ class GapTests(TestCase):
         self.assertEqual(self.get("gm1", f"/api/v1/stock-adjustments/{aid}/").status_code, 200)
         self.assertEqual(self.get("sm1", "/api/v1/stock-adjustments/").status_code, 403)
 
-    # G8 commission approve/pay
+    # G8 commission: retained at sale (owner 2026-12-25), no approve/pay.
     def test_commission_statement_lifecycle(self):
+        # Creating/approving/paying a statement is retired with a clear 422.
         r = self.post("sm1", "/api/v1/commissions/statements/",
                       {"period_start": "2026-12-01", "period_end": "2026-12-07",
                        "packs_sold": 10, "collected_cash": "50000",
                        "target_packs": 10, "pack_price": "5000"})
-        self.assertEqual(r.status_code, 201, r.content)
-        cid = r.json()["data"]["id"]
-        self.assertEqual(r.json()["data"]["status"], "pending")
-        self.assertEqual(self.post("gm1", f"/api/v1/commissions/statements/{cid}/pay/",
-                                   {}).status_code, 409)
-        self.assertEqual(self.post("gm1", f"/api/v1/commissions/statements/{cid}/approve/",
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(r.json()["code"], "commission_retained_at_sale")
+        # History stays readable; a pre-existing statement cannot be
+        # approved/paid either, and non-MD still gets 403 first.
+        from api_v1.models import CommissionStatementRecord
+        rec = CommissionStatementRecord.objects.create(
+            sales_manager_id=self.sm.pk, period_start="2026-12-01",
+            period_end="2026-12-07", statement={}, amount_payable=1000,
+            created_by_id=self.sm.pk)
+        self.assertEqual(self.post("gm1", f"/api/v1/commissions/statements/{rec.pk}/pay/",
                                    {}).status_code, 403)
-        r = self.post("md1", f"/api/v1/commissions/statements/{cid}/approve/", {})
-        self.assertEqual(r.json()["data"]["status"], "approved")
-        r = self.post("gm1", f"/api/v1/commissions/statements/{cid}/pay/",
-                      {"method": "transfer", "reference": "TRX1"})
-        self.assertEqual(r.json()["data"]["status"], "paid")
-        self.assertEqual(r.json()["data"]["payment_reference"], "TRX1")
+        self.assertEqual(self.post("gm1", f"/api/v1/commissions/statements/{rec.pk}/approve/",
+                                   {}).status_code, 403)
+        for action in ("approve", "reject", "pay"):
+            r = self.post("md1", f"/api/v1/commissions/statements/{rec.pk}/{action}/", {})
+            self.assertEqual(r.status_code, 422, (action, r.content))
+            self.assertEqual(r.json()["code"], "commission_retained_at_sale")
+        rec.refresh_from_db()
+        self.assertEqual(rec.status, "pending")  # untouched history
         lst = self.get("sm1", "/api/v1/commissions/statements/")
-        self.assertIn(cid, [x["id"] for x in lst.json()["data"]])
+        self.assertIn(rec.pk, [x["id"] for x in lst.json()["data"]])
 
     # G9 devices
     def test_devices_list_and_revoke(self):
@@ -270,7 +277,8 @@ class GapTests(TestCase):
         # create with sales_user_type + must_change persisted
         r = self.post("md1", "/api/v1/staff/",
                       {"username": "promo1", "role": "sales_manager",
-                       "full_name": "Promo One", "sales_user_type": "driver"})
+                       "full_name": "Promo One", "sales_user_type": "driver",
+                       "password": "promo-temp-pass-1!"})
         self.assertEqual(r.status_code, 201, r.content)
         created = User.objects.get(username="promo1")
         self.assertEqual(created.sales_user_type, "driver")
@@ -333,14 +341,19 @@ class GapTests(TestCase):
                        "customer_id": cid, "credit_amount": "6000"})
         self.assertEqual(r.status_code, 422, r.content)
         self.assertEqual(r.json()["code"], "credit_limit_exceeded")
-        # master-data create/update (MD/GM)
+        # master-data create/update (MD only, owner 2026-12-25)
         for path in ("cleaners", "suppliers", "machines", "products", "pack-sizes"):
             r = self.post("md1", f"/api/v1/{path}/", {"name": f"Test {path}"})
             self.assertEqual(r.status_code, 201, (path, r.content))
             rid = r.json()["data"]["id"]
+            self.assertEqual(self.client.patch(
+                f"/api/v1/{path}/{rid}/",
+                data=json.dumps({"name": "GM rename"}),
+                content_type="application/json",
+                **self.hdr("gm1")).status_code, 403)
             r = self.client.patch(f"/api/v1/{path}/{rid}/",
                                   data=json.dumps({"name": f"Renamed {path}"}),
-                                  content_type="application/json", **self.hdr("gm1"))
+                                  content_type="application/json", **self.hdr("md1"))
             self.assertEqual(r.json()["data"]["name"], f"Renamed {path}")
             self.assertEqual(self.post("sm1", f"/api/v1/{path}/",
                                        {"name": "x"}).status_code, 403)
@@ -352,7 +365,9 @@ class GapTests(TestCase):
                               data=json.dumps({"status": "inactive", "phone": "0802"}),
                               content_type="application/json", **self.hdr("sm1"))
         self.assertEqual(r.json()["data"]["status"], "inactive")
-        wh = self.post("gm1", "/api/v1/warehouses/", {"name": "Zamfara Warehouse"})
+        self.assertEqual(self.post("gm1", "/api/v1/warehouses/",
+                                   {"name": "GM Warehouse"}).status_code, 403)
+        wh = self.post("md1", "/api/v1/warehouses/", {"name": "Zamfara Warehouse"})
         wid = wh.json()["data"]["id"]
         r = self.client.patch(f"/api/v1/warehouses/{wid}/",
                               data=json.dumps({"is_active": False}),
@@ -392,18 +407,11 @@ class GapTests(TestCase):
     def test_app_alias_paths(self):
         body = {"sm_id": self.sm.pk, "period_start": "2026-12-01",
                 "period_end": "2026-12-07", "amount": "999999"}
-        # pay before approve is refused; no target set yet -> clear 422
-        self.assertEqual(self.post("md1", "/api/v1/commissions/pay/", body).status_code, 409)
-        self.assertEqual(self.post("md1", "/api/v1/commissions/approve/", body).status_code, 422)
-        from pricing.models import SalesTarget
-        SalesTarget.objects.create(sales_manager=self.sm, year=2026, month=12,
-                                   target_qty=100, created_by=self.md)
-        r = self.post("md1", "/api/v1/commissions/approve/", body)
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "approved")
-        self.assertNotEqual(r.json()["data"]["amount_payable"], "999999.00")
-        r = self.post("md1", "/api/v1/commissions/pay/", body)
-        self.assertEqual(r.json()["data"]["status"], "paid")
+        # Commission approve/pay aliases are retired: retained at sale.
+        for path in ("/api/v1/commissions/pay/", "/api/v1/commissions/approve/"):
+            r = self.post("md1", path, body)
+            self.assertEqual(r.status_code, 422, (path, r.content))
+            self.assertEqual(r.json()["code"], "commission_retained_at_sale")
         # expense decision alias
         r = self.post("gm1", "/api/v1/expenses/",
                       {"description": "Fuel", "amount": "1000", "date": "2026-12-01"})

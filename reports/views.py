@@ -1524,8 +1524,10 @@ def dashboard(request):
     deliveries_week = WarehouseDelivery.objects.filter(date__gte=week_start).count()
     sales_week = DirectSalePayment.objects.filter(date__gte=week_start)
     cash_week = sum(s.total_received for s in sales_week)
+    from api_v1.custody import custody_payload
     return render(request, 'rebuild/overview.html', {
         'current_user': user, 'today': timezone.localdate(),
+        'custody': custody_payload(user),
         'pending_sales': pending_sales,
         'pending_payments': pending_payments,
         'my_money_reviews': my_money_reviews,

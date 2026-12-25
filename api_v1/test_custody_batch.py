@@ -1,0 +1,263 @@
+"""Custody batch tests (owner instructions 2026-12-24).
+
+Custody balances wheat/maize + totals, milling expected flour/packs/remainder
++ low flag, packaging note-required + high flag, bran pending -> GM confirm,
+GM expenses, correction approve -> apply with old/new, MD-only view-as.
+"""
+import json
+from decimal import Decimal
+
+from django.test import TestCase
+
+from accounts.models import User
+from bag_stock.models import (FinishedProductionStock, MillingRecord,
+                              PackagingRecord, PowderHolding,
+                              ProductionHolding)
+from production.models import BrandSale, BranReceipt
+
+PW = "DemoPass123!"
+
+
+def make_user(username, role):
+    mapping = {"md": ("md", None), "gm": ("manager", None),
+               "raw_store": ("store_officer", "raw"),
+               "finished_store": ("store_officer", "finished"),
+               "production": ("production_officer", None),
+               "sales_manager": ("sales_manager", None)}
+    r, st = mapping[role]
+    u = User(username=username, full_name=username.title(), role=r,
+             store_type=st, status="active")
+    from django.contrib.auth.hashers import PBKDF2PasswordHasher, make_password
+    h = PBKDF2PasswordHasher(); h.iterations = 1000
+    u.password_hash = make_password(PW, hasher=h); u.save()
+    return u
+
+
+class CustodyBatchTests(TestCase):
+    def setUp(self):
+        self.md = make_user("md1", "md"); self.gm = make_user("gm1", "gm")
+        self.raw = make_user("raw1", "raw_store")
+        self.prod = make_user("prod1", "production")
+        self.fin = make_user("fin1", "finished_store")
+        self.sm = make_user("sm1", "sales_manager")
+        self.tokens = {n: self.login(n) for n in
+                       ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+
+    def login(self, username):
+        r = self.client.post("/api/v1/auth/login/", data=json.dumps(
+            {"username": username, "password": PW,
+             "device_id": f"dev-{username}"}), content_type="application/json")
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()["data"]["access"]
+
+    def hdr(self, who):
+        return {"HTTP_AUTHORIZATION": f"Bearer {self.tokens[who]}"}
+
+    def post(self, who, path, body=None):
+        return self.client.post(path, data=json.dumps(body or {}),
+                                content_type="application/json", **self.hdr(who))
+
+    def patch(self, who, path, body=None):
+        return self.client.patch(path, data=json.dumps(body or {}),
+                                 content_type="application/json", **self.hdr(who))
+
+    def get(self, who, path):
+        return self.client.get(path, **self.hdr(who))
+
+    def balance(self, payload, key, material):
+        rows = [b for b in payload["balances"]
+                if b["key"] == key and b["material"] == material]
+        self.assertTrue(rows, payload["balances"])
+        return rows[0]["quantity"]
+
+    def test_custody_wheat_maize_separate_and_totals(self):
+        ProductionHolding.objects.create(officer=self.prod, material="wheat", bags=7)
+        ProductionHolding.objects.create(officer=self.prod, material="maize", bags=5)
+        PowderHolding.objects.create(officer=self.prod, material="wheat",
+                                     kg=Decimal("120.50"))
+        PowderHolding.objects.create(officer=self.prod, material="maize",
+                                     kg=Decimal("415"))
+        FinishedProductionStock.objects.create(
+            officer=self.prod, material="maize", pack_size_kg=10, packs=41)
+        r = self.get("prod1", "/api/v1/custody/me/")
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()["data"]
+        self.assertEqual(data["user"]["id"], self.prod.pk)
+        self.assertEqual(data["role"], "production")
+        self.assertEqual(self.balance(data, "clean_bags_in_hand", "wheat"), 7)
+        self.assertEqual(self.balance(data, "clean_bags_in_hand", "maize"), 5)
+        self.assertEqual(self.balance(data, "milled_flour", "maize"), 415)
+        self.assertEqual(self.balance(data, "packs_in_hand", "maize"), 41)
+        self.assertEqual(data["totals"]["bags_by_material"],
+                         {"wheat": 7, "maize": 5})
+        self.assertEqual(data["totals"]["total_powder_kg"], 535.5)
+        self.assertEqual(data["totals"]["total_packs"], 41)
+        self.assertIn("history", data)
+
+    def test_milling_5_bags_415kg_41_packs_5_remainder(self):
+        ProductionHolding.objects.create(officer=self.prod, material="maize", bags=9)
+        r = self.post("prod1", "/api/v1/milling-records/",
+                      {"material": "maize", "bags_used": 5, "powder_kg": "415"})
+        self.assertEqual(r.status_code, 201, r.content)
+        data = r.json()["data"]
+        self.assertEqual(data["expected_flour_kg"], 415)
+        self.assertEqual(data["expected_10kg_packs"], 41)
+        self.assertEqual(data["expected_packs_kg"], 410)
+        self.assertEqual(data["remainder_kg"], 5)
+        self.assertFalse(data["flagged_for_md"])
+        self.assertEqual(ProductionHolding.objects.get(
+            officer=self.prod, material="maize").bags, 4)
+        self.assertEqual(PowderHolding.objects.get(
+            officer=self.prod, material="maize").kg, Decimal("415"))
+
+    def test_milling_far_below_expected_flagged_for_md(self):
+        ProductionHolding.objects.create(officer=self.prod, material="wheat", bags=5)
+        r = self.post("prod1", "/api/v1/milling-records/",
+                      {"material": "wheat", "bags_used": 5, "powder_kg": "300"})
+        self.assertEqual(r.status_code, 201, r.content)
+        data = r.json()["data"]
+        self.assertTrue(data["flagged_for_md"])
+        self.assertEqual(data["review_status"], "needs_review")
+        from .models import Notification
+        self.assertTrue(Notification.objects.filter(
+            user_id=self.md.pk, kind="needs_review").exists())
+
+    def test_packaging_note_required_and_high_flag(self):
+        PowderHolding.objects.create(officer=self.prod, material="maize",
+                                     kg=Decimal("415"))
+        # 8 packs, 81 kg actual, no note -> 422
+        r = self.post("prod1", "/api/v1/packaging-records/",
+                      {"material": "maize", "packs": 8, "pack_size": 10,
+                       "powder_used_kg": "81"})
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(r.json()["code"], "note_required")
+        # with note -> recorded, expected 80 shown, actual deducted
+        r = self.post("prod1", "/api/v1/packaging-records/",
+                      {"material": "maize", "packs": 8, "pack_size": 10,
+                       "powder_used_kg": "81",
+                       "note": "1 kg fell while packaging."})
+        self.assertEqual(r.status_code, 201, r.content)
+        data = r.json()["data"]
+        self.assertEqual(data["expected_flour_kg"], 80)
+        self.assertEqual(data["excess_kg"], 1)
+        self.assertFalse(data["flagged_for_md"])
+        self.assertEqual(PowderHolding.objects.get(
+            officer=self.prod, material="maize").kg, Decimal("334"))
+        self.assertEqual(FinishedProductionStock.objects.get(
+            officer=self.prod, material="maize").packs, 8)
+        # 86 kg for 8 packs -> MD alert even with a note
+        r = self.post("prod1", "/api/v1/packaging-records/",
+                      {"material": "maize", "packs": 8,
+                       "powder_used_kg": "86", "note": "Spillage."})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertTrue(r.json()["data"]["flagged_for_md"])
+        self.assertEqual(r.json()["data"]["review_status"], "needs_review")
+
+    def test_bran_pending_then_gm_confirm_partial(self):
+        BranReceipt.objects.create(date="2026-12-24", material_type="maize",
+                                   qty_sacks=20, received_by=self.raw)
+        r = self.post("raw1", "/api/v1/bran/collections/",
+                      {"material": "maize", "customer_name": "Amina",
+                       "customer_phone": "08030000000", "bags": 6})
+        self.assertEqual(r.status_code, 201, r.content)
+        cid = r.json()["data"]["id"]
+        self.assertEqual(r.json()["data"]["status"], "pending_gm")
+        self.assertEqual(r.json()["data"]["bran_balance"]["maize"], 20)
+        # store officer / MD cannot confirm; GM only
+        self.assertEqual(self.post(
+            "raw1", f"/api/v1/bran/collections/{cid}/confirm/",
+            {"amount_paid": "9000", "payment_status": "partial"}).status_code, 403)
+        r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
+                      {"amount_paid": "9000", "payment_status": "partial"})
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()["data"]
+        self.assertEqual(data["status"], "confirmed")
+        self.assertEqual(data["payment_status"], "partial")
+        self.assertEqual(data["bran_balance"]["maize"], 14)
+        sale = BrandSale.objects.get(pk=data["bran_sale_id"])
+        self.assertEqual(sale.qty_sacks, 6)
+        self.assertEqual(sale.buyer_name, "Amina")
+        # cannot confirm twice
+        self.assertEqual(self.post(
+            "gm1", f"/api/v1/bran/collections/{cid}/confirm/",
+            {"amount_paid": "9000", "payment_status": "full"}).status_code, 409)
+        # GM sees the queue; raw custody shows bran balance
+        lst = self.get("gm1", "/api/v1/bran/collections/?status=confirmed")
+        self.assertIn(cid, [x["id"] for x in lst.json()["data"]])
+        custody = self.get("raw1", "/api/v1/custody/me/").json()["data"]
+        self.assertEqual(self.balance(custody, "bran_bags", "maize"), 14)
+
+    def test_gm_expense_create_and_list_own_md_sees_all(self):
+        r = self.post("gm1", "/api/v1/expenses/",
+                      {"description": "Fuel", "amount": "5000"})
+        self.assertEqual(r.status_code, 201, r.content)
+        gid = r.json()["data"]["id"]
+        r = self.post("md1", "/api/v1/expenses/",
+                      {"description": "MD expense", "amount": "7000"})
+        self.assertEqual(r.status_code, 201, r.content)
+        gm_list = [x["id"] for x in self.get("gm1", "/api/v1/expenses/").json()["data"]]
+        self.assertEqual(gm_list, [gid])
+        md_list = [x["id"] for x in self.get("md1", "/api/v1/expenses/").json()["data"]]
+        self.assertIn(gid, md_list)
+        self.assertEqual(len(md_list), 2)
+
+    def test_correction_approve_then_apply_old_and_new(self):
+        ProductionHolding.objects.create(officer=self.prod, material="maize", bags=5)
+        r = self.post("prod1", "/api/v1/milling-records/",
+                      {"material": "maize", "bags_used": 5, "powder_kg": "415"})
+        mid = r.json()["data"]["id"]
+        r = self.post("prod1", "/api/v1/record-corrections/",
+                      {"resource": "milling-records", "record_id": mid,
+                       "requested_change": "Powder was 420 kg, not 415 kg.",
+                       "reason": "Scale re-read."})
+        self.assertEqual(r.status_code, 201, r.content)
+        cid = r.json()["data"]["id"]
+        # cannot apply before MD approval; GM cannot decide
+        self.assertEqual(self.patch(
+            "prod1", f"/api/v1/record-corrections/{cid}/apply/",
+            {"fields": {"powder_kg": "420"}}).status_code, 409)
+        self.assertEqual(self.post(
+            "gm1", f"/api/v1/record-corrections/{cid}/decision/",
+            {"decision": "approve"}).status_code, 403)
+        r = self.post("md1", f"/api/v1/record-corrections/{cid}/decision/",
+                      {"decision": "approve"})
+        self.assertEqual(r.json()["data"]["status"], "approved")
+        # status/money-owned fields are never editable
+        self.assertEqual(self.patch(
+            "prod1", f"/api/v1/record-corrections/{cid}/apply/",
+            {"fields": {"review_status": "approved"}}).status_code, 422)
+        r = self.patch("prod1", f"/api/v1/record-corrections/{cid}/apply/",
+                       {"fields": {"powder_kg": "420"}})
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()["data"]
+        self.assertEqual(data["status"], "applied")
+        self.assertTrue(data["edited"])
+        self.assertEqual(data["old_values"]["powder_kg"], "415.00")
+        self.assertEqual(data["new_values"]["powder_kg"], "420")
+        self.assertEqual(MillingRecord.objects.get(pk=mid).powder_kg,
+                         Decimal("420"))
+        detail = self.get("md1", f"/api/v1/record-corrections/{cid}/").json()["data"]
+        self.assertEqual(detail["old_values"]["powder_kg"], "415.00")
+        self.assertIn("record", detail)
+
+    def test_view_as_md_only_audited_read_only(self):
+        ProductionHolding.objects.create(officer=self.prod, material="wheat", bags=3)
+        self.assertEqual(self.get(
+            "gm1", f"/api/v1/staff/{self.prod.pk}/view-as/").status_code, 403)
+        self.assertEqual(self.get(
+            "gm1", f"/api/v1/custody/staff/{self.prod.pk}/").status_code, 403)
+        r = self.get("md1", f"/api/v1/staff/{self.prod.pk}/view-as/")
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()["data"]
+        self.assertTrue(data["view_as"])
+        self.assertTrue(data["read_only"])
+        self.assertEqual(data["home_screen_id"], 24)
+        self.assertEqual(self.balance(data, "clean_bags_in_hand", "wheat"), 3)
+        self.assertIn("notifications_unread", data)
+        self.assertIn("recent_activity", data)
+        from audit.models import AuditLog
+        self.assertTrue(AuditLog.objects.filter(
+            user_id=self.md.pk, action="view_as",
+            object_id=str(self.prod.pk)).exists())
+        r = self.get("md1", f"/api/v1/custody/staff/{self.prod.pk}/")
+        self.assertEqual(r.status_code, 200, r.content)

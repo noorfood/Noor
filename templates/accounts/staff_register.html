@@ -7,7 +7,7 @@
 <div class="field"><label for="id_username">Username *</label><input type="text" id="id_username" name="username" required></div>
 <div class="field"><label for="id_role">Role *</label><select id="id_role" name="role" required>{% for val, label in roles %}<option value="{{ val }}">{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="id_store">Store assigned</label><select id="id_store" name="store_type"><option value="">—</option><option value="raw">Raw Material Store</option><option value="finished">Finished Goods Store</option></select></div>
-<div class="field"><label for="id_pw">Password *</label><input type="password" id="id_pw" name="password" required></div>
+<div class="field"><label for="id_pw">Temporary password (you create it) *</label><input type="password" id="id_pw" name="password" required></div>
 <div class="field"><label for="id_pw2">Confirm password *</label><input type="password" id="id_pw2" name="confirm_password" required></div>
 </div><div class="form-actions"><button class="button button-primary" type="submit">Register staff</button><a class="button button-quiet" href="{% url 'accounts:staff_list' %}">Back to staff</a></div></form></section>
 {% endblock %}

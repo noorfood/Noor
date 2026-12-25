@@ -1,4 +1,161 @@
-{% extends 'rebuild/base.html' %}{% block title %}{{ title }}{% endblock %}{% block breadcrumb %}{{ title }}{% endblock %}{% block nav_production %}active{% endblock %}
+{% extends 'rebuild/base.html' %}{% block title %}{{ title }}
+<script>
+(function(){
+  function num(id){var e=document.getElementById(id);if(!e)return null;var v=parseFloat(e.value);return isNaN(v)?null:v;}
+  function helper(id,afterId){var e=document.getElementById(afterId);if(!e)return null;
+    var d=document.createElement('div');d.id=id;d.className='field-help';
+    d.style.cssText='font-size:14px;margin-top:6px;color:#344d65';e.insertAdjacentElement('afterend',d);return d;}
+  var bagsHelp=helper('bags-help','id_bags'), flourHelp=helper('flour-help','id_powder_kg'),
+      packsHelp=helper('packs-help','id_packs'), usedHelp=helper('used-help','id_powder_used_kg');
+  function fmt(n){return (Math.round(n*100)/100).toString();}
+  function update(){
+    var bags=num('id_bags'), flour=num('id_powder_kg');
+    if(bagsHelp) bagsHelp.textContent = bags>0 ?
+      'Expected flour: '+fmt(bags*83)+' kg ('+bags+' bags × 83 kg)' : '';
+    if(flourHelp){
+      if(flour>0){var packs=Math.floor(flour/10), rem=flour-packs*10;
+        var s=packs+' packs of 10 kg ('+(packs*10)+' kg), '+fmt(rem)+' kg remaining in your milled flour balance.';
+        if(bags>0 && flour < bags*83*0.90) s+=' ⚠ Far below expected — this will be flagged for the MD.';
+        flourHelp.textContent=s;
+      } else flourHelp.textContent='';
+    }
+    var packs2=num('id_packs'), size=num('id_pack_size_kg')||10, used=num('id_powder_used_kg');
+    var expected=(packs2>0)?packs2*size:null;
+    if(packsHelp) packsHelp.textContent = expected ?
+      'Expected flour: '+fmt(expected)+' kg ('+packs2+' packs × '+fmt(size)+' kg)' : '';
+    if(usedHelp){
+      if(used!==null && expected){
+        if(used > expected*1.0375) usedHelp.textContent='🔴 CRITICAL: above the warning level for the expected '+fmt(expected)+' kg — the MD will be alerted. A note is required.';
+        else if(used > expected*1.0125) usedHelp.textContent='⚠ WARNING: above the expected '+fmt(expected)+' kg. Write a note explaining it to the MD.';
+        else if(used > expected) usedHelp.textContent='Slightly above the expected '+fmt(expected)+' kg — okay with a note explaining it.';
+        else usedHelp.textContent='Within the expected '+fmt(expected)+' kg.';
+      } else usedHelp.textContent='';
+    }
+  }
+  ['id_bags','id_powder_kg','id_packs','id_pack_size_kg','id_powder_used_kg'].forEach(function(id){
+    var e=document.getElementById(id); if(e){e.addEventListener('input',update);} });
+  update();
+})();
+</script>
+{% endblock %}{% block breadcrumb %}{{ title }}
+<script>
+(function(){
+  function num(id){var e=document.getElementById(id);if(!e)return null;var v=parseFloat(e.value);return isNaN(v)?null:v;}
+  function helper(id,afterId){var e=document.getElementById(afterId);if(!e)return null;
+    var d=document.createElement('div');d.id=id;d.className='field-help';
+    d.style.cssText='font-size:14px;margin-top:6px;color:#344d65';e.insertAdjacentElement('afterend',d);return d;}
+  var bagsHelp=helper('bags-help','id_bags'), flourHelp=helper('flour-help','id_powder_kg'),
+      packsHelp=helper('packs-help','id_packs'), usedHelp=helper('used-help','id_powder_used_kg');
+  function fmt(n){return (Math.round(n*100)/100).toString();}
+  function update(){
+    var bags=num('id_bags'), flour=num('id_powder_kg');
+    if(bagsHelp) bagsHelp.textContent = bags>0 ?
+      'Expected flour: '+fmt(bags*83)+' kg ('+bags+' bags × 83 kg)' : '';
+    if(flourHelp){
+      if(flour>0){var packs=Math.floor(flour/10), rem=flour-packs*10;
+        var s=packs+' packs of 10 kg ('+(packs*10)+' kg), '+fmt(rem)+' kg remaining in your milled flour balance.';
+        if(bags>0 && flour < bags*83*0.90) s+=' ⚠ Far below expected — this will be flagged for the MD.';
+        flourHelp.textContent=s;
+      } else flourHelp.textContent='';
+    }
+    var packs2=num('id_packs'), size=num('id_pack_size_kg')||10, used=num('id_powder_used_kg');
+    var expected=(packs2>0)?packs2*size:null;
+    if(packsHelp) packsHelp.textContent = expected ?
+      'Expected flour: '+fmt(expected)+' kg ('+packs2+' packs × '+fmt(size)+' kg)' : '';
+    if(usedHelp){
+      if(used!==null && expected){
+        if(used > expected*1.0375) usedHelp.textContent='🔴 CRITICAL: above the warning level for the expected '+fmt(expected)+' kg — the MD will be alerted. A note is required.';
+        else if(used > expected*1.0125) usedHelp.textContent='⚠ WARNING: above the expected '+fmt(expected)+' kg. Write a note explaining it to the MD.';
+        else if(used > expected) usedHelp.textContent='Slightly above the expected '+fmt(expected)+' kg — okay with a note explaining it.';
+        else usedHelp.textContent='Within the expected '+fmt(expected)+' kg.';
+      } else usedHelp.textContent='';
+    }
+  }
+  ['id_bags','id_powder_kg','id_packs','id_pack_size_kg','id_powder_used_kg'].forEach(function(id){
+    var e=document.getElementById(id); if(e){e.addEventListener('input',update);} });
+  update();
+})();
+</script>
+{% endblock %}{% block nav_production %}active
+<script>
+(function(){
+  function num(id){var e=document.getElementById(id);if(!e)return null;var v=parseFloat(e.value);return isNaN(v)?null:v;}
+  function helper(id,afterId){var e=document.getElementById(afterId);if(!e)return null;
+    var d=document.createElement('div');d.id=id;d.className='field-help';
+    d.style.cssText='font-size:14px;margin-top:6px;color:#344d65';e.insertAdjacentElement('afterend',d);return d;}
+  var bagsHelp=helper('bags-help','id_bags'), flourHelp=helper('flour-help','id_powder_kg'),
+      packsHelp=helper('packs-help','id_packs'), usedHelp=helper('used-help','id_powder_used_kg');
+  function fmt(n){return (Math.round(n*100)/100).toString();}
+  function update(){
+    var bags=num('id_bags'), flour=num('id_powder_kg');
+    if(bagsHelp) bagsHelp.textContent = bags>0 ?
+      'Expected flour: '+fmt(bags*83)+' kg ('+bags+' bags × 83 kg)' : '';
+    if(flourHelp){
+      if(flour>0){var packs=Math.floor(flour/10), rem=flour-packs*10;
+        var s=packs+' packs of 10 kg ('+(packs*10)+' kg), '+fmt(rem)+' kg remaining in your milled flour balance.';
+        if(bags>0 && flour < bags*83*0.90) s+=' ⚠ Far below expected — this will be flagged for the MD.';
+        flourHelp.textContent=s;
+      } else flourHelp.textContent='';
+    }
+    var packs2=num('id_packs'), size=num('id_pack_size_kg')||10, used=num('id_powder_used_kg');
+    var expected=(packs2>0)?packs2*size:null;
+    if(packsHelp) packsHelp.textContent = expected ?
+      'Expected flour: '+fmt(expected)+' kg ('+packs2+' packs × '+fmt(size)+' kg)' : '';
+    if(usedHelp){
+      if(used!==null && expected){
+        if(used > expected*1.0375) usedHelp.textContent='🔴 CRITICAL: above the warning level for the expected '+fmt(expected)+' kg — the MD will be alerted. A note is required.';
+        else if(used > expected*1.0125) usedHelp.textContent='⚠ WARNING: above the expected '+fmt(expected)+' kg. Write a note explaining it to the MD.';
+        else if(used > expected) usedHelp.textContent='Slightly above the expected '+fmt(expected)+' kg — okay with a note explaining it.';
+        else usedHelp.textContent='Within the expected '+fmt(expected)+' kg.';
+      } else usedHelp.textContent='';
+    }
+  }
+  ['id_bags','id_powder_kg','id_packs','id_pack_size_kg','id_powder_used_kg'].forEach(function(id){
+    var e=document.getElementById(id); if(e){e.addEventListener('input',update);} });
+  update();
+})();
+</script>
+{% endblock %}
 {% block content %}<div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>{{ title }}</h1></div></div>
+{% include 'operations/custody_cards.html' %}
 <section class="panel form-panel"><div class="form-heading"><h2>Details</h2></div><form method="post" novalidate>{% csrf_token %}{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}<div class="form-grid">{% for field in form %}{% if field.is_hidden %}{{ field }}{% if field.errors %}<div class="form-errors" role="alert">{{ field.errors|striptags }}</div>{% endif %}{% else %}<div class="field"><label for="{{ field.id_for_label }}">{{ field.label }}{% if not field.field.required %} <span class="optional">Optional</span>{% endif %}</label>{{ field }}{% if field.errors %}<div class="field-error" role="alert">{{ field.errors|striptags }}</div>{% endif %}</div>{% endif %}{% endfor %}</div><div class="form-actions"><button class="button button-primary" type="submit">Save record</button><a class="button button-quiet" href="{% url 'operations:production_home' %}">Cancel</a></div></form></section>
-<section class="panel list-panel"><div class="panel-header"><div><h2>{% if is_milling %}Clean bags available{% else %}Recorded powder balance{% endif %}</h2></div></div><div class="record-list">{% if is_milling %}{% for item in holdings %}<div class="record-row"><strong>{{ item.get_material_display }}</strong><strong>{{ item.bags }} bags</strong></div>{% empty %}<div class="simple-empty">No clean bags available.</div>{% endfor %}{% else %}{% for item in powder %}<div class="record-row"><strong>{{ item.get_material_display }}</strong><strong>{% if item.kg == None %}Not confirmed{% else %}{{ item.kg }} kg{% endif %}</strong></div>{% empty %}<div class="simple-empty">No powder balance recorded.</div>{% endfor %}{% endif %}</div></section>{% endblock %}
+<section class="panel list-panel"><div class="panel-header"><div><h2>{% if is_milling %}Clean bags available{% else %}Recorded powder balance{% endif %}</h2></div></div><div class="record-list">{% if is_milling %}{% for item in holdings %}<div class="record-row"><strong>{{ item.get_material_display }}</strong><strong>{{ item.bags }} bags</strong></div>{% empty %}<div class="simple-empty">No clean bags available.</div>{% endfor %}{% else %}{% for item in powder %}<div class="record-row"><strong>{{ item.get_material_display }}</strong><strong>{% if item.kg == None %}Not confirmed{% else %}{{ item.kg }} kg{% endif %}</strong></div>{% empty %}<div class="simple-empty">No powder balance recorded.</div>{% endfor %}{% endif %}</div></section>
+<script>
+(function(){
+  function num(id){var e=document.getElementById(id);if(!e)return null;var v=parseFloat(e.value);return isNaN(v)?null:v;}
+  function helper(id,afterId){var e=document.getElementById(afterId);if(!e)return null;
+    var d=document.createElement('div');d.id=id;d.className='field-help';
+    d.style.cssText='font-size:14px;margin-top:6px;color:#344d65';e.insertAdjacentElement('afterend',d);return d;}
+  var bagsHelp=helper('bags-help','id_bags'), flourHelp=helper('flour-help','id_powder_kg'),
+      packsHelp=helper('packs-help','id_packs'), usedHelp=helper('used-help','id_powder_used_kg');
+  function fmt(n){return (Math.round(n*100)/100).toString();}
+  function update(){
+    var bags=num('id_bags'), flour=num('id_powder_kg');
+    if(bagsHelp) bagsHelp.textContent = bags>0 ?
+      'Expected flour: '+fmt(bags*83)+' kg ('+bags+' bags × 83 kg)' : '';
+    if(flourHelp){
+      if(flour>0){var packs=Math.floor(flour/10), rem=flour-packs*10;
+        var s=packs+' packs of 10 kg ('+(packs*10)+' kg), '+fmt(rem)+' kg remaining in your milled flour balance.';
+        if(bags>0 && flour < bags*83*0.90) s+=' ⚠ Far below expected — this will be flagged for the MD.';
+        flourHelp.textContent=s;
+      } else flourHelp.textContent='';
+    }
+    var packs2=num('id_packs'), size=num('id_pack_size_kg')||10, used=num('id_powder_used_kg');
+    var expected=(packs2>0)?packs2*size:null;
+    if(packsHelp) packsHelp.textContent = expected ?
+      'Expected flour: '+fmt(expected)+' kg ('+packs2+' packs × '+fmt(size)+' kg)' : '';
+    if(usedHelp){
+      if(used!==null && expected){
+        if(used > expected*1.0375) usedHelp.textContent='🔴 CRITICAL: above the warning level for the expected '+fmt(expected)+' kg — the MD will be alerted. A note is required.';
+        else if(used > expected*1.0125) usedHelp.textContent='⚠ WARNING: above the expected '+fmt(expected)+' kg. Write a note explaining it to the MD.';
+        else if(used > expected) usedHelp.textContent='Slightly above the expected '+fmt(expected)+' kg — okay with a note explaining it.';
+        else usedHelp.textContent='Within the expected '+fmt(expected)+' kg.';
+      } else usedHelp.textContent='';
+    }
+  }
+  ['id_bags','id_powder_kg','id_packs','id_pack_size_kg','id_powder_used_kg'].forEach(function(id){
+    var e=document.getElementById(id); if(e){e.addEventListener('input',update);} });
+  update();
+})();
+</script>
+{% endblock %}

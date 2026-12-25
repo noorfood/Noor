@@ -132,7 +132,9 @@ class NotifyEventTests(TestCase):
         self.assertEqual(row.event_key, "handover_waiting:HND-1:")
         self.assertEqual((row.kind, row.category, row.push_status),
                          ("handover_waiting", "handover", "sent"))
-        self.assertIn("HND-1", row.body)  # in-app may carry the reference
+        # Owner 2026-12-25: raw references never in human text.
+        self.assertNotIn("HND-1", row.body)
+        self.assertEqual(row.reference, "HND-1")
         # No unrelated rows.
         self.assertEqual(Notification.objects.count(), 1)
 
@@ -215,8 +217,16 @@ class NotifyEventTests(TestCase):
             self.assertNotIn("50000", sent["title"] + sent["body"])
             self.assertNotIn("Secret", sent["title"] + sent["body"])
             self.assertEqual(set(sent["data"]), {
-                "event", "reference", "screen", "deep_link",
-                "notification_id"})
+                "event", "kind", "reference", "screen", "deep_link",
+                "notification_id", "title", "body"})
+            # Data title/body are the generic matrix text too (foreground
+            # display), never the caller's amount/name text.
+            self.assertEqual(sent["data"]["title"],
+                             MATRIX["money_confirmed"]["title"])
+            self.assertEqual(sent["data"]["body"],
+                             MATRIX["money_confirmed"]["body"])
+            self.assertNotIn("50000", str(sent["data"]))
+            self.assertNotIn("Secret", str(sent["data"]))
             self.assertTrue(all(isinstance(v, str)
                                 for v in sent["data"].values()))
             self.assertEqual(sent["data"]["event"], "money_confirmed")

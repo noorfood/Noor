@@ -4,18 +4,12 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">Management</div><h1>Decisions</h1></div></div>
 
-<section class="panel"><div class="panel-header"><div><div class="panel-kicker">COMMISSION</div><h2>Waiting MD approval</h2></div></div>
-<div class="table-scroll"><table><thead><tr><th>Statement</th><th>Sales manager</th><th>Period</th><th class="number">Payable</th><th>Action</th></tr></thead><tbody>
-{% for r in commissions_pending %}<tr><td>COM-{{ r.pk }}</td><td>#{{ r.sales_manager_id }}</td><td>{{ r.period_start }} – {{ r.period_end }}</td><td class="number">{{ r.amount_payable }}</td>
-<td>{% if role == 'md' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ r.pk }}"><button class="button button-primary" name="action" value="commission_approve">Approve</button> <button class="button button-secondary" name="action" value="commission_reject">Reject</button></form>{% else %}MD decides{% endif %}</td></tr>
-{% empty %}<tr><td colspan="5" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
-</tbody></table></div></section>
-
-<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">COMMISSION</div><h2>Approved — waiting payment</h2></div></div>
-<div class="table-scroll"><table><thead><tr><th>Statement</th><th>Sales manager</th><th class="number">Payable</th><th>Action</th></tr></thead><tbody>
-{% for r in commissions_approved %}<tr><td>COM-{{ r.pk }}</td><td>#{{ r.sales_manager_id }}</td><td class="number">{{ r.amount_payable }}</td>
-<td>{% if role == 'gm' %}<form method="post">{% csrf_token %}<input type="hidden" name="id" value="{{ r.pk }}"><input name="method" placeholder="cash/transfer" size="10"> <input name="reference" placeholder="reference" size="12"> <button class="button button-primary" name="action" value="commission_pay">Record payment</button></form>{% else %}GM records payment{% endif %}</td></tr>
-{% empty %}<tr><td colspan="4" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
+<section class="panel"><div class="panel-header"><div><div class="panel-kicker">TARGET REWARDS</div><h2>Target hit — reward waiting MD payment</h2></div></div>
+<p>Commission is retained by the seller at the moment of sale; there is no commission approval or payment. Target rewards below are separate.</p>
+<div class="table-scroll"><table><thead><tr><th>Sales manager</th><th>Material</th><th>Period</th><th class="number">Progress</th><th class="number">Reward</th><th>Action</th></tr></thead><tbody>
+{% for t in target_rewards_pending %}<tr><td>{{ t.sales_manager.full_name }}</td><td>{{ t.material_type|upper }} {{ t.product_size }}</td><td>{{ t.progress.period_start }} – {{ t.progress.period_end }}</td><td class="number">{{ t.progress.packs_sold }} packs ({{ t.progress.progress_pct }}%)</td><td class="number">₦{{ t.reward_amount|floatformat:2 }}</td>
+<td>{% if role == 'md' %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ t.pk }}"><button class="button button-primary" name="action" value="target_reward_pay">Pay reward</button></form>{% else %}MD pays{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty-state">No target reward waiting.</td></tr>{% endfor %}
 </tbody></table></div></section>
 
 <section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">EXPENSES</div><h2>Waiting decision</h2></div></div>

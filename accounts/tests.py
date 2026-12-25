@@ -94,6 +94,12 @@ class AccessHardeningTests(TestCase):
         self.assertEqual(c.get(reverse('operations:home')).status_code,302)
         self.assertFalse(c.session.get('user_id'))
         self.assertEqual(c.post(reverse('login'),{'username':self.raw.username,'password':'fresh-credential-8472!'}).status_code,302)
+        # Reset forces a password change: direct browsing is redirected
+        # until the temporary password is replaced (2026-12-24 fix).
+        r=c.get(reverse('operations:home'))
+        self.assertRedirects(r,reverse('accounts:change_password'),fetch_redirect_response=False)
+        c.post(reverse('accounts:change_password'),{'current_password':'fresh-credential-8472!','password':'my-own-credential-9134!','confirm_password':'my-own-credential-9134!'})
+        c.post(reverse('login'),{'username':self.raw.username,'password':'my-own-credential-9134!'})
         self.assertEqual(c.get(reverse('operations:home')).status_code,200)
     def test_old_unsigned_session_is_invalidated(self):
         from django.test import Client

@@ -1,7 +1,8 @@
 """Website parity pages (v2): decisions module.
 
 One role-gated page in the existing sunflower/blue rebuild brand covering
-the new functions that need web parity: commission approvals/payments,
+the new functions that need web parity: target-reward payments
+(commission is retained at sale, nothing to approve/pay),
 expense decisions, direct-sale MD confirm/reject, warehouse reject,
 stock adjustments, and device sign-out. Session auth matches the rest
 of the website (request.session['user_id'] / ['user_role']).
@@ -43,10 +44,17 @@ def decisions_home(request):
     Expense = apps.get_model("pricing", "OperationalExpense")
     Direct = apps.get_model("sales", "DirectSalePayment")
     Delivery = apps.get_model("finished_store", "WarehouseDelivery")
+    Target = apps.get_model("pricing", "SalesTarget")
+    from .target_rewards import target_progress
+    rewards = []
+    for t in Target.objects.filter(reward_status="pending",
+                                   reward_amount__gt=0).order_by("-id")[:50]:
+        t.progress = target_progress(t)
+        if t.progress["target_hit"]:
+            rewards.append(t)
     context = {
         "role": role,
-        "commissions_pending": CommissionStatementRecord.objects.filter(status="pending")[:50],
-        "commissions_approved": CommissionStatementRecord.objects.filter(status="approved")[:50],
+        "target_rewards_pending": rewards,
         "expenses_pending": Expense.objects.filter(status="pending").order_by("-date")[:50],
         "direct_pending": Direct.objects.filter(status="pending_md").order_by("-date")[:50],
         "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],
@@ -66,21 +74,28 @@ def _handle_post(request, user, role):
         messages.error(request, "Missing record.")
         return
 
-    if action in ("commission_approve", "commission_reject") and role == "md":
-        rec = CommissionStatementRecord.objects.filter(pk=pk, status="pending").first()
-        if rec:
-            rec.status = "approved" if action == "commission_approve" else "rejected"
-            rec.approved_by_id = user.pk; rec.approved_at = timezone.now()
-            rec.decision_note = note; rec.save()
-            messages.success(request, f"Commission statement {rec.pk} {rec.status}.")
-    elif action == "commission_pay" and role == "gm":
-        rec = CommissionStatementRecord.objects.filter(pk=pk, status="approved").first()
-        if rec:
-            rec.status = "paid"; rec.paid_by_id = user.pk; rec.paid_at = timezone.now()
-            rec.payment_method = request.POST.get("method", "")[:20]
-            rec.payment_reference = request.POST.get("reference", "")[:120]
-            rec.save()
-            messages.success(request, f"Commission statement {rec.pk} marked paid.")
+    if action in ("commission_approve", "commission_reject", "commission_pay"):
+        messages.error(request, "Commission is retained by the seller at "
+                                "the moment of sale. There is nothing to "
+                                "approve or pay.")
+    elif action == "target_reward_pay" and role == "md":
+        Target = apps.get_model("pricing", "SalesTarget")
+        from .target_rewards import target_progress
+        target = Target.objects.filter(pk=pk, reward_status="pending").first()
+        if target and target.reward_amount > 0 and \
+                target_progress(target)["target_hit"]:
+            target.reward_status = "paid"
+            target.reward_paid_by_id = user.pk
+            target.reward_paid_at = timezone.now()
+            if not target.target_hit_at:
+                target.target_hit_at = target.reward_paid_at
+            target.reward_note = note
+            target.save(update_fields=["reward_status", "reward_paid_by",
+                                       "reward_paid_at", "target_hit_at",
+                                       "reward_note"])
+            messages.success(request, "Target reward marked paid.")
+        else:
+            messages.error(request, "That reward is not payable yet.")
     elif action in ("expense_approve", "expense_reject"):
         Expense = apps.get_model("pricing", "OperationalExpense")
         obj = Expense.objects.filter(pk=pk, status="pending").first()

@@ -118,7 +118,7 @@ MATRIX = {
         "A cleaning return is waiting for your confirmation.",
         "cleaning_detail"),
     "cleaning_count_difference": _e(
-        ["sender", "receiver", "gm"], True, "cleaning",
+        ["sender", "receiver", "gm", "md"], True, "cleaning",
         "Cleaning count difference",
         "A cleaning count difference needs review.", "cleaning_detail"),
     # -- Stock / production --------------------------------------------------
@@ -155,6 +155,9 @@ MATRIX = {
         ["receiver"], False, "commission",
         "Commission statement ready",
         "A commission statement is ready.", "commission"),
+    "target_reward_paid": _e(
+        ["receiver", "md"], True, "target", "Target reward paid",
+        "A target reward was paid.", "targets"),
     "commission_payable": _e(
         ["receiver", "gm", "md"], True, "commission",
         "Commission payable", "Commission is payable.", "commission"),
@@ -325,13 +328,16 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
     event_key = f"{event}:{reference}:{dedupe_suffix or ''}"[:200]
     eff_screen = (screen or entry["screen"])[:120]
     eff_deep_link = str(deep_link or "")[:300]
-    eff_title = (title or entry["title"])[:255]
-    if body is not None:
-        eff_body = str(body)
-    else:
-        eff_body = entry["body"]
-        if reference:
-            eff_body += f" Reference: {reference}."
+    # Human text only: raw internal references (api:staff:14) and endpoint
+    # paths must never reach a person's screen. Reference stays structured.
+    import re as _re
+    def _human(text):
+        text = _re.sub(r"\s*Reference:\s*\S+\.?\s*$", "", str(text))
+        text = _re.sub(r"\bapi:[A-Za-z0-9_:\-]+", "", text)
+        text = _re.sub(r"/api/v1/\S*", "", text)
+        return _re.sub(r"\s{2,}", " ", text).strip()
+    eff_title = _human(title or entry["title"])[:255] or entry["title"]
+    eff_body = _human(body) if body is not None else entry["body"]
 
     recipient_ids = _resolve_recipient_ids(
         entry, actor, sender, receiver, extra_users, extra_roles, _only_users)
@@ -390,9 +396,11 @@ def _push_created(event, entry, created_rows, reference, screen,
         if not tokens:
             _set_push_status(row, "no_device")
             continue
-        data = {"event": str(event), "reference": str(reference),
+        data = {"event": str(event), "kind": str(event),
+                "reference": str(reference),
                 "screen": str(screen), "deep_link": str(deep_link),
-                "notification_id": str(row.pk)}
+                "notification_id": str(row.pk),
+                "title": entry["title"], "body": entry["body"]}
         sent = 0
         not_configured = False
         for token in tokens:

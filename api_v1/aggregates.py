@@ -216,7 +216,11 @@ def oversight_counts():
         "stock_adjustments_pending": ApiRecord.objects.filter(
             kind="stock-adjustments", status__in=("recorded", "pending", "needs_review")).count(),
         "corrections_pending": _count(_m("commerce.MoneyCorrectionRequest"), status="pending"),
+        # History only: commission is retained at sale, nothing payable.
         "commission_statements_pending": CommissionStatementRecord.objects.filter(status="pending").count(),
+        "target_rewards_pending": _count(_m("pricing.SalesTarget"),
+                                         reward_status="pending",
+                                         target_hit_at__isnull=False),
         "commission_statements_approved_unpaid": CommissionStatementRecord.objects.filter(status="approved").count(),
         "milling_waiting_review": _count(_m("bag_stock.MillingRecord"), review_status="pending"),
         "packaging_waiting_review": _count(_m("bag_stock.PackagingRecord"), review_status="pending"),

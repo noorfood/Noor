@@ -103,91 +103,32 @@ def _commission_out(rec, role):
     return out
 
 
+RETAINED_MSG = ("Commission is retained by the seller at the moment of "
+                "sale. There is no commission statement to approve or pay; "
+                "the seller sends the expected company money to the GM.")
+
+
 def commission_statements(request, ep, user, role, data, pid):
+    """History reads only (owner 2026-12-25). Creating, approving,
+    rejecting or paying a commission statement is retired: commission
+    was already retained by the seller at each sale."""
     method = ep["method"]
-    if method == "POST" and pid is None:
-        from .commission_api import build_statement, statement_from_records
-        sm_id = data.get("sm_id") or data.get("sales_manager_id") or user.pk
-        if role == "sales_manager" and str(sm_id) != str(user.pk):
-            return err(403, "forbidden_role", "You can only create your own statement.")
-        if not data.get("period_start") or not data.get("period_end"):
-            return err(422, "validation_failed", "period_start and period_end are required.",
-                       {"period_start": ["Required."], "period_end": ["Required."]})
-        try:
-            if data.get("packs_sold") is not None and not data.get("from_records"):
-                stmt = build_statement(sm_id, data["period_start"], data["period_end"],
-                                       packs_sold=data.get("packs_sold", 0),
-                                       collected_cash=data.get("collected_cash", 0),
-                                       target_packs=data.get("target_packs", 0),
-                                       allowance_pct=data.get("allowance_pct", "10"),
-                                       pack_price=data.get("pack_price"))
-            else:
-                _tp = resolve_target_packs(sm_id, data["period_start"],
-                                           data.get("target_packs"))
-                if not _tp:
-                    return err(422, "validation_failed",
-                               "No sales target is set for this sales manager "
-                               "for that month. The MD must set a target first.",
-                               {"target_packs": ["No target set for that month."]})
-                stmt = statement_from_records(sm_id, data["period_start"], data["period_end"],
-                                              target_packs=_tp,
-                                              allowance_pct=data.get("allowance_pct", "10"))
-        except (KeyError, ValueError) as e:
-            return err(422, "validation_failed", str(e)[:200])
-        amount = _dec(stmt.get("amount_payable_now") or stmt.get("total_payable"))
-        rec = CommissionStatementRecord.objects.create(
-            sales_manager_id=int(sm_id), period_start=data["period_start"],
-            period_end=data["period_end"], statement=stmt, amount_payable=amount,
-            created_by_id=user.pk)
-        _notify("commission_payable", actor=user, sender=user, receiver=None,
-                extra_roles=("md",), reference=f"api:commission-statements:{rec.pk}",
-                dedupe_suffix="created", payload={"resource": "commission-statements"})
-        return ok(_commission_out(rec, role), 201)
-    if method == "GET" and pid is None:
+    if method != "GET":
+        return err(422, "commission_retained_at_sale", RETAINED_MSG)
+    if pid is None:
         qs = CommissionStatementRecord.objects.all()
         if role == "sales_manager":
             qs = qs.filter(sales_manager_id=user.pk)
         if request.GET.get("status"):
             qs = qs.filter(status=request.GET["status"])
         return ok([_commission_out(r, role) for r in qs[:200]])
-    rec = CommissionStatementRecord.objects.filter(pk=pid).first() if str(pid).isdigit() else None
+    rec = CommissionStatementRecord.objects.filter(pk=pid).first() \
+        if str(pid).isdigit() else None
     if rec is None:
         return err(404, "not_found", "Commission statement not found.")
     if role == "sales_manager" and rec.sales_manager_id != user.pk:
         return err(403, "forbidden_role", "You can only see your own statement.")
-    action = ep["path"].rstrip("/").split("/")[-1]
-    if method == "GET":
-        return ok(_commission_out(rec, role))
-    if action == "approve":
-        if rec.status != "pending":
-            return err(409, "invalid_transition", f"Statement is already {rec.status}.",
-                       {"current_status": [rec.status]})
-        rec.status = "approved"; rec.approved_by_id = user.pk
-        rec.approved_at = timezone.now(); rec.decision_note = data.get("note", "")[:300]
-        rec.save()
-    elif action == "reject":
-        if rec.status != "pending":
-            return err(409, "invalid_transition", f"Statement is already {rec.status}.",
-                       {"current_status": [rec.status]})
-        rec.status = "rejected"; rec.approved_by_id = user.pk
-        rec.approved_at = timezone.now(); rec.decision_note = data.get("note", "")[:300]
-        rec.save()
-    elif action == "pay":
-        if rec.status != "approved":
-            return err(409, "invalid_transition",
-                       "Only an MD-approved statement can be paid.",
-                       {"current_status": [rec.status]})
-        rec.status = "paid"; rec.paid_by_id = user.pk; rec.paid_at = timezone.now()
-        rec.payment_method = str(data.get("method") or data.get("payment_method") or "")[:20]
-        rec.payment_reference = str(data.get("reference") or data.get("payment_reference") or "")[:120]
-        rec.save()
-        sm = A.user_model().objects.filter(pk=rec.sales_manager_id).first()
-        _notify("commission_paid", actor=user, sender=user, receiver=sm,
-                extra_users=(sm,) if sm else (),
-                reference=f"api:commission-statements:{rec.pk}",
-                dedupe_suffix="paid", payload={"resource": "commission-statements"})
     return ok(_commission_out(rec, role))
-
 
 def resolve_target_packs(sm_id, period_start, supplied=None):
     """App sends no target_packs: use the MD-set SalesTarget for that SM
@@ -210,68 +151,9 @@ def resolve_target_packs(sm_id, period_start, supplied=None):
 
 
 def commission_app_action(user, role, data, action):
-    """App paths POST /commissions/approve|pay/ {sm_id, period_start,
-    period_end, amount}. Server recomputes/finds the persisted statement;
-    the client-sent amount is never trusted as the payable figure."""
-    sm_id = data.get("sm_id") or data.get("sales_manager_id")
-    if not sm_id or not data.get("period_start") or not data.get("period_end"):
-        return err(422, "validation_failed",
-                   "sm_id, period_start and period_end are required.",
-                   {"sm_id": ["Required."], "period_start": ["Required."],
-                    "period_end": ["Required."]})
-    rec = (CommissionStatementRecord.objects
-           .filter(sales_manager_id=int(sm_id), period_start=data["period_start"],
-                   period_end=data["period_end"])
-           .exclude(status="rejected").order_by("-id").first())
-    if action == "approve":
-        if rec is not None and rec.status == "paid":
-            return err(409, "invalid_transition", "Statement is already paid.",
-                       {"current_status": ["paid"]})
-        if rec is None:
-            from .commission_api import statement_from_records
-            try:
-                _tp = resolve_target_packs(sm_id, data["period_start"],
-                                           data.get("target_packs"))
-                if not _tp:
-                    return err(422, "validation_failed",
-                               "No sales target is set for this sales manager "
-                               "for that month. The MD must set a target first.",
-                               {"target_packs": ["No target set for that month."]})
-                stmt = statement_from_records(
-                    int(sm_id), data["period_start"], data["period_end"],
-                    target_packs=_tp,
-                    allowance_pct=data.get("allowance_pct", "10"))
-            except (KeyError, ValueError) as e:
-                return err(422, "validation_failed", str(e)[:200])
-            rec = CommissionStatementRecord.objects.create(
-                sales_manager_id=int(sm_id), period_start=data["period_start"],
-                period_end=data["period_end"], statement=stmt,
-                amount_payable=_dec(stmt.get("amount_payable_now")
-                                    or stmt.get("total_payable")),
-                created_by_id=user.pk)
-        if rec.status == "pending":
-            rec.status = "approved"; rec.approved_by_id = user.pk
-            rec.approved_at = timezone.now()
-            rec.decision_note = str(data.get("note") or "")[:300]
-            rec.save()
-        return ok(_commission_out(rec, role))
-    # pay: only an approved statement; already-paid is a safe no-op retry.
-    if rec is None or rec.status == "pending":
-        return err(409, "invalid_transition",
-                   "Approve the commission statement before paying it.",
-                   {"current_status": [rec.status if rec else "none"]})
-    if rec.status == "approved":
-        rec.status = "paid"; rec.paid_by_id = user.pk; rec.paid_at = timezone.now()
-        rec.payment_method = str(data.get("method") or data.get("payment_method") or "")[:20]
-        rec.payment_reference = str(data.get("reference")
-                                    or data.get("payment_reference") or "")[:120]
-        rec.save()
-        sm = A.user_model().objects.filter(pk=rec.sales_manager_id).first()
-        _notify("commission_paid", actor=user, sender=user, receiver=sm,
-                extra_users=(sm,) if sm else (),
-                reference=f"api:commission-statements:{rec.pk}",
-                dedupe_suffix="paid", payload={"resource": "commission-statements"})
-    return ok(_commission_out(rec, role))
+    """App alias paths /commissions/approve|pay/ are retired (owner
+    2026-12-25): commission is retained at sale, nothing to approve/pay."""
+    return err(422, "commission_retained_at_sale", RETAINED_MSG)
 
 
 # ---------------------------------------------------------------- G9
@@ -341,6 +223,9 @@ def direct_sale_decision(user, role, data, pid, approve):
 
 
 def expense_decision(user, role, data, pid, approve):
+    if role != "md":
+        return err(403, "forbidden_role",
+                   "Only the MD decides expenses. The GM records his own.")
     model = _model("pricing.OperationalExpense")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
@@ -408,8 +293,26 @@ def money_confirm(user, role, data, pid):
                    {"current_status": [obj.status], "received_total": [format(received.quantize(Decimal("0.01")), "f")],
                     "amount": [format(_dec(obj.amount), "f")]})
     obj.status = "confirmed"; obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
-    obj.save(update_fields=["status", "reason", "decided_by", "decided_at"])
-    return ok({**serialize(obj, role), "received_total": format(received.quantize(Decimal("0.01")), "f")})
+    flag = obj.evaluate_confirmation(received)
+    obj.save(update_fields=["status", "reason", "decided_by", "decided_at",
+                            "variance_amount", "confirmation_flag"])
+    if flag == "shortfall":
+        sender = A.user_model().objects.filter(pk=obj.sender_id).first()
+        _notify("money_disputed", actor=user, sender=sender, receiver=user,
+                extra_roles=("md",),
+                reference=f"api:money-handovers:{obj.pk}",
+                dedupe_suffix="confirmed_shortfall",
+                payload={"resource": "money-handovers",
+                         "confirmation_flag": "shortfall",
+                         "expected_amount": str(obj.expected_amount),
+                         "received_total": str(received)})
+    return ok({**serialize(obj, role),
+               "received_total": format(received.quantize(Decimal("0.01")), "f"),
+               "expected_amount": format(obj.expected_amount, "f")
+               if obj.expected_amount is not None else None,
+               "variance_amount": format(obj.variance_amount, "f")
+               if obj.variance_amount is not None else None,
+               "confirmation_flag": obj.confirmation_flag})
 
 
 def money_received_total(handover_id):
@@ -434,6 +337,8 @@ def staff_edit(user, role, data, pid):
     if data.get("sales_user_type") not in (None, "", "promoter", "driver"):
         return err(422, "validation_failed", "Unknown sales user type.",
                    {"sales_user_type": ["Use promoter or driver."]})
+    if getattr(u, "is_last_active_md", False) and data.get("role") and data["role"] != "md":
+        return err(409, "last_md", "This is the last active MD account. Create another MD first.")
     if data.get("username") and data["username"] != u.username and \
             User.objects.filter(username=data["username"]).exists():
         return err(409, "username_taken", "Username already exists.")
@@ -456,6 +361,8 @@ def staff_delete(user, role, data, pid):
         return err(404, "not_found", "Staff member not found.")
     if u.pk == user.pk:
         return err(409, "invalid_transition", "You cannot delete your own account.")
+    if getattr(u, "is_last_active_md", False):
+        return err(409, "last_md", "This is the last active MD account. Create another MD first.")
     blockers = {}
     for model in apps.get_models():
         if model is User:
@@ -524,14 +431,44 @@ _RECEIPT_MODELS = [
 ]
 
 
+def _receipt_out(obj, reference, status, quantity, date, verified):
+    from .qr import payload_for_obj
+    return {"reference": reference, "status": status, "quantity": quantity,
+            "date": date.isoformat() if hasattr(date, "isoformat") else date,
+            "verified": verified, "qr_payload": payload_for_obj(obj)}
+
+
 def receipt_lookup(code):
-    """Generic records first, then synthesized <XXX>-<id> bound references."""
+    """Signed QR payload first, then generic records, then synthesized
+    <XXX>-<id> bound references (typed by hand). Returns "invalid" for a
+    Noor-looking QR payload whose signature fails."""
+    from .qr import parse_payload
+    subject = parse_payload(code)
+    if subject == "invalid":
+        return "invalid"
+    if subject:
+        if subject.startswith("g:"):
+            rec = ApiRecord.objects.filter(reference=subject[2:]).first()
+            if rec is None:
+                return None
+            p = rec.payload or {}
+            return _receipt_out(rec, rec.reference, rec.status,
+                                p.get("quantity") or p.get("qty"),
+                                p.get("date") or rec.created_at.date(), True)
+        if subject.startswith("m:"):
+            label, _, pk = subject[2:].rpartition(":")
+            model = _model(label)
+            obj = model.objects.filter(pk=pk).first() if model else None
+            if obj is None:
+                return None
+            return _bound_receipt(obj, verified=True)
+        return "invalid"
     rec = ApiRecord.objects.filter(reference=code).first()
     if rec:
         p = rec.payload or {}
-        return {"reference": rec.reference, "status": rec.status,
-                "quantity": p.get("quantity") or p.get("qty"),
-                "date": p.get("date") or rec.created_at.date().isoformat()}
+        return _receipt_out(rec, rec.reference, rec.status,
+                            p.get("quantity") or p.get("qty"),
+                            p.get("date") or rec.created_at.date(), False)
     m = re.fullmatch(r"([A-Z]{3})-(\d+)", str(code or "").strip().upper())
     if not m:
         return None
@@ -543,18 +480,24 @@ def receipt_lookup(code):
         obj = model.objects.filter(pk=pk).first()
         if obj is None:
             continue
-        qty = None
-        for f in ("packs", "bags", "quantity", "num_bags", "qty_sold", "qty_given",
-                  "issued_bags", "qty_sacks"):
-            if getattr(obj, f, None) is not None:
-                qty = getattr(obj, f)
-                break
-        d = getattr(obj, "date", None) or (obj.created_at.date()
-                                           if getattr(obj, "created_at", None) else None)
-        return {"reference": f"{prefix}-{pk}",
-                "status": getattr(obj, "status", "recorded"),
-                "quantity": qty, "date": d.isoformat() if d else None}
+        return _bound_receipt(obj, verified=False)
     return None
+
+
+def _bound_receipt(obj, verified):
+    qty = None
+    for f in ("packs", "bags", "quantity", "num_bags", "qty_sold", "qty_given",
+              "issued_bags", "qty_sacks"):
+        if getattr(obj, f, None) is not None:
+            qty = getattr(obj, f)
+            break
+    d = getattr(obj, "date", None) or (obj.created_at.date()
+                                       if getattr(obj, "created_at", None) else None)
+    reference = (getattr(obj, "reference", None)
+                 or getattr(obj, "reference_no", None)
+                 or f"{obj.__class__.__name__[:3].upper()}-{obj.pk}")
+    return _receipt_out(obj, reference, getattr(obj, "status", "recorded"),
+                        qty, d, verified)
 
 
 def build_export_csv(report, params):

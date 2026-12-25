@@ -1,0 +1,33 @@
+{% extends 'rebuild/base.html' %}{% block title %}Correction{% endblock %}{% block breadcrumb %}Corrections{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">CORRECTION · {{ c.get_status_display|upper }}{% if c.status == 'applied' %} · EDITED{% endif %}</div>
+<h1>{{ c.resource }} #{{ c.record_id }}</h1></div>
+<a class="button button-quiet" href="{% url 'operations:corrections' %}">All corrections</a></div>
+<section class="panel" style="padding:24px">
+<p><strong>Requested by:</strong> {{ requester.full_name|default:c.requested_by_id }}</p>
+<p><strong>What to change:</strong> {{ c.requested_change }}</p>
+{% if c.reason %}<p><strong>Reason:</strong> {{ c.reason }}</p>{% endif %}
+{% if c.decision_note %}<p><strong>MD note:</strong> {{ c.decision_note }}</p>{% endif %}
+{% if c.old_values or c.new_values %}
+<h2>Old record → correction</h2>
+<div class="record-list">
+{% for k, v in c.old_values.items %}<div class="record-row"><div><strong>{{ k }}</strong><span>Old: {{ v }}</span></div>
+<div class="record-value"><strong>New: {% for nk, nv in c.new_values.items %}{% if nk == k %}{{ nv }}{% endif %}{% endfor %}</strong></div></div>{% endfor %}
+</div>{% endif %}
+</section>
+{% if current_user.role == 'md' and c.status == 'pending' %}
+<section class="panel form-panel"><div class="form-heading"><h2>MD decision</h2></div>
+<form method="post">{% csrf_token %}<div class="field"><label>Decision note (optional)</label><input name="note"></div>
+<div class="form-actions"><button class="button button-primary" name="action" value="approve" type="submit">Approve</button>
+<button class="button button-secondary" name="action" value="reject" type="submit">Reject</button></div></form></section>
+{% endif %}
+{% if c.status == 'approved' %}
+<section class="panel form-panel"><div class="form-heading"><h2>Apply the correction</h2></div>
+<p style="padding:0 28px">The old record stays on file. Enter the corrected field and value — the record will show as edited, with both versions kept.</p>
+<form method="post">{% csrf_token %}<div class="form-grid">
+<div class="field"><label>Field to correct</label><select name="field" required><option value="">Select field</option>
+{% for f in allowed_fields %}<option value="{{ f }}">{{ f }}</option>{% endfor %}</select></div>
+<div class="field"><label>Corrected value</label><input name="value" required></div>
+</div><div class="form-actions"><button class="button button-primary" name="action" value="apply" type="submit">Apply correction</button></div></form></section>
+{% endif %}
+{% endblock %}

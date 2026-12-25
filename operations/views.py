@@ -11,6 +11,9 @@ from audit.utils import log_action
 from .forms import CleaningIssueForm, CleaningReturnForm, ProductionIssueForm, DecisionForm, MillingForm, PackagingForm, FinishedIssueForm, FinishedReceiptForm, FinishedReviewForm, FinishedReturnForm, FinishedResolveForm, FinishedReviewNoteForm, FinishedStoreCountForm, SalesGoodsSendForm
 from bag_stock.models import BagPosition, CleaningJob, CleaningReturn, ProductionTransfer, ProductionHolding, PowderHolding, MillingRecord, PackagingRecord, FinishedProductionStock, FinishedStoreStock, FinishedHandover, FinishedPartialReceipt, FinishedPartialReturn, FinishedReviewNote, FinishedStoreCount, SalesManagerStock, SalesGoodsHandover
 from bag_stock import services
+from api_v1.custody import custody_payload, milling_create, packaging_create
+from api_v1.auth import role_of as _api_role
+import json as _json
 
 def access(*roles, store_types=('raw',), md_read=False):
     def decorate(fn):
@@ -34,7 +37,7 @@ def home(request):
     balances = BagPosition.objects.filter(location__in=['raw_store','clean_store','transit']).order_by('material', Case(When(location='raw_store',then=0),When(location='cleaning',then=1),When(location='clean_store',then=2),When(location='transit',then=3),output_field=IntegerField())) if not production else []
     jobs = CleaningJob.objects.annotate(returned_bags=Coalesce(Sum('returns__clean_bags'),Value(0))).select_related('issued_by').order_by('-created_at','-id')[:8] if not production else []
     transfers = ProductionTransfer.objects.select_related('recipient','sent_by').filter(recipient=user, status='pending') if production else ProductionTransfer.objects.select_related('recipient','sent_by').all()[:8]
-    return render(request,'operations/home.html',{'current_user':user,'balances':balances,'jobs':jobs,'transfers':transfers,'production':production})
+    return render(request,'operations/home.html',{'current_user':user,'custody':custody_payload(user),'balances':balances,'jobs':jobs,'transfers':transfers,'production':production})
 
 def _form_page(request, form_class, title, action, operation):
     form = form_class(request.POST or None)
@@ -99,7 +102,7 @@ def production_home(request):
     if mine:
         holdings=holdings.filter(officer=user);powder=powder.filter(officer=user)
         milling=milling.filter(officer=user);packaging=packaging.filter(officer=user)
-    return render(request,'operations/production_home.html',{'current_user':user,'mine':mine,'holdings':holdings,'powder':powder,'milling':milling[:8],'packaging':packaging[:8]})
+    return render(request,'operations/production_home.html',{'current_user':user,'custody':custody_payload(user),'mine':mine,'holdings':holdings,'powder':powder,'milling':milling[:8],'packaging':packaging[:8]})
 
 def _production_form(request, form_class, title, model, service, action):
     form=form_class(request.POST or None)
@@ -125,13 +128,47 @@ def _production_form(request, form_class, title, model, service, action):
             form.add_error(None,'This submission was already recorded. Check the records before trying again.')
     return render(request,'operations/production_form.html',{'current_user':request.ops_user,'form':form,'title':title,'holdings':ProductionHolding.objects.filter(officer=request.ops_user),'powder':PowderHolding.objects.filter(officer=request.ops_user),'is_milling':form_class is MillingForm})
 
+def _custody_production_form(request, form_class, title, create_fn, action):
+    """Web milling/packaging through the same custody code as the API/app:
+    identical expected-vs-actual validation, tiers and MD flags."""
+    form=form_class(request.POST or None)
+    if request.method=='POST' and form.is_valid():
+        d=form.cleaned_data
+        data={k:(str(v) if v is not None else None) for k,v in d.items()
+              if k!='request_key'}
+        if 'bags' in data: data['bags_used']=data.pop('bags')
+        resp=create_fn(request.ops_user,_api_role(request.ops_user),data)
+        body=_json.loads(resp.content.decode() or '{}')
+        if resp.status_code in (200,201):
+            rec=body.get('data',{})
+            log_action(request,request.ops_user,'operations',action,title,
+                       title,rec.get('id'))
+            note=''
+            if rec.get('flagged_for_md'):
+                note=' Flagged for the MD to review.'
+            elif rec.get('flag_level')=='warning':
+                note=' Warning level — GM notified.'
+            messages.success(request,f"{title} saved · #{rec.get('id')}.{note}")
+            return redirect('operations:production_home')
+        for field,msgs in (body.get('fields') or {}).items():
+            form.add_error(field if field in form.fields else None,
+                           '; '.join(msgs))
+        if not body.get('fields'):
+            form.add_error(None,body.get('message','Could not save.'))
+    return render(request,'operations/production_form.html',
+        {'current_user':request.ops_user,'form':form,'title':title,
+         'holdings':ProductionHolding.objects.filter(officer=request.ops_user),
+         'powder':PowderHolding.objects.filter(officer=request.ops_user),
+         'custody':custody_payload(request.ops_user),
+         'is_milling':form_class is MillingForm})
+
 @access('production_officer')
 def milling(request):
-    return _production_form(request,MillingForm,'Record milling',MillingRecord,services.record_milling,'RECORD_MILLING')
+    return _custody_production_form(request,MillingForm,'Record milling',milling_create,'RECORD_MILLING')
 
 @access('production_officer')
 def packaging(request):
-    return _production_form(request,PackagingForm,'Record packaging',PackagingRecord,services.record_packaging,'RECORD_PACKAGING')
+    return _custody_production_form(request,PackagingForm,'Record packaging',packaging_create,'RECORD_PACKAGING')
 
 
 @access('production_officer','store_officer','manager','md',store_types=('finished',))
@@ -143,7 +180,7 @@ def finished_home(request):
     store_stock=FinishedStoreStock.objects.order_by('material','pack_size_kg')
     if production: handovers=handovers.filter(sent_by=user);prod_stock=prod_stock.filter(officer=user);store_stock=FinishedStoreStock.objects.none()
     elif store: handovers=handovers.filter(recipient=user);prod_stock=FinishedProductionStock.objects.none()
-    return render(request,'operations/finished_home.html',{'current_user':user,'production':production,'store':store,'handovers':handovers[:15],'prod_stock':prod_stock,'store_stock':store_stock})
+    return render(request,'operations/finished_home.html',{'current_user':user,'custody':custody_payload(user),'production':production,'store':store,'handovers':handovers[:15],'prod_stock':prod_stock,'store_stock':store_stock})
 
 @access('production_officer')
 def finished_send(request):
@@ -237,7 +274,7 @@ def sales_goods_home(request):
     handovers=SalesGoodsHandover.objects.select_related('sent_by','recipient')
     holdings=SalesManagerStock.objects.select_related('officer').order_by('officer__full_name','material','pack_size_kg')
     if user.role=='sales_manager':handovers=handovers.filter(recipient=user);holdings=holdings.filter(officer=user)
-    return render(request,'operations/sales_goods_home.html',{'current_user':user,'handovers':handovers[:25],'holdings':holdings,'can_send':user.role=='store_officer','sales_manager':user.role=='sales_manager'})
+    return render(request,'operations/sales_goods_home.html',{'current_user':user,'custody':custody_payload(user),'handovers':handovers[:25],'holdings':holdings,'can_send':user.role=='store_officer','sales_manager':user.role=='sales_manager'})
 
 @access('store_officer',store_types=('finished',))
 def sales_goods_send(request):

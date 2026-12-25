@@ -288,7 +288,7 @@ class ApiWiringTests(WiringBase):
         md = self.login("wire_md")
         r = self.post("/api/v1/staff/", md, {
             "username": "wire_new", "role": "sales_manager",
-            "full_name": "Fictional New"})
+            "full_name": "Fictional New", "password": "wire-temp-pass-1!"})
         self.assertEqual(r.status_code, 201, r.content)
         new_id = r.json()["data"]["id"]
         self.assertIn("staff_changed", kinds_for(self.md))

@@ -215,6 +215,9 @@ def staff_register(request):
                 sales_user_type=sales_user_type,
                 created_by=user,
                 status='active',
+                # MD-created temporary password: force-show the change
+                # page on first login; staff may keep it (skip) instead.
+                must_change_password=True,
             )
             error = password_problem(password, new_staff)
             if not error:
@@ -253,6 +256,8 @@ def staff_edit(request, pk):
             error = "Select a valid role and store assignment."
         elif len(full_name)>200:
             error = "Name is too long."
+        elif staff.is_last_active_md and role != 'md':
+            error = "This is the last active MD account. Create another MD first."
         else:
             old_role = staff.role
             staff.full_name = full_name
@@ -353,6 +358,9 @@ def staff_action(request, pk):
             if staff.pk == user.pk:
                 messages.error(request, "You cannot suspend or dismiss yourself.")
                 return redirect('accounts:staff_list')
+            if action in ('suspend', 'dismiss') and staff.is_last_active_md:
+                messages.error(request, "This is the last active MD account. Create another MD first.")
+                return redirect('accounts:staff_list')
 
             staff.save()
             if action in ('suspend','dismiss'):
@@ -372,6 +380,7 @@ def staff_delete(request, pk):
     from django.http import HttpResponseForbidden
     user=get_current_user(request); staff=get_object_or_404(User,pk=pk)
     if staff.pk==user.pk: return HttpResponseForbidden('You cannot delete yourself.')
+    if staff.is_last_active_md: return HttpResponseForbidden('This is the last active MD account. Create another MD first.')
     if request.method!='POST': return HttpResponseForbidden('Delete requires POST confirmation.')
     total=0
     for model in apps.get_models():
@@ -393,10 +402,23 @@ def change_password_view(request):
     if not user:
         return redirect('login')
     error = None
+    if request.method == 'POST' and request.POST.get('action') == 'skip':
+        # Staff chose to keep the MD-set password. Clear the forced
+        # prompt; they can still change it later from this page.
+        if user.must_change_password:
+            user.must_change_password = False
+            user.save(update_fields=['must_change_password'])
+            log_action(request, user, 'accounts', 'PASSWORD_CHANGE_SKIPPED',
+                       f'User {user.username} kept the MD-set password')
+        messages.success(request, 'Password kept. You can change it any time.')
+        return redirect('dashboard')
     if request.method == 'POST':
         password = request.POST.get('password', '')
         confirm = request.POST.get('confirm_password', '')
-        if password != confirm:
+        current = request.POST.get('current_password', '')
+        if not user.check_password(current):
+            error = 'Current password is incorrect.'
+        elif password != confirm:
             error = 'Passwords do not match.'
         else:
             error = password_problem(password, user)
@@ -409,4 +431,4 @@ def change_password_view(request):
                 request.session.flush()
                 messages.success(request, 'Password changed. Please log in again.')
                 return redirect('login')
-    return render(request, 'accounts/change_password.html', {'current_user': user, 'error': error})
+    return render(request, 'accounts/change_password.html', {'current_user': user, 'error': error, 'must_change': user.must_change_password})

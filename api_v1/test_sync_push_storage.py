@@ -228,6 +228,16 @@ class PushTests(TestCase):
         self.assertEqual(payload["message"]["token"], "token-abc")
         self.assertEqual(payload["message"]["data"], {"count": "3"})  # strings
         self.assertNotIn("dummy-key", repr(transport))
+        # Pop-up shape: notification+data, HIGH priority, and the app's
+        # high-importance channel id (must match NoorMessagingService).
+        self.assertEqual(payload["message"]["notification"],
+                         {"title": "Title", "body": "Body"})
+        android = payload["message"]["android"]
+        self.assertEqual(android["priority"], "HIGH")
+        self.assertEqual(android["notification"]["channel_id"], "noor")
+        self.assertEqual(
+            android["notification"]["notification_priority"], "PRIORITY_HIGH")
+        self.assertEqual(android["notification"]["sound"], "default")
 
 
 class StorageTests(TestCase):

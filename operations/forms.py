@@ -62,19 +62,20 @@ class DecisionForm(forms.Form):
 class MillingForm(BaseForm):
     material=forms.ChoiceField(label='Material',choices=[('','Select material'),*MATERIAL_CHOICES])
     shift=forms.ChoiceField(label='Shift',choices=[('','Select shift'),*SHIFT_CHOICES])
-    bags=bags('Clean bags milled')
+    bags=forms.IntegerField(label='Bags used',min_value=1,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric','placeholder':'Bags used'}))
     input_weight_kg=weight('Input weight (kg)')
-    powder_kg=forms.DecimalField(label='Powder produced (kg)',min_value=Decimal('0.01'),max_digits=12,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
+    powder_kg=forms.DecimalField(label='Total flour produced (kg)',min_value=Decimal('0.01'),max_digits=12,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
     powder_bags=forms.IntegerField(label='Powder bags produced',required=False,min_value=1,max_value=2147483647,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric'}))
     machine=forms.CharField(label='Machine',required=False,max_length=100)
 
 class PackagingForm(BaseForm):
     material=forms.ChoiceField(label='Material',choices=[('','Select material'),*MATERIAL_CHOICES])
     shift=forms.ChoiceField(label='Shift',choices=[('','Select shift'),*SHIFT_CHOICES])
-    powder_used_kg=weight('Powder used (kg)')
+    powder_used_kg=forms.DecimalField(label='Flour actually used (kg)',min_value=Decimal('0.01'),max_digits=12,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
     powder_used_bags=forms.IntegerField(label='Powder bags used',required=False,min_value=1,max_value=2147483647,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric'}))
-    packs=bags('Number of packs')
-    pack_size_kg=forms.DecimalField(label='Pack size (kg)',min_value=Decimal('0.01'),max_digits=8,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
+    packs=bags('Packs packaged')
+    pack_size_kg=forms.DecimalField(label='Pack size (kg)',initial=Decimal('10'),min_value=Decimal('0.01'),max_digits=8,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
+    note=forms.CharField(label='Note to the MD (required if you used extra flour)',required=False,max_length=500,widget=forms.Textarea(attrs={'rows':2}))
 
 
 class FinishedIssueForm(BaseForm):

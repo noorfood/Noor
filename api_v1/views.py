@@ -300,6 +300,13 @@ def _notify_create(ep, data, user, role, obj):
         _notify("money_waiting", actor=user, sender=user,
                 receiver=_receiver_of(obj, data), reference=ref,
                 dedupe_suffix="waiting", payload=payload)
+        if getattr(obj, "confirmation_flag", "") == "shortfall":
+            _notify("money_disputed", actor=user, sender=user,
+                    receiver=_receiver_of(obj, data), extra_roles=("md",),
+                    reference=ref, dedupe_suffix="expected_shortfall",
+                    payload={**payload, "confirmation_flag": "shortfall",
+                             "expected_amount": str(obj.expected_amount),
+                             "amount": str(obj.amount)})
     elif res == "milling-records":
         _notify("production_recorded", actor=user, sender=user, receiver=user,
                 extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
@@ -521,9 +528,12 @@ def create_bound(model, payload, user, parent_id=None):
             "md_notes","confirmed_by_name","confirm_note","resolution_note"}
     kwargs = {}
     for k, v in payload.items():
-        if k in DENY: continue
-        if k == "recorded_by" and getattr(user,"role",None) != "md": continue
-        if k in ("cost_per_bag","total_cost","landed_cost","cost_status") and getattr(user,"role",None) != "md": continue
+        # Normalise FK spellings (decided_by_id) so denied server-owned
+        # fields cannot be smuggled in with an _id suffix.
+        base = k[:-3] if k.endswith("_id") else k
+        if base in DENY: continue
+        if base == "recorded_by" and getattr(user,"role",None) != "md": continue
+        if base in ("cost_per_bag","total_cost","landed_cost","cost_status") and getattr(user,"role",None) != "md": continue
         if k in fields and k not in ("id", "password_hash", "plain_password"):
             if fields[k].is_relation: kwargs[f"{k}_id"] = v
             else: kwargs[k] = v
@@ -739,7 +749,8 @@ def dispatch_internal(method, path, body, user, role, idem_key=""):
         if not m: continue
         if ep["resource"] == "auth" or path.startswith("/api/v1/auth/"):
             return 403, {"code":"forbidden_role","message":"Auth actions cannot be replayed from sync.","fields":{}}
-        if ep["roles"] and role not in ep["roles"] and not (method=="GET" and role in ("md","gm")):
+        if ep["roles"] and role not in ep["roles"] and not (
+                method == "GET" and role == "md"):
             return 403, {"code":"forbidden_role","message":"Your role cannot use this endpoint.","fields":{}}
         req = _InternalRequest(method, path, body, user, role)
         try:
@@ -816,10 +827,18 @@ def special(request, ep, user, role, params):
     if path == "/api/v1/auth/me/":
         return ok(A.public_user(user))
     if path == "/api/v1/auth/password/change/":
+        # Force-shown after MD create/reset, but staff may keep the
+        # MD-set password: {"action": "skip"} (or {"skip": true}) clears
+        # the prompt without changing the password (owner decision).
+        if data.get("action") == "skip" or data.get("skip") is True:
+            if hasattr(user, "must_change_password"):
+                user.must_change_password = False
+                user.save(update_fields=["must_change_password"])
+            return ok({"status": "password_kept", "must_change_password": False})
         if not A.check_user_password(user, data.get("current_password", "")):
             return err(422, "wrong_current_password", "Current password is wrong.", {"current_password": ["Wrong."]})
-        if len(data.get("new_password", "")) < 8:
-            return err(422, "weak_password", "New password needs at least 8 characters.", {"new_password": ["Too short."]})
+        if len(data.get("new_password", "")) < 10:
+            return err(422, "weak_password", "New password needs at least 10 characters.", {"new_password": ["Too short."]})
         user.set_password(data["new_password"])
         if hasattr(user, "must_change_password"): user.must_change_password = False
         user.save()
@@ -867,29 +886,19 @@ def special(request, ep, user, role, params):
             return ok({"signed": True, "method": "password"})
         return err(422, "wrong_password", "Password is wrong.", {"password":["Wrong."]})
     if path == "/api/v1/commissions/statement/":
-        from .commission_api import build_statement, statement_from_records
+        # Retained-at-sale (owner 2026-12-25): no statement to approve or
+        # pay. This returns what the seller retained and what expected
+        # company money they hold / sent to the GM.
+        from .target_rewards import retained_summary
         q = request.GET
+        sm_id = q.get("sm_id") or q.get("sales_manager_id") or user.pk
+        if role == "sales_manager" and str(sm_id) != str(user.pk):
+            return err(403, "forbidden_role",
+                       "You can only see your own commission.")
         try:
-            if role == "sales_manager" and q.get("sm_id") and str(q["sm_id"]) != str(user.pk):
-                return err(403, "forbidden_role", "You can only see your own statement.")
-            if q.get("from_records") or not q.get("packs_sold"):
-                from .gaps import resolve_target_packs
-                _tp = resolve_target_packs(q.get("sm_id") or user.pk,
-                                           q["period_start"], q.get("target_packs"))
-                if not _tp:
-                    return err(422, "validation_failed",
-                               "No sales target is set for this sales manager "
-                               "for that month. The MD must set a target first.",
-                               {"target_packs": ["No target set for that month."]})
-                out = statement_from_records(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
-                    target_packs=_tp, allowance_pct=q.get("allowance_pct","10"))
-            else:
-                out = build_statement(q.get("sm_id") or user.pk, q["period_start"], q["period_end"],
-                    packs_sold=q.get("packs_sold",0), collected_cash=q.get("collected_cash",0),
-                    target_packs=q.get("target_packs",0), allowance_pct=q.get("allowance_pct","10"),
-                    pack_price=q.get("pack_price"))
-            return ok(out)
-        except (KeyError, ValueError) as e:
+            return ok(retained_summary(sm_id, q.get("period_start"),
+                                       q.get("period_end")))
+        except (KeyError, ValueError, TypeError) as e:
             return err(422, "validation_failed", str(e)[:200])
     return err(404, "not_found", "Not found.")
 
@@ -931,7 +940,8 @@ def aggregate(request, ep, user, role, params):
             data["figures"] = _AG.team_ledger(params.get("id"))
         elif _path == "/api/v1/targets/mine/":
             _T = apps.get_model("pricing.SalesTarget")
-            data["figures"] = {"targets": [serialize(o, role) for o in
+            from .target_rewards import target_out
+            data["figures"] = {"targets": [target_out(o, role) for o in
                                 _T.objects.filter(sales_manager_id=user.pk).order_by("-id")[:20]]}
         elif _path.endswith("/thread/"):
             _Note = apps.get_model("bag_stock.FinishedReviewNote")
@@ -985,9 +995,19 @@ def dispatch(request, ep, **params):
         # role gate: writes strict; reads also allow md/gm oversight (MD cannot submit operational records)
         allowed = ep["roles"]
         if allowed and role not in allowed:
-            # MD credit-override path: MD may submit a credit sale only with explicit override (logged)
-            md_override = role == "md" and ep["resource"] in CREDIT_RESOURCES and bool(body_of(request).get("credit_override"))
-            if not (method == "GET" and role in ("md", "gm")) and not md_override:
+            # Oversight reads: MD/GM may GET operational records, but MD-only
+            # areas (staff, audit, decisions, settings, exports, view-as,
+            # another staff member's custody, money trace) never open to GM.
+            # Writes are role-strict for everyone: MD never submits
+            # operational records, staff never perform MD tasks.
+            md_only_read = ep["resource"] in (
+                "staff", "audit", "decisions", "settings", "exports",
+                "staff-view-as", "oversight", "money", "commissions",
+                "cost-rates", "targets", "thresholds") or \
+                ep["path"].startswith("/api/v1/custody/staff/")
+            oversight = method == "GET" and (
+                role == "md" or (role == "gm" and not md_only_read))
+            if not oversight:
                 return err(403, "forbidden_role", "Your role cannot use this endpoint.")
     sig = request.headers.get("X-Signature-Method")
     if sig and sig.lower() not in SIGN_METHODS:
@@ -1020,6 +1040,9 @@ def handle(request, ep, user, role, params):
     model = bound_model(ep)
     pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
 
+    if ep.get("source") == "custody-batch":
+        from .custody import handle_custody
+        return handle_custody(request, ep, user, role, params, data)
     if ep.get("source") == "v2-gaps":
         from .gaps import handle_v2
         _v2 = handle_v2(request, ep, user, role, params, data)
@@ -1040,6 +1063,9 @@ def handle(request, ep, user, role, params):
     if ep["path"] in ("/api/v1/receipts/{code}/", "/api/v1/receipts/{ref}/"):
         from .gaps import receipt_lookup
         found = receipt_lookup(pid)
+        if found == "invalid":
+            return err(422, "invalid_qr",
+                       "This QR code is not a genuine Noor receipt.")
         if not found:
             return err(404, "receipt_not_found", "Receipt not found.")
         return ok(found)
@@ -1131,13 +1157,15 @@ def handle(request, ep, user, role, params):
         return ok(out, 201)
 
     if kind == "list":
-        if ep["resource"] == "staff" and role not in ("md", "gm"):
-            return err(403, "forbidden_role", "Staff list is for MD/GM.")
+        if ep["resource"] == "staff" and role != "md":
+            return err(403, "forbidden_role", "Staff list is for the MD only.")
         if ep["resource"] == "notifications":
             items = [serialize(o, role) for o in Notification.objects.filter(user_id=user.pk)[:500]]
         elif model is not None:
             try:
                 _qs = filtered_qs(request, model)
+                if ep["resource"] == "expenses" and role == "gm":
+                    _qs = [o for o in _qs if o.recorded_by_id == user.pk]
                 if ep["resource"] in ("production-handovers", "finished-handovers",
                                       "sales-handovers") and role not in ("md", "gm"):
                     from django.db.models import Q as _Q
@@ -1149,6 +1177,10 @@ def handle(request, ep, user, role, params):
         else:
             items = [serialize(o, role) for o in generic_qs(ep, user, role)]
         pass  # empty list is honest; seed_demo_data provides demo products
+        if ep["resource"] == "targets" and model is not None:
+            from .target_rewards import target_out
+            items = [target_out(o, role) for o in
+                     filtered_qs(request, model)]
         page, meta = paginate(request, items)
         if ep["resource"] == "notifications":
             meta["unread_count"] = Notification.objects.filter(user_id=user.pk, is_read=False).count()
@@ -1170,6 +1202,9 @@ def handle(request, ep, user, role, params):
                 and hasattr(obj, "recipient_id") \
                 and user.pk not in (obj.recipient_id, obj.sent_by_id):
             return err(403, "forbidden_role", "This handover is not yours.")
+        if ep["resource"] == "targets":
+            from .target_rewards import target_out
+            return ok(target_out(obj, role))
         return ok(serialize(obj, role))
 
     if kind in ("create", "config_write"):
@@ -1180,20 +1215,84 @@ def handle(request, ep, user, role, params):
             return err(e.status, e.code, e.message, e.fields)
         if ep["resource"] == "staff" and method == "POST":
             return create_staff(data, user, role)
+        if ep["resource"] == "milling-records" and method == "POST":
+            from .custody import milling_create
+            return milling_create(user, role, data)
+        if ep["resource"] == "packaging-records" and method == "POST":
+            from .custody import packaging_create
+            return packaging_create(user, role, data)
+        if ep["resource"] == "commissions" and method == "PUT":
+            # MD sets % per pack: new effective-dated version row, never
+            # overwriting another material/size row.
+            from .custody import commission_config_create
+            return commission_config_create(request, ep, user, role, data, None)
+        # Server-owned money snapshots: client figures are never trusted.
+        if ep["resource"] in ("reported-sales", "direct-sales",
+                              "money-handovers", "targets"):
+            for _k in ("commission_pct", "commission_amount",
+                       "expected_company_amount", "expected_amount",
+                       "variance_amount", "confirmation_flag",
+                       "reward_status", "reward_paid_by", "reward_paid_at",
+                       "target_hit_at"):
+                data.pop(_k, None)
+                data.pop(f"{_k}_id", None)
+        if ep["resource"] == "reported-sales" and not data.get("total"):
+            try:
+                from decimal import Decimal as _D
+                data["total"] = str((_D(str(data.get("unit_price") or 0))
+                                     * int(data.get("packs") or 0)))
+            except Exception:
+                pass
+        if ep["resource"] == "direct-sales" and not data.get("total_sale_value"):
+            try:
+                from decimal import Decimal as _D
+                data["total_sale_value"] = str(
+                    _D(str(data.get("unit_price") or 0))
+                    * int(data.get("qty_sold") or 0))
+            except Exception:
+                pass
         if model is not None and ep["resource"] not in ("notifications",):
             try:
                 if method == "PUT" and kind == "config_write":
                     obj = model.objects.order_by("-pk").first()
                     if obj is not None:
                         fields = {f.name for f in model._meta.concrete_fields}
+                        _deny = {"id", "status", "password_hash", "plain_password",
+                                 "decided_by", "decided_at", "confirmed_by", "confirmed_at",
+                                 "approved_by", "created_by", "is_locked"}
                         for k, v in data.items():
-                            if k in fields and k not in ("id",): setattr(obj, k, v)
+                            base = k[:-3] if k.endswith("_id") else k
+                            if base in _deny: continue
+                            if k in fields: setattr(obj, k, v)
+                            elif k.endswith("_id") and base in fields: setattr(obj, k, v)
                         obj.full_clean(exclude=[f.name for f in model._meta.concrete_fields if f.auto_created])
                         obj.save(); _notify_create(ep, data, user, role, obj)
                         return ok(serialize(obj, role), 200)
                 obj = create_bound(model, data, user)
+                if ep["resource"] == "finished-handovers":
+                    from .custody import debit_finished_production
+                    debit_finished_production(obj)
+                elif ep["resource"] == "sales-handovers":
+                    from .custody import debit_finished_store
+                    debit_finished_store(obj)
+                elif ep["resource"] == "direct-sales":
+                    from .custody import debit_direct_sale_goods
+                    debit_direct_sale_goods(obj)
                 _notify_create(ep, data, user, role, obj)
-                return ok(serialize(obj, role), 201 if method == "POST" else 200)
+                out = serialize(obj, role)
+                if ep["resource"] == "reported-sales":
+                    from .target_rewards import check_target_hits
+                    from .custody import money_in_hand, money_str
+                    hits = check_target_hits(user.pk, obj.date)
+                    out["money_in_hand"] = money_str(
+                        money_in_hand(user, role))
+                    out["target_hit"] = bool(hits)
+                    if hits:
+                        out["target_ids_hit"] = [t.pk for t in hits]
+                if ep["resource"] == "targets":
+                    from .target_rewards import target_out
+                    out = target_out(obj, role)
+                return ok(out, 201 if method == "POST" else 200)
             except ValidationError as e:
                 return err(422, "validation_failed", "Check the fields.", dict(getattr(e, "message_dict", {}) or {"detail": e.messages}))
             except (IntegrityError, ValueError, TypeError) as e:
@@ -1240,6 +1339,12 @@ def handle(request, ep, user, role, params):
                 if data.get("note") or data.get("confirm_note"):
                     parent.confirm_note = str(data.get("note") or data.get("confirm_note"))
                 parent.save(update_fields=["confirmed_at", "confirmed_by_name", "confirm_note"])
+            if action == "accept" and ep["resource"] == "production-handovers":
+                from .custody import credit_production_holding
+                credit_production_holding(parent)
+            elif action == "accept" and ep["resource"] == "sales-handovers":
+                from .custody import credit_sales_stock
+                credit_sales_stock(parent)
             _notify_action(ep, action, data, user, role, pid, parent, created=rec)
             out = serialize(parent, role); out["event_id"] = rec.id; out["locked"] = True
             return ok(out, 200)
@@ -1265,6 +1370,11 @@ def handle(request, ep, user, role, params):
                         from .gaps import money_received_total
                         out["handover_status"] = _parent2.status
                         out["received_total"] = format(money_received_total(pid).quantize(__import__("decimal").Decimal("0.01")), "f")
+                        out["expected_amount"] = (format(_parent2.expected_amount, "f")
+                                                  if _parent2.expected_amount is not None else None)
+                        out["variance_amount"] = (format(_parent2.variance_amount, "f")
+                                                  if _parent2.variance_amount is not None else None)
+                        out["confirmation_flag"] = _parent2.confirmation_flag
                 return ok(out, 201)
             except ValidationError as e:
                 return err(422, "validation_failed", "Check the fields.", dict(getattr(e, "message_dict", {}) or {"detail": e.messages}))
@@ -1279,6 +1389,24 @@ def handle(request, ep, user, role, params):
     return err(404, "not_found", "Not found.")
 
 
+def _md_temporary_password(data, username):
+    """Return (password, error_response). The MD creates the temporary
+    password (owner decision 2026-12-24): the server never generates a
+    random one that is hard for a human to hold and type. Accepts
+    `password`, `temporary_password`, or `temp_password` from the app."""
+    pw = data.get("password") or data.get("temporary_password") or data.get("temp_password") or ""
+    if not pw:
+        return None, err(422, "validation_failed",
+                         "Set a temporary password for this staff member.",
+                         {"password": ["Required. The MD creates the temporary password."]})
+    if len(pw) < 10 or pw.isdigit() or (username and username.lower() in pw.lower()):
+        return None, err(422, "weak_password",
+                         "Temporary password needs at least 10 characters, "
+                         "must not be only numbers, and must not contain the username.",
+                         {"password": ["Too weak."]})
+    return pw, None
+
+
 def create_staff(data, user, role):
     if not data.get("username") or not data.get("role"):
         return err(422, "validation_failed", "username and role are required.",
@@ -1288,7 +1416,9 @@ def create_staff(data, user, role):
         return err(409, "username_taken", "Username already exists.")
     if data.get("role") not in ("md","manager","sales_manager","production_officer","store_officer"):
         return err(422, "validation_failed", "Unknown role.", {"role": ["Unknown role."]})
-    temp = secrets.token_urlsafe(12)
+    temp, _pw_err = _md_temporary_password(data, data["username"])
+    if _pw_err is not None:
+        return _pw_err
     kwargs = {"username": data["username"]}
     fields = {f.name for f in User._meta.concrete_fields}
     for k in ("full_name", "role", "store_type", "sales_user_type", "notes", "email", "first_name"):
@@ -1300,7 +1430,8 @@ def create_staff(data, user, role):
             extra_roles=("md",), reference=f"api:staff:{u.pk}",
             dedupe_suffix="registered",
             payload={"action": "registered", "username": u.username, "role": data.get("role")})
-    out = A.public_user(u); out["temporary_password"] = temp; out["must_change_password"] = True
+    # Never echo the password back; the MD created it and already knows it.
+    out = A.public_user(u); out["must_change_password"] = True
     return ok(out, 201)
 
 
@@ -1309,7 +1440,10 @@ def staff_action(pid, action, data, role, actor=None):
     u = A.user_model().objects.filter(pk=pid).first()
     if not u: return err(404, "not_found", "Staff member not found.")
     if action == "reset-password":
-        temp = secrets.token_urlsafe(9); u.set_password(temp)
+        temp, _pw_err = _md_temporary_password(data, u.username)
+        if _pw_err is not None:
+            return _pw_err
+        u.set_password(temp)
         if hasattr(u, "must_change_password"): u.must_change_password = True
         u.save()
         A.revoke_all_refresh(u.pk)
@@ -1324,7 +1458,9 @@ def staff_action(pid, action, data, role, actor=None):
                 extra_roles=("md",), reference=f"api:staff:{u.pk}",
                 dedupe_suffix=f"password_reset:{_tz.now().isoformat()}",
                 payload={"action": "password_reset", "username": u.username})
-        return ok({**A.public_user(u), "temporary_password": temp, "must_change_password": True})
+        return ok({**A.public_user(u), "must_change_password": True})
+    if action in ("suspend", "dismiss") and getattr(u, "is_last_active_md", False):
+        return err(409, "last_md", "This is the last active MD account. Create another MD first.")
     status = STATUS_BY_ACTION.get(action)
     if status and hasattr(u, "status"):
         u.status = status; u.save(update_fields=["status"])
@@ -1362,6 +1498,17 @@ def _close_cleaning_job(user, role, data, pid):
     if data.get("force_close"):
         job.status = "closed"
     job.save(update_fields=["status", "counts_differ"])
+    if job.counts_differ:
+        # Recorded, never blocked -- but flagged for the MD (owner decision).
+        for _ev in ("needs_review", "cleaning_count_difference"):
+            _notify(_ev, actor=user, sender=getattr(job, "issued_by", None),
+                    receiver=user, extra_roles=("md",),
+                    reference=f"bag_stock:cleaning_job:{job.pk}",
+                    dedupe_suffix="count_difference",
+                    payload={"material": getattr(job, "material", ""),
+                             "issued_bags": job.issued_bags,
+                             "returned_bags": clean_total,
+                             "over_issued": clean_total > job.issued_bags})
     out = serialize(job, role)
     out["clean_bags_total"] = clean_total
     return ok(out)
@@ -1380,6 +1527,8 @@ def _after_action(ep, action, data, user, role, pid, obj):
                 total = parent.__class__.objects.get(pk=pid)  # refresh base
                 Receipt = apps.get_model("bag_stock.FinishedPartialReceipt")
                 received = Receipt.objects.filter(handover_id=pid).aggregate(t=_Sum("packs"))["t"] or 0
+                from .custody import credit_finished_store
+                credit_finished_store(parent, getattr(obj, "packs", 0) or 0)
                 parent.received_packs = min(received, parent.packs) if received else parent.received_packs
                 if data.get("is_final"):
                     parent.status = "accepted" if received >= parent.packs else "disputed"
@@ -1398,11 +1547,24 @@ def _after_action(ep, action, data, user, role, pid, obj):
             if parent is not None:
                 from .gaps import money_received_total
                 from decimal import Decimal as _D
-                if money_received_total(pid) >= _D(str(parent.amount)) and parent.status != "confirmed":
+                received_total = money_received_total(pid)
+                if received_total >= _D(str(parent.amount)) and parent.status != "confirmed":
                     from django.utils import timezone as _tz
                     parent.status = "confirmed"; parent.decided_by_id = user.pk
                     parent.decided_at = _tz.now()
-                    parent.save(update_fields=["status", "reason", "decided_by", "decided_at"])
+                    flag = parent.evaluate_confirmation(received_total)
+                    parent.save(update_fields=["status", "reason", "decided_by", "decided_at",
+                                               "variance_amount", "confirmation_flag"])
+                    if flag == "shortfall":
+                        _notify("money_disputed", actor=user,
+                                sender=_sender_of(parent), receiver=user,
+                                extra_roles=("md",),
+                                reference=f"api:money-handovers:{parent.pk}",
+                                dedupe_suffix="confirmed_shortfall",
+                                payload={"resource": "money-handovers",
+                                         "confirmation_flag": "shortfall",
+                                         "expected_amount": str(parent.expected_amount),
+                                         "received_total": str(received_total)})
         elif ep["resource"] == "direct-sales" and action == "payments":
             _m, parent = parent_obj(ep, pid)
             if parent is not None:

@@ -1,6 +1,7 @@
 {% extends 'rebuild/base.html' %}{% block title %}Materials &amp; handovers{% endblock %}{% block breadcrumb %}Materials &amp; handovers{% endblock %}{% block nav_work %}active{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">OPERATIONS</div><h1>{% if production %}My handovers{% else %}Materials &amp; handovers{% endif %}</h1></div>{% if not production %}<a href="{% url 'procurement:receive' %}" class="button button-primary"><span aria-hidden="true">+</span> Receive raw materials</a>{% endif %}</div>
+{% include 'operations/custody_cards.html' %}
 {% if not production %}
 <section><div class="section-heading"><h2>Stock by location</h2><span>Bags</span></div>
 <div class="stock-grid">{% for balance in balances %}<div class="stock-card"><span>{{ balance.get_location_display }}</span><strong>{{ balance.bags }} <small>bags</small></strong><span>{{ balance.get_material_display }}</span></div>{% empty %}<div class="panel simple-empty">No stock movements recorded.</div>{% endfor %}</div></section>

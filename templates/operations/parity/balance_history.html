@@ -1,0 +1,15 @@
+{% extends 'rebuild/base.html' %}{% block title %}Balance{% endblock %}{% block breadcrumb %}Balance{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">IN HAND{% if viewing_other %} · {{ target.full_name }} (read-only){% endif %}</div>
+<h1>{% if balance %}{{ balance.label }}{% else %}Balance{% endif %}</h1></div></div>
+{% if balance %}
+<section class="panel" style="padding:24px"><strong style="font-size:36px">{{ balance.quantity }} {{ balance.unit }}</strong>
+<p style="margin:6px 0 0;color:#52687c">Total balance now · Wheat bags {{ totals.bags_by_material.wheat }} · Maize bags {{ totals.bags_by_material.maize }} · Flour {{ totals.total_powder_kg }} kg · Packs {{ totals.total_packs }}</p></section>
+<section class="panel list-panel"><div class="panel-header"><h2>History — records that tally to this balance</h2></div>
+<div class="record-list">
+{% for h in history %}<div class="record-row"><div><strong>{{ h.label }}</strong><span>{{ h.date|default:h.created_at }} · {{ h.reference }}</span></div>
+<div class="record-value"><strong>{% if h.direction == 'out' %}−{% else %}+{% endif %}{{ h.quantity }} {{ h.unit }}</strong></div></div>
+{% empty %}<div class="simple-empty">No movements recorded for this balance yet.</div>{% endfor %}
+</div></section>
+{% else %}<section class="panel simple-empty">This balance is not in the latest custody record. Go back and tap a balance card again.</section>{% endif %}
+{% endblock %}

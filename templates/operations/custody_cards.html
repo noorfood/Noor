@@ -1,0 +1,13 @@
+{% if custody %}
+<section aria-labelledby="custody-title" style="background:linear-gradient(135deg,#173D72,#1d5aa8);border-radius:14px;padding:22px;margin:0 0 24px;color:#fff">
+<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+<h2 id="custody-title" style="margin:0;font-size:18px">In your custody</h2>
+<span style="opacity:.85;font-size:14px">Total bags {{ custody.totals.total_bags }} · Flour {{ custody.totals.total_powder_kg }} kg · Packs {{ custody.totals.total_packs }} · Bran {{ custody.totals.total_bran_bags }} bags</span></div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:16px">
+{% for b in custody.balances %}
+<a href="{% url 'operations:balance_history' %}?key={{ b.key }}&material={{ b.material|default:'' }}{% if b.pack_size_kg %}&pack_size_kg={{ b.pack_size_kg }}{% endif %}{% if custody_staff_id %}&staff_id={{ custody_staff_id }}{% endif %}" style="background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:14px;color:#fff;text-decoration:none">
+<strong style="display:block;font-size:24px">{{ b.quantity }} <small style="font-size:13px">{{ b.unit }}</small></strong>
+<span style="font-size:13px;opacity:.92">{{ b.label }}</span></a>
+{% empty %}<p style="margin:0">No balances yet.</p>{% endfor %}
+</div></section>
+{% endif %}

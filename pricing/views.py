@@ -150,7 +150,7 @@ def new_commission(request):
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
-            if not channel or not material_type or commission_pct < 0 or not effective_from:
+            if not channel or not material_type or commission_pct < 0 or commission_pct > 100 or not effective_from:
                 error = 'All fields are required.'
             else:
                 cfg = CommissionConfig.objects.create(
@@ -185,7 +185,48 @@ def new_commission(request):
 def list_targets(request):
     user = get_current_user(request)
     targets = SalesTarget.objects.all().order_by('-year', '-month', 'sales_manager__full_name')
+    from api_v1.target_rewards import target_progress
+    for t in targets:
+        t.progress = target_progress(t)
     return render(request, 'pricing/targets.html', {'current_user': user, 'targets': targets})
+
+
+@role_required('md')
+def pay_target_reward(request, pk):
+    """MD pays a hit target's reward (pending -> paid, MD only)."""
+    from django.shortcuts import get_object_or_404
+    from django.utils import timezone as _tz
+    user = get_current_user(request)
+    target = get_object_or_404(SalesTarget, pk=pk)
+    if request.method == 'POST':
+        from api_v1.target_rewards import target_progress
+        if target.reward_status == 'paid':
+            messages.error(request, 'This reward is already paid.')
+        elif not target.reward_amount or target.reward_amount <= 0:
+            messages.error(request, 'No reward amount is set on this target.')
+        elif not target_progress(target)['target_hit']:
+            messages.error(request, 'The target has not been hit in its period yet.')
+        else:
+            target.reward_status = 'paid'
+            target.reward_paid_by = user
+            target.reward_paid_at = _tz.now()
+            if not target.target_hit_at:
+                target.target_hit_at = target.reward_paid_at
+            target.reward_note = request.POST.get('note', '').strip()[:300]
+            target.save(update_fields=['reward_status', 'reward_paid_by',
+                                       'reward_paid_at', 'target_hit_at',
+                                       'reward_note'])
+            _notify('target_reward_paid', actor=user, sender=user,
+                    receiver=target.sales_manager,
+                    extra_users=(target.sales_manager,), extra_roles=('md',),
+                    reference=f'pricing:sales_target:{target.pk}',
+                    dedupe_suffix='reward_paid',
+                    payload={'target_id': target.pk})
+            log_action(request, user, 'pricing', 'PAY_TARGET_REWARD',
+                       f'Target reward paid: {target.sales_manager.full_name} '
+                       f'₦{target.reward_amount}', 'SalesTarget', target.pk)
+            messages.success(request, 'Target reward marked paid.')
+    return redirect('pricing:targets')
 
 
 @role_required('md')
@@ -201,8 +242,13 @@ def new_target(request):
             product_size = '10kg'
             target_type = request.POST.get('target_type', 'monthly')
             year = int(request.POST.get('year'))
-            target_qty = int(request.POST.get('target_qty', 0))
+            target_qty = int(request.POST.get('target_qty', 0) or 0)
             notes = request.POST.get('notes', '').strip()
+            from decimal import Decimal as _D
+            reward_amount = _D(request.POST.get('reward_amount') or '0')
+            target_amount = request.POST.get('target_amount') or None
+            period_start = request.POST.get('period_start') or None
+            period_end = request.POST.get('period_end') or None
 
             month = None
             week = None
@@ -212,14 +258,22 @@ def new_target(request):
                 month = int(request.POST.get('month'))
 
             sm = User.objects.get(pk=sm_id, role='sales_manager')
-            if target_qty <= 0:
-                error = 'Target quantity must be greater than zero.'
+            if target_qty <= 0 and not target_amount:
+                error = 'Set a target quantity or a target amount.'
+            elif reward_amount < 0:
+                error = 'Reward amount cannot be negative.'
+            elif bool(period_start) != bool(period_end):
+                error = 'Set both period start and period end, or neither.'
             else:
                 obj, created = SalesTarget.objects.update_or_create(
                     sales_manager=sm, material_type=material_type,
                     product_size=product_size, month=month, year=year,
                     week=week, target_type=target_type,
-                    defaults={'target_qty': target_qty, 'created_by': user, 'notes': notes},
+                    defaults={'target_qty': target_qty, 'created_by': user, 'notes': notes,
+                              'reward_amount': reward_amount,
+                              'target_amount': target_amount,
+                              'period_start': period_start,
+                              'period_end': period_end},
                 )
                 _config_changed(user,f'pricing:sales_target:{obj.pk}',
                                 {'kind':'target','sales_manager_id':sm.pk,'target_qty':target_qty})
@@ -258,6 +312,8 @@ def new_target(request):
 def list_expenses(request):
     user = get_current_user(request)
     expenses = OperationalExpense.objects.all().order_by('-date', '-created_at')
+    if user.role == 'manager':  # GM sees own expenses; MD sees all
+        expenses = expenses.filter(recorded_by=user)
     from django.db.models import Sum
     total_expenses = expenses.aggregate(t=Sum('amount'))['t'] or 0
     return render(request, 'pricing/expenses.html', {

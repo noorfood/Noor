@@ -98,6 +98,12 @@ class User(models.Model):
         return self.role == 'md'
 
     @property
+    def is_last_active_md(self):
+        """True when removing/demoting this account would leave no active MD."""
+        return (self.role == 'md' and self.status == 'active' and
+                not User.objects.filter(role='md', status='active').exclude(pk=self.pk).exists())
+
+    @property
     def is_general_manager(self):
         """The `manager` role is the General Manager / Operations Manager."""
         return self.role == 'manager'

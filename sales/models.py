@@ -96,6 +96,8 @@ class SalesRecord(models.Model):
         related_name='acknowledged_sales', limit_choices_to={'role': 'sales_manager'}
     )
     acknowledged_at = models.DateTimeField(null=True, blank=True)
+    # Expected company money = net_payable (gross - retained commission).
+    expected_company_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_received_cash = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_received_transfer = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     manager_notes = models.TextField(blank=True)
@@ -110,6 +112,7 @@ class SalesRecord(models.Model):
     def save(self, *args, **kwargs):
         # net_payable = total_value - commission
         self.net_payable = float(self.total_value) - float(self.commission_amount)
+        self.expected_company_amount = self.net_payable
         super().save(*args, **kwargs)
 
     @property
@@ -538,6 +541,10 @@ class DirectSalePayment(models.Model):
         max_digits=14, decimal_places=2,
         help_text='Total sale value (auto: qty × unit_price)'
     )
+    # Retained-at-sale commission snapshot (owner 2026-12-25).
+    commission_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    commission_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    expected_company_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_received_cash = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_received_transfer = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     buyer_name = models.CharField(max_length=200, blank=True, help_text='Name of the customer')
@@ -579,8 +586,22 @@ class DirectSalePayment(models.Model):
         db_table = 'sales_direct_payment'
         ordering = ['-date', '-created_at']
 
+    @property
+    def gross_amount(self):
+        return self.total_sale_value
+
     def save(self, *args, **kwargs):
-        self.total_sale_value = float(self.unit_price) * self.qty_sold
+        from decimal import Decimal
+        self.total_sale_value = (Decimal(str(self.unit_price or 0)) * int(self.qty_sold or 0)).quantize(Decimal('0.01'))
+        if not self.pk:
+            # Snapshot at sale; later price edits never rewrite it.
+            from pricing.retained import split_sale
+            pct, commission, expected = split_sale(
+                self.total_sale_value, self.material_type,
+                product_size=self.product_size, sale_date=self.date)
+            self.commission_pct = pct
+            self.commission_amount = commission
+            self.expected_company_amount = expected
         super().save(*args, **kwargs)
 
     @property

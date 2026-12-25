@@ -55,7 +55,14 @@ def record_sale(*,actor,key,date,material,pack_size_kg,packs,unit_price,buyer=''
     holding.packs-=packs;holding.save(update_fields=['packs'])
     _notify('direct_sale_recorded',actor=actor,sender=actor,receiver=None,extra_roles=('gm','md'),
             reference=f'commerce:reported_sale:{sale.pk}',dedupe_suffix='recorded',
-            payload={'material':material,'packs':packs,'total':str(total)})
+            payload={'material':material,'packs':packs,'total':str(total),
+                     'commission_retained':str(sale.commission_amount),
+                     'expected_company_amount':str(sale.expected_company_amount)})
+    try:
+        from api_v1.target_rewards import check_target_hits
+        check_target_hits(actor.pk, sale.date)
+    except Exception:
+        _log.exception('target hit check failed')
     return sale
 
 @transaction.atomic
@@ -87,7 +94,13 @@ def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference=
     MoneyHandoverEvent.objects.create(handover=handover,kind='sent',actor=actor)
     _notify('money_waiting',actor=actor,sender=actor,receiver=recipient,
             reference=f'commerce:money_handover:{handover.pk}',dedupe_suffix='waiting',
-            payload={'amount':str(handover.amount),'method':method,'route':handover.route})
+            payload={'amount':str(handover.amount),'method':method,'route':handover.route,
+                     'expected_amount':str(handover.expected_amount) if handover.expected_amount is not None else None,
+                     'confirmation_flag':handover.confirmation_flag})
+    if handover.confirmation_flag=='shortfall':
+        _notify('money_disputed',actor=actor,sender=actor,receiver=recipient,extra_roles=('md',),
+                reference=f'commerce:money_handover:{handover.pk}',dedupe_suffix='expected_shortfall',
+                payload={'confirmation_flag':'shortfall','expected_amount':str(handover.expected_amount),'amount':str(handover.amount)})
     return handover
 
 def _money_recipient(handover, actor):
@@ -115,8 +128,13 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
     receipt=MoneyHandoverReceipt.objects.create(handover=h,request_key=key,actor=actor,amount=amount,note=note.strip())
     if amount==remaining:
         h.status='confirmed';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor
-        h.save(update_fields=['status','reason','decided_at','decided_by'])
+        flag=h.evaluate_confirmation(_received_total(h))
+        h.save(update_fields=['status','reason','decided_at','decided_by','variance_amount','confirmation_flag'])
         MoneyHandoverEvent.objects.create(handover=h,kind='confirmed',actor=actor,reason=note.strip())
+        if flag=='shortfall':
+            _notify('money_disputed',actor=actor,sender=h.sender,receiver=actor,extra_roles=('md',),
+                    reference=f'commerce:money_handover:{h.pk}',dedupe_suffix='confirmed_shortfall',
+                    payload={'confirmation_flag':'shortfall','expected_amount':str(h.expected_amount),'amount':str(h.amount)})
     _notify('money_confirmed',actor=actor,sender=h.sender,receiver=actor,
             extra_roles=('md',) if h.route=='gm_to_md' else (),
             reference=f'commerce:money_handover:{h.pk}',
@@ -137,8 +155,13 @@ def decide_money_handover(*,handover_id,actor,decision,reason=''):
         if remaining<=0:raise ValidationError('There is no unconfirmed amount.')
         MoneyHandoverReceipt.objects.create(handover=h,actor=actor,amount=remaining,note=reason.strip())
     h.status=decision;h.reason=reason.strip();h.decided_at=timezone.now();h.decided_by=actor
-    h.save(update_fields=['status','reason','decided_at','decided_by'])
+    flag=h.evaluate_confirmation(_received_total(h)) if decision=='confirmed' else ''
+    h.save(update_fields=['status','reason','decided_at','decided_by','variance_amount','confirmation_flag'])
     MoneyHandoverEvent.objects.create(handover=h,kind=decision,actor=actor,reason=reason.strip())
+    if flag=='shortfall':
+        _notify('money_disputed',actor=actor,sender=h.sender,receiver=actor,extra_roles=('md',),
+                reference=f'commerce:money_handover:{h.pk}',dedupe_suffix='confirmed_shortfall',
+                payload={'confirmation_flag':'shortfall','expected_amount':str(h.expected_amount),'amount':str(h.amount)})
     _notify('money_confirmed' if decision=='confirmed' else 'money_disputed',actor=actor,
             sender=h.sender,receiver=actor,
             extra_roles=('md',) if (decision!='confirmed' or h.route=='gm_to_md') else (),

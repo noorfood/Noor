@@ -26,10 +26,11 @@ class Round2IntegrationTests(TestCase):
         # non-MD override forbidden
         r=self.post("/api/v1/reported-sales/",sales,{"credit_amount":"600000","credit_override":True})
         self.assertEqual(r.status_code,403)
+        # Owner 2026-12-25: MD never submits operational records, so the
+        # old MD credit-override sale path is closed (403).
         md=self.login("md2")
         r=self.post("/api/v1/direct-sales/",md,{"credit_amount":"600000","credit_override":True,"override_reason":"MD approved","material_type":"maize","qty_sold":10,"unit_price":"9000","total_sale_value":"90000","payment_type":"partial","balance":"600000","recorded_by":self.gm.pk})
-        self.assertIn(r.status_code,(200,201),r.content)
-        self.assertTrue(ApiRecord.objects.filter(kind="credit_override").exists())
+        self.assertEqual(r.status_code,403,r.content)
 
     def test_cash_proof_and_expense_receipt_thresholds(self):
         gm=self.login("gm2")
@@ -79,10 +80,13 @@ class Round2IntegrationTests(TestCase):
         self.assertEqual(self.post("/api/v1/auth/password/reentry/",sales,{"password":"wrong"}).status_code,422)
 
     def test_commission_statement_endpoint_no_double_count(self):
+        # Retained at sale: statement endpoint is a summary, nothing payable.
         sales=self.login("sales2")
-        r=self.client.get("/api/v1/commissions/statement/?period_start=2026-12-01&period_end=2026-12-31&packs_sold=10&collected_cash=90000&target_packs=10&pack_price=9000",**self.hdr(sales))
+        r=self.client.get("/api/v1/commissions/statement/?period_start=2026-12-01&period_end=2026-12-31",**self.hdr(sales))
         self.assertEqual(r.status_code,200,r.content)
-        d=r.json()["data"]; self.assertEqual(d["allowance_total"],"9000.00")
+        d=r.json()["data"]
+        self.assertEqual(d["commission_model"],"retained_at_sale")
+        self.assertEqual(d["amount_payable_now"],"0.00")
 
 
 class BlockerFixTests(Round2IntegrationTests):

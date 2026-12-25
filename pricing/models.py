@@ -106,6 +106,29 @@ class SalesTarget(models.Model):
     week = models.PositiveSmallIntegerField(null=True, blank=True, help_text='ISO week number 1–53')
     year = models.PositiveSmallIntegerField()
     target_qty = models.PositiveIntegerField(help_text='Target number of sacks to sell')
+    # Target reward (owner 2026-12-25): separate from retained commission.
+    # MD sets target (packs and/or amount), reward and period; when the
+    # target is hit in the period the MD is notified and decides/pays the
+    # reward. Reward status is pending until the MD pays it.
+    target_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True,
+        help_text='Optional target as a sales amount instead of/in addition to packs')
+    reward_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0,
+        help_text='Reward the MD may pay when the target is hit in the period')
+    period_start = models.DateField(null=True, blank=True,
+        help_text='Reward period start (defaults to the target month/week)')
+    period_end = models.DateField(null=True, blank=True,
+        help_text='Reward period end (defaults to the target month/week)')
+    reward_status = models.CharField(
+        max_length=10, default='pending',
+        choices=[('pending', 'Pending'), ('paid', 'Paid')])
+    target_hit_at = models.DateTimeField(null=True, blank=True)
+    reward_paid_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='target_rewards_paid', limit_choices_to={'role': 'md'})
+    reward_paid_at = models.DateTimeField(null=True, blank=True)
+    reward_note = models.CharField(max_length=300, blank=True)
     created_by = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name='targets_set',
         limit_choices_to={'role': 'md'}
@@ -117,6 +140,19 @@ class SalesTarget(models.Model):
         db_table = 'pricing_sales_target'
         ordering = ['-year', '-month', '-week', 'sales_manager__full_name']
         unique_together = ('sales_manager', 'material_type', 'product_size', 'target_type', 'month', 'week', 'year')
+
+    def period_bounds(self):
+        """(start, end) dates for progress/reward measurement."""
+        import calendar
+        import datetime as _dt
+        if self.period_start and self.period_end:
+            return self.period_start, self.period_end
+        if self.target_type == 'weekly' and self.week:
+            start = _dt.date.fromisocalendar(self.year, self.week, 1)
+            return start, start + _dt.timedelta(days=6)
+        month = self.month or 1
+        last = calendar.monthrange(self.year, month)[1]
+        return _dt.date(self.year, month, 1), _dt.date(self.year, month, last)
 
     @property
     def actual_qty(self):
@@ -136,7 +172,20 @@ class SalesTarget(models.Model):
         elif self.month:
             filters['date__month'] = self.month
             
-        return SalesRecord.objects.filter(**filters).aggregate(total=models.Sum('qty_sold'))['total'] or 0
+        legacy = SalesRecord.objects.filter(**filters).aggregate(total=models.Sum('qty_sold'))['total'] or 0
+        # Real lane (bag_stock/commerce): reported sales in the period.
+        try:
+            from decimal import Decimal as _D
+            from commerce.models import ReportedSale
+            start, end = self.period_bounds()
+            size = _D(str(self.product_size).replace('kg', '') or '10')
+            real = ReportedSale.objects.filter(
+                recorded_by_id=self.sales_manager_id, material=self.material_type,
+                pack_size_kg=size, date__gte=start, date__lte=end,
+            ).aggregate(total=models.Sum('packs'))['total'] or 0
+        except Exception:
+            real = 0
+        return legacy + real
 
     @property
     def performance_pct(self):

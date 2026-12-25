@@ -12,6 +12,12 @@ class ReportedSale(models.Model):
     packs=models.PositiveIntegerField()
     unit_price=models.DecimalField(max_digits=12,decimal_places=2)
     total=models.DecimalField(max_digits=14,decimal_places=2)
+    # Retained-at-sale commission snapshot (owner 2026-12-25): seller keeps
+    # commission_amount at sale; expected_company_amount is what they
+    # accumulate and send to the GM. Computed server-side in save().
+    commission_pct=models.DecimalField(max_digits=5,decimal_places=2,default=0)
+    commission_amount=models.DecimalField(max_digits=14,decimal_places=2,default=0)
+    expected_company_amount=models.DecimalField(max_digits=14,decimal_places=2,default=0)
     buyer=models.CharField(max_length=200,blank=True)
     notes=models.CharField(max_length=1000,blank=True)
     recorded_by=models.ForeignKey(User,on_delete=models.PROTECT,related_name='reported_sales')
@@ -19,8 +25,18 @@ class ReportedSale(models.Model):
     class Meta:
         ordering=['-created_at','-id']
         constraints=[models.CheckConstraint(condition=Q(packs__gt=0),name='reported_sale_packs_positive'),models.CheckConstraint(condition=Q(pack_size_kg__gt=0),name='reported_sale_size_positive'),models.CheckConstraint(condition=Q(unit_price__gt=0),name='reported_sale_price_positive'),models.CheckConstraint(condition=Q(total__gt=0),name='reported_sale_total_positive')]
+    @property
+    def gross_amount(self):
+        return self.total
     def save(self,*args,**kwargs):
         if self.pk:raise ValueError('Sale reports cannot be edited.')
+        from decimal import Decimal
+        if not self.total:
+            self.total=Decimal(str(self.unit_price or 0))*int(self.packs or 0)
+        self.total=Decimal(str(self.total)).quantize(Decimal('0.01'))
+        from pricing.retained import split_sale
+        pct,commission,expected=split_sale(self.total,self.material,sale_date=self.date,pack_size_kg=self.pack_size_kg)
+        self.commission_pct=pct;self.commission_amount=commission;self.expected_company_amount=expected
         return super().save(*args,**kwargs)
     def delete(self,*args,**kwargs):raise ValueError('Sale reports cannot be deleted.')
 
@@ -57,6 +73,13 @@ class MoneyHandover(models.Model):
     decided_at=models.DateTimeField(null=True,blank=True)
     decided_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='money_handover_decisions')
     reason=models.CharField(max_length=500,blank=True)
+    # Expected company money snapshot (owner 2026-12-25): for sales_to_gm,
+    # the sender's accumulated expected_company_amount not yet sent, at
+    # send time. GM confirmation is checked against it; shortfall/over
+    # is flagged and the MD notified on shortfall.
+    expected_amount=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
+    variance_amount=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
+    confirmation_flag=models.CharField(max_length=12,blank=True,default='',choices=[('',''),('exact','Exact'),('shortfall','Shortfall'),('over','Over')])
     class Meta:
         ordering=['-created_at','-id']
         constraints=[
@@ -66,8 +89,28 @@ class MoneyHandover(models.Model):
             models.CheckConstraint(condition=Q(route__in=['sales_to_gm','gm_to_md']),name='money_handover_route_valid'),
             models.CheckConstraint(condition=(Q(status='pending',decided_at__isnull=True,decided_by__isnull=True)|Q(status__in=['review','confirmed'],decided_at__isnull=False,decided_by__isnull=False)),name='money_handover_decision_consistent'),
         ]
+    def expected_outstanding_before(self):
+        from decimal import Decimal
+        expected=ReportedSale.objects.filter(recorded_by_id=self.sender_id).aggregate(n=models.Sum('expected_company_amount'))['n'] or Decimal('0')
+        sent=MoneyHandover.objects.filter(sender_id=self.sender_id,route='sales_to_gm').exclude(status='review')
+        if self.pk:sent=sent.exclude(pk=self.pk)
+        sent_total=sent.aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
+        return expected-sent_total
+    def evaluate_confirmation(self,received_total):
+        """Flag received vs expected snapshot. Returns flag or ''."""
+        from decimal import Decimal
+        if self.expected_amount is None:return ''
+        received=Decimal(str(received_total))
+        self.variance_amount=(received-self.expected_amount).quantize(Decimal('0.01'))
+        self.confirmation_flag='exact' if self.variance_amount==0 else 'shortfall' if self.variance_amount<0 else 'over'
+        return self.confirmation_flag
     def save(self,*args,**kwargs):
-        if self.pk and set(kwargs.get('update_fields') or ()) != {'status','reason','decided_at','decided_by'}:raise ValueError('Handover details cannot be edited.')
+        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag'}):raise ValueError('Handover details cannot be edited.')
+        if not self.pk and self.route=='sales_to_gm' and self.expected_amount is None:
+            from decimal import Decimal
+            self.expected_amount=self.expected_outstanding_before().quantize(Decimal('0.01'))
+            self.variance_amount=(Decimal(str(self.amount))-self.expected_amount).quantize(Decimal('0.01'))
+            self.confirmation_flag='exact' if self.variance_amount==0 else 'shortfall' if self.variance_amount<0 else 'over'
         return super().save(*args,**kwargs)
     def delete(self,*args,**kwargs):raise ValueError('Money handovers cannot be deleted.')
 

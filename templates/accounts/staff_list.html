@@ -11,6 +11,7 @@
 <td><span class="status-pill">{{ s.status|title }}</span></td>
 <td>{{ s.created_by.full_name|default:"System" }}</td>
 <td>
+<a class="button button-secondary" href="{% url 'operations:view_as' s.pk %}">View dashboard</a>
 <a class="button button-secondary" href="{% url 'accounts:staff_edit' s.pk %}">Edit</a>
 <a class="button button-secondary" href="{% url 'accounts:staff_reset_password' s.pk %}">Reset password</a>
 {% if s.pk != current_user.pk %}

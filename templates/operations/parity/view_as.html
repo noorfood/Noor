@@ -1,0 +1,12 @@
+{% extends 'rebuild/base.html' %}{% block title %}View dashboard{% endblock %}{% block breadcrumb %}Staff · View dashboard{% endblock %}{% block nav_staff %}active{% endblock %}
+{% block content %}
+<div class="notice" role="status"><strong>Viewing as MD — read only.</strong> You are seeing {{ target.full_name }}'s dashboard. You cannot act or submit records as this staff member; every record keeps the name of the person who made it. This view is audit-logged.</div>
+<div class="page-heading"><div><div class="eyebrow">{{ target.get_role_display|upper }}</div><h1>{{ target.full_name }}</h1></div>
+<a class="button button-quiet" href="{% url 'accounts:staff_list' %}">Back to staff</a></div>
+{% include 'operations/custody_cards.html' with custody_staff_id=target.pk %}
+<section class="panel list-panel"><div class="panel-header"><h2>Recent activity</h2></div><div class="record-list">
+{% for h in activity %}<div class="record-row"><div><strong>{{ h.label }}</strong><span>{{ h.date|default:h.created_at }} · {{ h.reference }}</span></div>
+<div class="record-value"><strong>{% if h.direction == 'out' %}−{% else %}+{% endif %}{{ h.quantity }} {{ h.unit }}</strong></div></div>
+{% empty %}<div class="simple-empty">No recent activity recorded.</div>{% endfor %}
+</div></section>
+{% endblock %}

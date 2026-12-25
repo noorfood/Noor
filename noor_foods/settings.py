@@ -156,9 +156,9 @@ LOGGING = {
 
 # Noor Foods system constants
 NOOR_STANDARD_BAG_WEIGHT_KG = 100
-NOOR_DEFAULT_EXPECTED_LOSS_PCT = 20.0
-NOOR_NORMAL_MAX_LOSS_PCT = 13.0
-NOOR_WARNING_MAX_LOSS_PCT = 18.0
+# The old 20/13/18 loss-percentage constants were retired 2026-12-24 (owner
+# decision: dead config). Do not reintroduce loss thresholds here; cleaning
+# count differences are recorded and flagged for the MD instead.
 
 # An extra opt-in guard, not a claim of production readiness. Operators must set
 # NOOR_PRODUCTION=True explicitly; independent release gates still apply.

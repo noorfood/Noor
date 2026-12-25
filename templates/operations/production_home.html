@@ -1,6 +1,7 @@
 {% extends 'rebuild/base.html' %}{% block title %}Production{% endblock %}{% block breadcrumb %}Production{% endblock %}{% block nav_production %}active{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">OPERATIONS</div><h1>Production</h1></div></div>
+{% include 'operations/custody_cards.html' %}
 <section><div class="section-heading"><h2>{% if mine %}My stock{% else %}Stock held{% endif %}</h2></div><div class="stock-grid">
 {% for item in holdings %}<div class="stock-card"><span>Clean {{ item.get_material_display|lower }}</span><strong>{{ item.bags }} <small>bags</small></strong>{% if not mine %}<span>{{ item.officer.full_name }}</span>{% endif %}</div>{% endfor %}
 {% for item in powder %}<div class="stock-card"><span>{{ item.get_material_display }} powder</span><strong>{% if item.kg == None %}Not confirmed{% else %}{{ item.kg }} <small>kg</small>{% endif %}</strong>{% if not mine %}<span>{{ item.officer.full_name }}</span>{% endif %}</div>{% empty %}{% if not holdings %}<div class="panel simple-empty">No production stock recorded.</div>{% endif %}{% endfor %}

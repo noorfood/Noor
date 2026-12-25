@@ -165,6 +165,16 @@ def replay_sync_batch(user, role, items, dispatch_fn):
         except Exception:
             prev = None
         if prev is not None:
+            # Accept both the canonical sync hash and the raw-body hash a
+            # direct (non-sync) request with the same key would have stored.
+            _hashes = {_body_hash(body),
+                       hashlib.sha256(json.dumps(body, default=str).encode()).hexdigest()}
+            if (prev.method != method or prev.path != path
+                    or prev.body_hash not in _hashes):
+                results.append(_sync_error(
+                    client_id, 409, "idempotency_conflict",
+                    "Idempotency-Key was used with a different request."))
+                continue
             results.append({"client_id": client_id, "status": "duplicate",
                             "status_code": prev.status_code,
                             "response": prev.response or {}})
@@ -436,12 +446,39 @@ class FcmPushTransport:
 
     # -- Send ---------------------------------------------------------------
 
+    # Android notification channel created by the app
+    # (NoorMessagingService.CHANNEL_ID, IMPORTANCE_HIGH). The channel_id
+    # MUST match: without it, background notification messages are shown
+    # by the system on FCM's fallback channel (default importance), so
+    # they land silently in the tray instead of popping up heads-up.
+    ANDROID_CHANNEL_ID = "noor"
+
     def _build_request(self, token, title, body, data=None, bearer=None):
         # FCM data values must be strings.
         str_data = {str(k): str(v) for k, v in (data or {}).items()}
-        payload = {"message": {"token": token,
-                               "notification": {"title": title, "body": body},
-                               "data": str_data}}
+        # notification+data (not data-only): background/killed apps get a
+        # system-displayed heads-up; foreground apps get onMessageReceived
+        # with the same generic title/body. HIGH priority + the app's
+        # high-importance channel is what makes it pop up. Text stays
+        # generic (matrix title/body only, no amounts/names).
+        android_notification = {
+            "channel_id": self.ANDROID_CHANNEL_ID,
+            "sound": "default",
+            "default_vibrate_timings": True,
+            "notification_priority": "PRIORITY_HIGH",
+            "visibility": "PUBLIC",
+        }
+        tag = str_data.get("notification_id") or str_data.get("reference")
+        if tag:
+            # Same notification re-sent replaces, never stacks duplicates.
+            android_notification["tag"] = tag[:64]
+        payload = {"message": {
+            "token": token,
+            "notification": {"title": title, "body": body},
+            "data": str_data,
+            "android": {"priority": "HIGH",
+                        "notification": android_notification},
+        }}
         url = (f"https://fcm.googleapis.com/v1/projects/"
                f"{urllib.parse.quote(self.project_id)}/messages:send")
         return urllib.request.Request(

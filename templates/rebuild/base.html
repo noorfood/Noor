@@ -15,6 +15,9 @@
     <a class="nav-item {% block nav_home %}{% endblock %}" href="{% url 'dashboard' %}"><span class="nav-icon" aria-hidden="true">⌂</span> Home</a>
     <a class="nav-item {% block nav_direct_sales %}{% endblock %}" href="{% url 'sales:list_direct_sales' %}"><span class="nav-icon" aria-hidden="true">₦</span> Direct Sales</a>
     <a class="nav-item {% block nav_decisions %}{% endblock %}" href="{% url 'decisions_home' %}"><span class="nav-icon" aria-hidden="true">✓</span> Decisions</a>
+    <a class="nav-item" href="{% url 'operations:bran_home' %}"><span class="nav-icon" aria-hidden="true">▤</span> Bran</a>
+    <a class="nav-item" href="{% url 'pricing:expenses' %}"><span class="nav-icon" aria-hidden="true">₦</span> Expenses</a>
+    <a class="nav-item" href="{% url 'operations:corrections' %}"><span class="nav-icon" aria-hidden="true">✎</span> Corrections</a>
     {% if request.session.user_role == 'manager' or request.session.user_role == 'md' %}
     <a class="nav-item {% block nav_procurement %}{% endblock %}" href="{% url 'procurement:dashboard' %}"><span class="nav-icon" aria-hidden="true">▤</span> Procurement</a>
     {% endif %}
@@ -35,6 +38,8 @@
     {% if request.session.user_role == 'sales_manager' or request.session.user_role == 'manager' or request.session.user_role == 'md' %}<a class="nav-item {% block nav_money %}{% endblock %}" href="{% url 'commerce:money_home' %}"><span class="nav-icon" aria-hidden="true">₦</span> Money handovers</a>{% endif %}
     {% if request.session.user_role == 'sales_manager' %}<a class="nav-item {% block nav_sm_report %}{% endblock %}" href="{% url 'sales:sm_report' %}"><span class="nav-icon" aria-hidden="true">▤</span> My report</a>{% endif %}
     <a class="nav-item" href="{% url 'dashboard' %}"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span> Overview</a>
+    {% if request.session.store_type == 'raw' %}<a class="nav-item" href="{% url 'operations:bran_home' %}"><span class="nav-icon" aria-hidden="true">▤</span> Bran collections</a>{% endif %}
+    <a class="nav-item" href="{% url 'operations:corrections' %}"><span class="nav-icon" aria-hidden="true">✎</span> Corrections</a>
     {% if request.session.store_type == 'raw' %}
     <a class="nav-item {% block nav_receive %}{% endblock %}" href="{% url 'procurement:receive' %}"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v16m-5-5 5 5 5-5"/></svg></span> Receive raw materials</a>
     <a class="nav-item" href="{% url 'procurement:list' %}"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h6"/></svg></span> Raw material records</a>

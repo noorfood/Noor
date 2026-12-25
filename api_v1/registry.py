@@ -107,3 +107,69 @@ ENDPOINTS += [
     _v2("POST", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
     _v2("DELETE", "/api/v1/staff/{id}/", "MD", ["md"], "action", "staff", "accounts.User"),
 ]
+
+# ---- custody batch (owner instructions 2026-12-24, additive) ---------------
+# Custody dashboards, bran collections, record corrections, MD view-as.
+# Existing 218 operations/aliases above are unchanged.
+def _custody(method, path, group, roles, kind, resource, model=None):
+    return {"method": method, "path": path, "group": group, "roles": roles,
+            "kind": kind, "resource": resource, "model": model,
+            "public": False, "source": "custody-batch"}
+
+ENDPOINTS += [
+    _custody("GET", "/api/v1/custody/me/", "Custody", _ALL, "special", "custody"),
+    _custody("GET", "/api/v1/custody/staff/{id}/", "Custody", ["md"], "special", "custody"),
+    _custody("GET", "/api/v1/staff/{id}/view-as/", "Custody", ["md"], "special", "staff-view-as"),
+    _custody("POST", "/api/v1/bran/collections/", "Bran", ["raw_store"], "create", "bran-collections", "api_v1.BranCollection"),
+    _custody("GET", "/api/v1/bran/collections/", "Bran", ["raw_store", "gm", "md"], "list", "bran-collections", "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/bran/collections/{id}/confirm/", "Bran", ["gm"], "action", "bran-collections", "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/record-corrections/", "Corrections", _ALL, "create", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("GET", "/api/v1/record-corrections/", "Corrections", _ALL, "list", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("GET", "/api/v1/record-corrections/{id}/", "Corrections", _ALL, "detail", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("POST", "/api/v1/record-corrections/{id}/decision/", "Corrections", ["md"], "action", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("PATCH", "/api/v1/record-corrections/{id}/apply/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
+]
+# GM records expenses and lists his own (MD sees all): widen the list read.
+for _ep in ENDPOINTS:
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/expenses/":
+        _ep["roles"] = ["md", "gm"]
+
+# ---- role-enforcement tightening (owner 2026-12-25) ------------------------
+# Only MD does MD tasks; no role performs another role's tasks; MD does not
+# submit operational records. Later rows win by mutating the registry in place.
+for _ep in ENDPOINTS:
+    _p, _m = _ep["path"], _ep["method"]
+    if _p in ("/api/v1/expenses/{id}/approve/", "/api/v1/expenses/{id}/reject/",
+              "/api/v1/expenses/{id}/decision/"):
+        _ep["roles"] = ["md"]  # expense decision is MD only (GM records own)
+    if _p in ("/api/v1/commissions/pay/",
+              "/api/v1/commissions/statements/{id}/pay/"):
+        _ep["roles"] = ["md"]  # commission approve + pay are MD only
+    if _p == "/api/v1/commissions/statements/" and _m == "POST":
+        _ep["roles"] = ["sales_manager", "gm"]  # MD does not create statements
+    if _p == "/api/v1/daily-records/no-activity/":
+        _ep["roles"] = ["finished_store", "gm", "production", "raw_store",
+                        "sales_manager"]  # operational record, not MD
+    if _p == "/api/v1/customers/{id}/" and _m == "PATCH":
+        _ep["roles"] = ["sales_manager"]
+    if _ep["resource"] in ("warehouses", "cleaners", "suppliers", "machines",
+                           "products", "pack-sizes") and _m in ("POST", "PATCH"):
+        _ep["roles"] = ["md"]  # master data is MD only
+    if _p == "/api/v1/staff/" and _m == "GET":
+        _ep["roles"] = ["md"]  # staff list MD only; directory serves pickers
+
+# ---- retained commission + target rewards (owner 2026-12-25) --------------
+# Commission is retained by the seller at sale (MD-set % per pack); there
+# is no commission statement approve/pay. Old statement paths stay
+# registered so writes get a clear 422 and history stays readable.
+# Target reward is separate: MD sets target/reward/period, MD pays reward.
+ENDPOINTS += [
+    _custody("GET", "/api/v1/commissions/current/", "Commission",
+             ["sales_manager", "gm", "md"], "special", "commissions"),
+    _custody("POST", "/api/v1/commissions/", "Commission", ["md"],
+             "create", "commissions", "pricing.CommissionConfig"),
+    _custody("GET", "/api/v1/targets/rewards/", "Targets",
+             ["sales_manager", "md"], "special", "targets"),
+    _custody("POST", "/api/v1/targets/{id}/reward-pay/", "Targets", ["md"],
+             "action", "targets", "pricing.SalesTarget"),
+]

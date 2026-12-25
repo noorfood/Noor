@@ -157,3 +157,65 @@ class CommissionStatementRecord(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:
         ordering = ["-id"]
+
+
+class BranCollection(models.Model):
+    """Store officer records a bran collection; GM confirms with amount paid.
+
+    Owner flow 2026-12-24: GM collects the customer's money and sends the
+    customer to the store; the store officer records what the customer
+    collects (name, phone, bags); GM confirmation enters amount paid
+    (partial/full) and only then is a bran sale (production.BrandSale)
+    saved, which is what deducts the bran balance.
+    """
+    material = models.CharField(max_length=10)  # wheat | maize
+    customer_name = models.CharField(max_length=200)
+    customer_phone = models.CharField(max_length=40, blank=True)
+    bags = models.PositiveIntegerField()
+    status = models.CharField(max_length=16, default="pending_gm",
+        choices=[("pending_gm", "Waiting GM confirmation"),
+                 ("confirmed", "Confirmed")])
+    recorded_by_id = models.IntegerField(db_index=True)
+    confirmed_by_id = models.IntegerField(null=True, blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    amount_paid = models.DecimalField(max_digits=14, decimal_places=2,
+                                      null=True, blank=True)
+    payment_status = models.CharField(max_length=10, blank=True,
+        choices=[("partial", "Partial"), ("full", "Full")])
+    payment_method = models.CharField(max_length=10, blank=True)
+    bran_sale_id = models.IntegerField(null=True, blank=True)
+    over_balance = models.BooleanField(default=False)
+    note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-id"]
+
+
+class RecordCorrection(models.Model):
+    """Staff correction request: MD approves, then the edit is applied.
+
+    Old and new values are both kept so the record shows as edited with
+    the original and the correction side by side.
+    """
+    requested_by_id = models.IntegerField(db_index=True)
+    resource = models.CharField(max_length=80, db_index=True)
+    record_id = models.IntegerField(db_index=True)
+    requested_change = models.TextField()
+    reason = models.TextField(blank=True)
+    status = models.CharField(max_length=16, default="pending",
+        choices=[("pending", "Waiting MD decision"),
+                 ("approved", "Approved"),
+                 ("rejected", "Rejected"),
+                 ("applied", "Applied")])
+    old_values = models.JSONField(default=dict)
+    new_values = models.JSONField(default=dict)
+    decided_by_id = models.IntegerField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.CharField(max_length=500, blank=True)
+    applied_by_id = models.IntegerField(null=True, blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-id"]

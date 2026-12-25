@@ -2,6 +2,7 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">{{ today|date:'l, j F Y' }}</div><h1>Home</h1></div></div>
 <p>Hello {{ current_user.full_name }}. Here is what needs your attention today.</p>
+{% include 'operations/custody_cards.html' %}
 <section aria-labelledby="attention-title"><div class="section-heading"><h2 id="attention-title">Needs attention</h2><span>Current</span></div>
 <div class="metric-grid">
 {% if current_user.role == 'md' and pending_sales %}
