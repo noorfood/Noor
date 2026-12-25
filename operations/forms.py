@@ -33,7 +33,7 @@ class CleaningReturnForm(BaseForm):
     loss_weight_kg=weight('Measured loss (kg)',allow_zero=True)
     def __init__(self,*a,**kw):
         super().__init__(*a,**kw)
-        self.fields['job'].queryset=CleaningJob.objects.filter(status='in_progress')
+        self.fields['job'].queryset=CleaningJob.objects.exclude(status='closed')
         self.fields['job'].label_from_instance=lambda obj:f'#{obj.pk} · {obj.get_material_display()} · {obj.cleaner} · {obj.issued_bags} bags sent'
     def clean(self):
         data=super().clean()

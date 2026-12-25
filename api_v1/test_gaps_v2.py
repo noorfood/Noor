@@ -109,7 +109,9 @@ class GapTests(TestCase):
                       {"clean_bags": 9, "is_final": True})
         self.assertEqual(r.status_code, 201, r.content)
         job = self.get("md1", f"/api/v1/cleaning-jobs/{jid}/").json()["data"]
-        self.assertEqual(job["status"], "needs_review")
+        # Owner 2026-12-25: final receipt closes the job; the count
+        # difference is recorded and flagged to the MD, not stuck.
+        self.assertEqual(job["status"], "closed")
         self.assertTrue(job["counts_differ"])
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/close/", {"accept_difference": True})
         self.assertEqual(r.json()["data"]["status"], "closed")

@@ -46,7 +46,7 @@ class BagWorkflowTests(TestCase):
         self.assertEqual(BagPosition.objects.get(material='wheat',location='raw_store').bags,12)
     def test_partial_and_final_do_not_infer_remaining_or_loss(self):
         self.receipt(10);job=self.job(10);r=self.ret(job,4)
-        job.refresh_from_db();self.assertEqual(job.status,'in_progress');self.assertIsNone(job.remaining_input_bags)
+        job.refresh_from_db();self.assertEqual(job.status,'received');self.assertIsNone(job.remaining_input_bags)
         self.assertEqual(self.balance('clean_store'),4);self.assertIsNone(r.input_bags_accounted);self.assertIsNone(r.loss_weight_kg)
         self.assertFalse(BagMovement.objects.filter(kind='cleaning_input').exists())
         last=self.ret(job,5,True);job.refresh_from_db()
@@ -67,8 +67,10 @@ class BagWorkflowTests(TestCase):
         with self.assertRaises(ValidationError):self.ret(job,1)
         self.assertEqual(CleaningReturn.objects.count(),2)
     def test_review_jobs_are_not_writable(self):
+        # Owner 2026-12-25: receiving clean bags moves a needs_review
+        # job to received instead of refusing the receipt.
         self.receipt(10);job=self.job();job.status='needs_review';job.save(update_fields=['status'])
-        with self.assertRaises(ValidationError):self.ret(job,3)
+        self.ret(job,3);job.refresh_from_db();self.assertEqual(job.status,'received')
     def test_wrong_return_dates_rejected(self):
         self.receipt(10);job=self.job();self.ret(job,2,date_=self.today)
         with self.assertRaises(ValidationError):self.ret(job,2,date_=self.today-timedelta(days=1))

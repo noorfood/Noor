@@ -577,6 +577,84 @@ def create_bound(model, payload, user, parent_id=None):
     return obj
 
 
+
+# ---- handover recipient binding (owner 2026-12-25) -----------------------
+# Staff-to-staff handovers go to a fixed target role. The app locks the
+# recipient in when only one active staff member holds that role; the
+# server does the same: omitted recipient + exactly one active candidate
+# -> bind them; omitted + several -> 422 choose recipient; a supplied
+# recipient whose role does not match the target role -> 422. Member
+# creation elsewhere (customers/cleaners/suppliers/warehouse receivers/
+# bran customers) is untouched.
+HANDOVER_TARGET_ROLES = {
+    "production-handovers": ("production",),          # raw -> production
+    "finished-handovers": ("finished_store",),        # production -> finished
+    "sales-handovers": ("sales_manager", "gm"),       # finished -> SM/GM
+}
+HANDOVER_ROLE_LABELS = {
+    "production": "production officer",
+    "finished_store": "finished-goods store officer",
+    "sales_manager": "sales manager",
+    "gm": "general manager",
+    "md": "MD",
+}
+
+
+def _bind_handover_recipient(ep, data, user, role):
+    """Validate/bind recipient for handover creates. Returns an error
+    response or None; on success data['recipient_id'] is set."""
+    res = ep["resource"]
+    if res == "money-handovers":
+        # SM -> GM, GM -> MD; route follows the sender, never the client.
+        if role == "sales_manager":
+            targets, route = ("gm",), "sales_to_gm"
+        elif role == "gm":
+            targets, route = ("md",), "gm_to_md"
+        else:
+            return None  # role gate upstream already refused others
+        if data.get("route") and data["route"] != route:
+            return err(422, "validation_failed",
+                       "Money route does not match your role.",
+                       {"route": ["Invalid route for your role."]})
+        data.setdefault("route", route)
+    elif res in HANDOVER_TARGET_ROLES:
+        targets = HANDOVER_TARGET_ROLES[res]
+    else:
+        return None
+    label = " or ".join(HANDOVER_ROLE_LABELS[r] for r in targets)
+    supplied = None
+    for k in ("recipient_id", "recipient", "receiver_id", "receiver"):
+        v = data.get(k)
+        if isinstance(v, dict):
+            v = v.get("id")
+        if v not in (None, ""):
+            supplied = v
+            break
+    if supplied is not None:
+        recip = _user_by_id(supplied)
+        if recip is None:
+            return err(422, "validation_failed", "Recipient not found.",
+                       {"recipient": ["Recipient not found."]})
+        if recip.pk == user.pk or A.role_of(recip) not in targets \
+                or A.user_status(recip) != "active":
+            return err(422, "validation_failed",
+                       f"Recipient must be an active {label}.",
+                       {"recipient": [f"Choose an active {label}."]})
+        data["recipient_id"] = recip.pk
+        return None
+    candidates = [u for u in A.user_model().objects.filter(status="active")
+                  if u.pk != user.pk and A.role_of(u) in targets]
+    if len(candidates) == 1:
+        data["recipient_id"] = candidates[0].pk
+        return None
+    if not candidates:
+        return err(422, "validation_failed",
+                   f"No active {label} to receive this.",
+                   {"recipient": [f"No active {label} exists."]})
+    return err(422, "validation_failed", "Choose recipient.",
+               {"recipient": [f"Choose which {label} receives this."]})
+
+
 def make_generic(ep, payload, user, role, parent_id=None, status="recorded"):
     ref = payload.get("reference") or f"{ep['resource'][:3].upper()}-{secrets.token_hex(6).upper()}"
     return ApiRecord.objects.create(kind=ep["resource"], reference=ref, status=status,
@@ -1015,7 +1093,8 @@ def dispatch(request, ep, **params):
             # operational records, staff never perform MD tasks.
             md_only_read = ep["resource"] in (
                 "staff", "audit", "decisions", "settings", "exports",
-                "staff-view-as", "oversight", "money", "commissions",
+                "staff-view-as", "staff-inventories", "oversight", "money",
+                "commissions",
                 "cost-rates", "targets", "thresholds") or \
                 ep["path"].startswith("/api/v1/custody/staff/")
             oversight = method == "GET" and (
@@ -1226,6 +1305,10 @@ def handle(request, ep, user, role, params):
             if e.code in ("credit_limit_exceeded", "credit_override_forbidden"):
                 _notify_credit_blocked(ep, data, user, role)
             return err(e.status, e.code, e.message, e.fields)
+        if method == "POST":
+            _recip_err = _bind_handover_recipient(ep, data, user, role)
+            if _recip_err is not None:
+                return _recip_err
         if ep["resource"] == "staff" and method == "POST":
             return create_staff(data, user, role)
         if ep["resource"] == "milling-records" and method == "POST":
@@ -1507,9 +1590,10 @@ def _close_cleaning_job(user, role, data, pid):
     from django.db.models import Sum as _Sum
     clean_total = job.returns.aggregate(t=_Sum("clean_bags"))["t"] or 0
     job.counts_differ = bool(clean_total != job.issued_bags)
-    job.status = "needs_review" if job.counts_differ and not data.get("accept_difference") else "closed"
-    if data.get("force_close"):
-        job.status = "closed"
+    # Owner 2026-12-25: clicking Close closes the job. A count
+    # difference is recorded and flagged to the MD below, it never
+    # keeps the job stuck in needs_review.
+    job.status = "closed"
     job.save(update_fields=["status", "counts_differ"])
     if job.counts_differ:
         # Recorded, never blocked -- but flagged for the MD (owner decision).
@@ -1530,8 +1614,30 @@ def _close_cleaning_job(user, role, data, pid):
 def _after_action(ep, action, data, user, role, pid, obj):
     """Parent updates the old API skipped (G5/G10/G11)."""
     try:
-        if ep["resource"] == "cleaning-jobs" and action == "returns" and data.get("is_final"):
-            _close_cleaning_job(user, role, data, pid)
+        if ep["resource"] == "cleaning-jobs" and action == "returns":
+            # Owner 2026-12-25: Receive clean bags must move the job out
+            # of needs_review. Final return (or clean total reaching the
+            # issued count) closes it; a partial receipt marks it
+            # received. Clean bags credit the clean store, mirroring
+            # bag_stock.services.receive_from_cleaner.
+            _m, job = parent_obj(ep, pid)
+            if job is not None and job.status != "closed":
+                from django.db.models import Sum as _Sum
+                clean_now = int(getattr(obj, "clean_bags", 0) or 0)
+                if clean_now:
+                    Position = apps.get_model("bag_stock.BagPosition")
+                    pos, _ = Position.objects.get_or_create(
+                        material=job.material, location="clean_store")
+                    pos.bags += clean_now
+                    pos.save(update_fields=["bags"])
+                clean_total = job.returns.aggregate(
+                    t=_Sum("clean_bags"))["t"] or 0
+                if data.get("is_final") or clean_total >= job.issued_bags:
+                    _close_cleaning_job(user, role, data, pid)
+                else:
+                    job.status = "received"
+                    job.counts_differ = False
+                    job.save(update_fields=["status", "counts_differ"])
         elif ep["resource"] == "finished-handovers" and action == "receipts":
             _m, parent = parent_obj(ep, pid)
             if parent is not None:

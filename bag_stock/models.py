@@ -22,7 +22,7 @@ class CleaningJob(models.Model):
     issued_bags = models.PositiveIntegerField()
     # Retained only for old development records; never used to infer stock.
     remaining_input_bags = models.PositiveIntegerField(null=True, blank=True)
-    status = models.CharField(max_length=16, choices=[('in_progress','In progress'),('closed','Completed'),('needs_review','Needs review')], default='in_progress')
+    status = models.CharField(max_length=16, choices=[('in_progress','In progress'),('received','Received'),('closed','Completed'),('needs_review','Needs review')], default='in_progress')
     counts_differ = models.BooleanField(default=False)
     weight_kg = models.DecimalField(max_digits=12,decimal_places=2,null=True,blank=True)
     issued_by = models.ForeignKey(User,on_delete=models.PROTECT,related_name='bag_cleaning_jobs')

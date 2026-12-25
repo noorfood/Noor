@@ -63,7 +63,7 @@ class WebParityTests(TestCase):
         r = self.clients['gm'].get('/reports/dashboard/')
         self.assertContains(r, 'Goods Maize')
         self.assertContains(r, '12')
-        self.assertContains(r, 'Bran Pending')
+        self.assertContains(r, 'Manager Maize')  # GM: no bran cards
 
         r = self.clients['raw'].get(reverse('operations:home'))
         self.assertContains(r, 'Bran Maize')

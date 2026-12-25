@@ -107,12 +107,13 @@ class RetainedCommissionTests(TestCase):
         self.assertEqual(d["expected_company_amount"], "15000.00")
         sale = DirectSalePayment.objects.get(pk=d["id"])
         self.assertEqual(sale.expected_company_amount, Decimal("15000.00"))
-        # GM custody: cash held = full direct amount, no commission card.
+        # GM custody: direct-sales money card only, no commission card.
         cust = self.get("gm1", "/api/v1/custody/me/").json()["data"]
         keys = {b["key"]: b for b in cust["balances"]}
         self.assertNotIn("commission_retained", keys)
-        self.assertEqual(keys["money_in_hand"]["label"], "Cash Held")
-        self.assertEqual(keys["money_in_hand"]["quantity"], 15000)
+        self.assertNotIn("money_in_hand", keys)
+        self.assertEqual(keys["direct_sales_maize"]["label"], "Direct Maize")
+        self.assertEqual(keys["direct_sales_maize"]["quantity"], 15000)
         self.assertEqual(cust["totals"]["commission_retained_naira"], "0.00")
 
     def test_rate_change_md_only_and_current_rates(self):

@@ -75,15 +75,15 @@ def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weigh
     if not isinstance(is_final, bool): raise ValidationError('Select partial or final return.')
     if not is_final and clean_bags == 0: raise ValidationError('Enter the clean bags received for a partial return.')
     job=CleaningJob.objects.select_for_update().get(pk=job_id)
-    if job.status != 'in_progress': raise ValidationError('This cleaning record is closed or needs review.')
+    if job.status == 'closed': raise ValidationError('This cleaning record is closed.')
     if date<job.date: raise ValidationError('Date cannot be before the material was sent.')
     if job.returns.filter(date__gt=date).exists(): raise ValidationError('Date cannot be before an earlier recorded return.')
     if clean_bags==0 and cw is not None: raise ValidationError('Clean weight requires at least one clean bag.')
     returned=CleaningReturn.objects.create(request_key=key,job=job,date=date,clean_bags=clean_bags,clean_weight_kg=cw,loss_weight_kg=loss,is_final=is_final,received_by=actor)
     if clean_bags: _post(material=job.material,source=None,destination='clean_store',bags=clean_bags,date=date,actor=actor,kind='cleaning_output',cleaning_job=job,cleaning_return=returned)
-    if is_final:
-        from django.db.models import Sum
-        total=job.returns.aggregate(n=Sum('clean_bags'))['n'] or 0
+    from django.db.models import Sum
+    total=job.returns.aggregate(n=Sum('clean_bags'))['n'] or 0
+    if is_final or total>=job.issued_bags:
         job.status='closed'
         # A count difference is a prompt to review, never a calculated loss.
         job.counts_differ=(total != job.issued_bags)
@@ -93,6 +93,9 @@ def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weigh
                 _notify(_ev,actor=actor,sender=job.issued_by,receiver=actor,
                         reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix=_sfx,
                         payload={'material':job.material,'issued_bags':job.issued_bags,'returned_bags':total})
+    else:
+        job.status='received'; job.counts_differ=False
+        job.save(update_fields=['status','counts_differ'])
     return returned
 
 @transaction.atomic

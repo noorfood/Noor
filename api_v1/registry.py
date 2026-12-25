@@ -120,6 +120,7 @@ ENDPOINTS += [
     _custody("GET", "/api/v1/custody/me/", "Custody", _ALL, "special", "custody"),
     _custody("GET", "/api/v1/custody/staff/{id}/", "Custody", ["md"], "special", "custody"),
     _custody("GET", "/api/v1/staff/{id}/view-as/", "Custody", ["md"], "special", "staff-view-as"),
+    _custody("GET", "/api/v1/staff-inventories/", "Custody", ["md"], "special", "staff-inventories"),
     _custody("POST", "/api/v1/bran/collections/", "Bran", ["raw_store"], "create", "bran-collections", "api_v1.BranCollection"),
     _custody("GET", "/api/v1/bran/collections/", "Bran", ["raw_store", "gm", "md"], "list", "bran-collections", "api_v1.BranCollection"),
     _custody("POST", "/api/v1/bran/collections/{id}/confirm/", "Bran", ["gm"], "action", "bran-collections", "api_v1.BranCollection"),

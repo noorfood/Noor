@@ -35,7 +35,12 @@ _log = logging.getLogger(__name__)
 
 MATERIALS = ("wheat", "maize")
 EXPECTED_FLOUR_KG_PER_BAG = Decimal("83")
-MILLING_LOW_RATIO = Decimal("0.90")      # below 90% of expected -> MD flag
+# Owner milling tiers 2026-12-25, example 10 bags expected 830kg:
+# >=820 ok, >815 and <820 warning, <=815 critical (MD alert). Above
+# expected is ok. Ratios so it scales per bag count.
+MILLING_OK_RATIO = Decimal(820) / Decimal(830)
+MILLING_WARNING_RATIO = Decimal(815) / Decimal(830)
+MILLING_LOW_RATIO = MILLING_WARNING_RATIO  # legacy alias: critical floor
 # Owner tiers, example 8x10kg packs expected 80kg: 80-81 OK (note if over),
 # 82-83 warning, above 83 critical MD alert. Ratios so it scales.
 PACKAGING_OK_RATIO = Decimal("1.0125")       # 81/80
@@ -294,6 +299,187 @@ def commission_retained_total(user, role):
     # sales (GM) have no commission.
     return Decimal("0")
 
+
+# ------------------------------------------- MD / GM money dashboards ----
+# Owner 2026-12-25: MD dashboard is money only (direct sales, manager
+# sales, total sold, expected money from goods given out of the stores,
+# per wheat/maize). GM dashboard is only his direct-sales money, manager
+# money sent to him awaiting send to MD, and goods packs in hand.
+def _agg(qs, field):
+    return qs.aggregate(n=Sum(field))["n"] or Decimal("0")
+
+
+def direct_sales_money(material, user=None):
+    """Direct-sale money (full amount, no commission), per material."""
+    Direct = _model("sales.DirectSalePayment")
+    qs = Direct.objects.filter(material_type=material).exclude(
+        status="rejected")
+    if user is not None:
+        qs = qs.filter(recorded_by_id=user.pk)
+    return _agg(qs, "expected_company_amount")
+
+
+def manager_sales_money(material):
+    """Expected company money from sales-manager sales, per material."""
+    Sale = _model("commerce.ReportedSale")
+    return _agg(Sale.objects.filter(material=material),
+                "expected_company_amount")
+
+
+def _pack_price(channel, material, size_kg):
+    """Current pack price; fallbacks documented, never invented.
+
+    MD-set PriceConfig for the channel (sales_manager / company), else
+    the other channel's price, else the latest actual sale unit price
+    for that material scaled to this pack size, else 0.
+    """
+    PriceConfig = _model("pricing.PriceConfig")
+    size = dec(size_kg, Decimal("10"))
+    label = f"{int(size)}kg" if size == size.to_integral_value() else "10kg"
+    for ch in dict.fromkeys((channel, "sales_manager", "company")):
+        price = PriceConfig.get_active_price(ch, material, label,
+                                             date.today())
+        if price:
+            return dec(price, Decimal("0"))
+    if channel == "company":
+        Direct = _model("sales.DirectSalePayment")
+        last = (Direct.objects.filter(material_type=material)
+                .exclude(status="rejected").order_by("-date", "-id").first())
+        if last is not None:
+            sold_size = dec(str(last.product_size).replace("kg", ""),
+                            Decimal("10"))
+            return dec(last.unit_price) * size / sold_size
+    Sale = _model("commerce.ReportedSale")
+    last = (Sale.objects.filter(material=material)
+            .order_by("-date", "-id").first())
+    if last is not None:
+        return dec(last.unit_price) * size / dec(last.pack_size_kg,
+                                                  Decimal("10"))
+    return Decimal("0")
+
+
+def _expected_pack_value(officer_role, material, size_kg):
+    """Expected company money per unsold pack given out of the store.
+
+    Sales manager packs: SM price net of retained commission.
+    GM packs (direct sales): company price in full, no commission.
+    """
+    if officer_role == "sales_manager":
+        from pricing.retained import active_pct
+        price = _pack_price("sales_manager", material, size_kg)
+        size_label = f"{int(dec(size_kg, Decimal('10')))}kg"
+        pct = active_pct(material, size_label)
+        return price * (Decimal("100") - pct) / Decimal("100")
+    return _pack_price("company", material, size_kg)
+
+
+def expected_goods_money(material):
+    """Expected money from unsold packs issued to SM/GM, per material."""
+    Stock = _model("bag_stock.SalesManagerStock")
+    total = Decimal("0")
+    for row in Stock.objects.filter(material=material).select_related(
+            "officer"):
+        role = A.role_of(row.officer)
+        if role not in ("sales_manager", "gm"):
+            continue
+        total += row.packs * _expected_pack_value(role, material,
+                                                  row.pack_size_kg)
+    return total
+
+
+def _manager_money_allocation(gm):
+    """Manager money received by GM, allocated wheat/maize.
+
+    A money handover carries no material, so each SM->GM receipt is
+    allocated by that sender's reported-sale expected-money mix
+    (wheat vs maize; equal split if the sender has no sales). GM->MD
+    sends are attributed across the GM's whole cash pool (manager
+    receipts + direct-sales money + bran cash) in proportion, and the
+    manager share is deducted from the manager pool by the same mix.
+    Returns (held, received, manager_sent_total) dicts/Decimal.
+    """
+    Receipt = _model("commerce.MoneyHandoverReceipt")
+    Handover = _model("commerce.MoneyHandover")
+    Sale = _model("commerce.ReportedSale")
+    received = {m: Decimal("0") for m in MATERIALS}
+    receipts = (Receipt.objects.filter(actor_id=gm.pk,
+                                       handover__route="sales_to_gm")
+                .select_related("handover"))
+    for r in receipts:
+        sender_id = r.handover.sender_id
+        mix = {m: _agg(Sale.objects.filter(recorded_by_id=sender_id,
+                                           material=m),
+                       "expected_company_amount") for m in MATERIALS}
+        pool = sum(mix.values())
+        for m in MATERIALS:
+            share = (mix[m] / pool) if pool > 0 else Decimal("0.5")
+            received[m] += dec(r.amount) * share
+    received_total = sum(received.values())
+    direct_total = sum(direct_sales_money(m, gm) for m in MATERIALS)
+    BrandSale = _model("production.BrandSale")
+    bran_cash = _agg(BrandSale.objects.filter(recorded_by_id=gm.pk),
+                     "amount_cash")
+    cash_pool = received_total + direct_total + bran_cash
+    sent_to_md = _agg(Handover.objects.filter(
+        sender_id=gm.pk, route="gm_to_md").exclude(status="review"),
+        "amount")
+    manager_sent = (sent_to_md * received_total / cash_pool
+                    if cash_pool > 0 else Decimal("0"))
+    manager_sent = min(manager_sent, received_total)
+    held = {}
+    for m in MATERIALS:
+        share = (received[m] / received_total
+                 if received_total > 0 else Decimal("0"))
+        held[m] = max(Decimal("0"), received[m] - manager_sent * share)
+    return held, received, manager_sent
+
+
+def manager_money_held(gm):
+    return _manager_money_allocation(gm)[0]
+
+
+def md_balances():
+    rows = []
+    for mat in MATERIALS:
+        direct = direct_sales_money(mat)
+        manager = manager_sales_money(mat)
+        rows.append(_balance(f"direct_sales_{mat}", f"Direct {mat.title()}",
+                             mat, "naira", direct))
+        rows.append(_balance(f"manager_sales_{mat}",
+                             f"Manager {mat.title()}", mat, "naira", manager))
+        rows.append(_balance(f"total_sales_{mat}", f"Total {mat.title()}",
+                             mat, "naira", direct + manager))
+        rows.append(_balance(f"expected_goods_{mat}",
+                             f"Expected {mat.title()}", mat, "naira",
+                             expected_goods_money(mat)))
+    # Group by card type, wheat then maize within each pair is already
+    # per-material above; reorder to pairs for a neat grid.
+    order = {"direct_sales": 0, "manager_sales": 1, "total_sales": 2,
+             "expected_goods": 3}
+    rows.sort(key=lambda b: (order[b["key"].rsplit("_", 1)[0]],
+                             MATERIALS.index(b["material"])))
+    return rows
+
+
+def gm_balances(gm):
+    held = manager_money_held(gm)
+    Stock = _model("bag_stock.SalesManagerStock")
+    rows = []
+    for mat in MATERIALS:
+        rows.append(_balance(f"direct_sales_{mat}", f"Direct {mat.title()}",
+                             mat, "naira", direct_sales_money(mat, gm)))
+    for mat in MATERIALS:
+        rows.append(_balance(f"manager_money_{mat}",
+                             f"Manager {mat.title()}", mat, "naira",
+                             held[mat]))
+    for mat in MATERIALS:
+        packs = Stock.objects.filter(officer_id=gm.pk, material=mat)\
+            .aggregate(n=Sum("packs"))["n"] or 0
+        rows.append(_balance(f"goods_{mat}", f"Goods {mat.title()}", mat,
+                             "packs", packs, pack_size_kg=10))
+    return rows
+
+
 def custody_history(target, limit=50):
     """Real records performed by/for this staff, newest first.
 
@@ -315,6 +501,121 @@ def custody_history(target, limit=50):
 
     def mat(m):
         return (m or "").title()
+
+
+    role = A.role_of(target)
+    if role in ("md", "gm"):
+        # Money-dashboard history only (owner 2026-12-25): rows keyed to
+        # the MD/GM cards so tapping a card shows its records.
+        Direct = _model("sales.DirectSalePayment")
+        direct_qs = Direct.objects.exclude(status="rejected")
+        if role == "gm":
+            direct_qs = direct_qs.filter(recorded_by_id=target.pk)
+        for s_ in direct_qs[:50]:
+            add("direct_sale_money", f"Direct {mat(s_.material_type)}",
+                s_.material_type, s_.expected_company_amount, "naira",
+                f"direct_sale:{s_.pk}", s_.created_at, s_.date,
+                balance_key=f"direct_sales_{s_.material_type}",
+                direction="in", resource="direct-sales", record_id=s_.pk)
+            if role == "md":
+                add("total_sale_money", f"Total {mat(s_.material_type)}",
+                    s_.material_type, s_.expected_company_amount, "naira",
+                    f"direct_sale:{s_.pk}", s_.created_at, s_.date,
+                    balance_key=f"total_sales_{s_.material_type}",
+                    direction="in", resource="direct-sales",
+                    record_id=s_.pk)
+            if role == "gm":
+                add("direct_sale_goods", f"Goods {mat(s_.material_type)}",
+                    s_.material_type, s_.qty_sold, "packs",
+                    f"direct_sale:{s_.pk}", s_.created_at, s_.date,
+                    balance_key=f"goods_{s_.material_type}",
+                    direction="out", resource="direct-sales",
+                    record_id=s_.pk)
+        if role == "md":
+            Reported = _model("commerce.ReportedSale")
+            for r in Reported.objects.all()[:50]:
+                add("manager_sale_money", f"Manager {mat(r.material)}",
+                    r.material, r.expected_company_amount, "naira",
+                    f"reported_sale:{r.pk}", r.created_at, r.date,
+                    balance_key=f"manager_sales_{r.material}",
+                    direction="in", resource="reported-sales",
+                    record_id=r.pk)
+                add("total_sale_money", f"Total {mat(r.material)}",
+                    r.material, r.expected_company_amount, "naira",
+                    f"reported_sale:{r.pk}", r.created_at, r.date,
+                    balance_key=f"total_sales_{r.material}",
+                    direction="in", resource="reported-sales",
+                    record_id=r.pk)
+            Goods = _model("bag_stock.SalesGoodsHandover")
+            for h in Goods.objects.all().select_related("recipient")[:50]:
+                recip_role = A.role_of(h.recipient)
+                if recip_role not in ("sales_manager", "gm"):
+                    continue
+                value = h.packs * _expected_pack_value(
+                    recip_role, h.material, h.pack_size_kg)
+                add("expected_goods", f"Expected {mat(h.material)}",
+                    h.material, value, "naira",
+                    f"sales_handover:{h.pk}", h.created_at, h.date,
+                    balance_key=f"expected_goods_{h.material}",
+                    direction="in", resource="sales-handovers",
+                    record_id=h.pk)
+        if role == "gm":
+            Goods = _model("bag_stock.SalesGoodsHandover")
+            for h in Goods.objects.filter(recipient_id=target.pk)[:50]:
+                add("goods_collected", f"Goods {mat(h.material)}",
+                    h.material, h.packs, "packs",
+                    f"sales_handover:{h.pk}", h.created_at, h.date,
+                    balance_key=f"goods_{h.material}", direction="in",
+                    resource="sales-handovers", record_id=h.pk)
+            held, received, manager_sent = _manager_money_allocation(target)
+            received_total = sum(received.values())
+            Receipt = _model("commerce.MoneyHandoverReceipt")
+            Sale = _model("commerce.ReportedSale")
+            for r in Receipt.objects.filter(
+                    actor_id=target.pk,
+                    handover__route="sales_to_gm").select_related(
+                    "handover")[:50]:
+                mix = {m: _agg(Sale.objects.filter(
+                    recorded_by_id=r.handover.sender_id, material=m),
+                    "expected_company_amount") for m in MATERIALS}
+                pool = sum(mix.values())
+                for m in MATERIALS:
+                    share = (mix[m] / pool) if pool > 0 \
+                        else Decimal("0.5")
+                    amount = dec(r.amount) * share
+                    if amount:
+                        add("manager_money_received", f"Manager {mat(m)}",
+                            m, amount, "naira",
+                            f"money_handover:{r.handover_id}",
+                            r.created_at, r.handover.date,
+                            balance_key=f"manager_money_{m}",
+                            direction="in", resource="money-handovers",
+                            record_id=r.handover_id)
+            Handover = _model("commerce.MoneyHandover")
+            sent_total = _agg(Handover.objects.filter(
+                sender_id=target.pk, route="gm_to_md").exclude(
+                status="review"), "amount")
+            for h in Handover.objects.filter(
+                    sender_id=target.pk, route="gm_to_md").exclude(
+                    status="review")[:50]:
+                # Manager share of this send, split by received mix.
+                share_of_pool = (manager_sent / sent_total
+                                 if sent_total > 0 else Decimal("0"))
+                for m in MATERIALS:
+                    mix_share = (received[m] / received_total
+                                 if received_total > 0 else Decimal("0"))
+                    amount = dec(h.amount) * share_of_pool * mix_share
+                    if amount:
+                        add("manager_money_sent", f"Manager {mat(m)}", m,
+                            amount, "naira", f"money_handover:{h.pk}",
+                            h.created_at, h.date,
+                            balance_key=f"manager_money_{m}",
+                            direction="out", resource="money-handovers",
+                            record_id=h.pk)
+        items.sort(key=lambda x: x["_sort"] or timezone.now(), reverse=True)
+        for item in items:
+            item.pop("_sort", None)
+        return items[:limit]
 
     Movement = _model("bag_stock.BagMovement")
     for m in Movement.objects.filter(recorded_by_id=target.pk)[:50]:
@@ -449,41 +750,38 @@ def custody_payload(target):
     Position = _model("bag_stock.BagPosition")
     positions = {(p.material, p.location): p.bags for p in Position.objects.all()}
 
-    if role in ("raw_store", "md"):
+    if role == "md":
+        # MD dashboard: money cards only (owner 2026-12-25).
+        balances = md_balances()
+    elif role == "gm":
+        # GM dashboard: direct money, manager money, goods only.
+        balances = gm_balances(target)
+    if role == "raw_store":
         # Short two-word labels; no transit/awaiting card (owner).
         labels = {"raw_store": "Raw", "clean_store": "Clean",
                   "cleaning": "Cleaning"}
-        if role == "md":
-            labels["production"] = "Clean"
         for location, label in labels.items():
             for mat in MATERIALS:
                 balances.append(_balance(
                     f"{location}_bags", f"{label} {mat.title()}", mat, "bags",
                     positions.get((mat, location), 0)))
-    if role in ("raw_store", "gm", "md"):
+    if role == "raw_store":
         bran = bran_balance()
         for mat in MATERIALS:
             balances.append(_balance("bran_bags", f"Bran {mat.title()}",
                                      mat, "bags", bran[mat]))
-    if role == "gm":
-        pending = BranCollection.objects.filter(status="pending_gm")
-        for mat in MATERIALS:
-            balances.append(_balance(
-                "bran_pending_confirmation",
-                f"Bran Pending", mat, "bags",
-                pending.filter(material=mat).aggregate(n=Sum("bags"))["n"] or 0))
 
     Holding = _model("bag_stock.ProductionHolding")
     Powder = _model("bag_stock.PowderHolding")
     FinishedProd = _model("bag_stock.FinishedProductionStock")
-    if role == "production" or Holding.objects.filter(officer_id=target.pk).exists():
+    if role == "production" or (role not in ("md", "gm") and Holding.objects.filter(officer_id=target.pk).exists()):
         held = {h.material: h.bags for h in
                 Holding.objects.filter(officer_id=target.pk)}
         for mat in MATERIALS:
             balances.append(_balance(
                 "clean_bags_in_hand", f"Clean {mat.title()}", mat,
                 "bags", held.get(mat, 0)))
-    if role == "production" or Powder.objects.filter(officer_id=target.pk).exists():
+    if role == "production" or (role not in ("md", "gm") and Powder.objects.filter(officer_id=target.pk).exists()):
         powder = {h.material: h.kg for h in
                   Powder.objects.filter(officer_id=target.pk)}
         for mat in MATERIALS:
@@ -491,7 +789,7 @@ def custody_payload(target):
             balances.append(_balance(
                 "milled_flour", f"Flour {mat.title()}", mat, "kg",
                 kg if kg is not None else 0))
-    if role == "production" or FinishedProd.objects.filter(officer_id=target.pk).exists():
+    if role == "production" or (role not in ("md", "gm") and FinishedProd.objects.filter(officer_id=target.pk).exists()):
         rows = list(FinishedProd.objects.filter(officer_id=target.pk))
         seen = {(r.material, str(r.pack_size_kg)) for r in rows}
         for mat in MATERIALS:
@@ -504,7 +802,7 @@ def custody_payload(target):
                 "packs_in_hand", f"Packs {r.material.title()}",
                 r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg))
 
-    if role in ("finished_store", "md"):
+    if role == "finished_store":
         Store = _model("bag_stock.FinishedStoreStock")
         rows = list(Store.objects.all())
         seen = {(r.material, str(r.pack_size_kg)) for r in rows}
@@ -518,7 +816,7 @@ def custody_payload(target):
                 "finished_store_packs", f"Packs {r.material.title()}",
                 r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg))
 
-    if role in ("sales_manager", "gm"):
+    if role == "sales_manager":
         Stock = _model("bag_stock.SalesManagerStock")
         rows = list(Stock.objects.filter(officer_id=target.pk))
         seen = {(r.material, str(r.pack_size_kg)) for r in rows}
@@ -526,19 +824,18 @@ def custody_payload(target):
             if (mat, "10.00") not in seen and (mat, "10") not in seen:
                 balances.append(_balance(
                     "packs_in_hand",
-                    f"{'Goods' if role == 'gm' else 'Packs'} {mat.title()}",
+                    f"Packs {mat.title()}",
                     mat, "packs", 0, pack_size_kg=10))
         for r in rows:
             balances.append(_balance(
                 "packs_in_hand",
-                f"{'Goods' if role == 'gm' else 'Packs'} {r.material.title()}",
+                f"Packs {r.material.title()}",
                 r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg))
 
-    if role in ("sales_manager", "gm", "md"):
+    if role == "sales_manager":
         balances.append(_balance(
-            "money_in_hand",
-            "Company Money" if role == "sales_manager" else "Cash Held",
-            None, "naira", money_in_hand(target, role)))
+            "money_in_hand", "Company Money", None, "naira",
+            money_in_hand(target, role)))
     if role == "sales_manager":
         balances.append(_balance(
             "commission_retained", "Commission", None, "naira",
@@ -561,8 +858,11 @@ def custody_payload(target):
         "total_powder_kg": total("kg", "milled_flour"),
         "packs_by_material": {m: total("packs", material=m) for m in MATERIALS},
         "total_packs": total("packs"),
-        "money_naira": money_str(money_in_hand(target, role))
-        if role in ("sales_manager", "gm", "md") else "0.00",
+        "money_naira": money_str(
+            money_in_hand(target, role) if role == "sales_manager"
+            else sum(dec(b["quantity"], Decimal("0")) for b in balances
+                     if b["unit"] == "naira"
+                     and not b["key"].startswith("total_sales"))),
         "expected_company_money_in_hand": money_str(
             money_in_hand(target, role))
         if role == "sales_manager" else "0.00",
@@ -586,6 +886,37 @@ def _audit(actor, target, action):
                          f"({A.role_of(target)}) read-only (view-as)."))
     except Exception:
         _log.exception("view-as audit failed")
+
+
+
+def staff_inventories(request, ep, user, role, data, pid):
+    """GET /api/v1/staff-inventories/ — MD only.
+
+    Every staff member with role and their in-hand balances (wheat and
+    maize separate, same balance rows as custody) for the MD oversight
+    staff-inventories grid. Tap-through uses custody/staff/{id}/ or
+    staff/{id}/view-as/ for the summary/history.
+    """
+    if role != "md":
+        return err(403, "forbidden_role",
+                   "Only the MD can view staff inventories.")
+    User = A.user_model()
+    staff = []
+    for member in User.objects.all().order_by("full_name", "id"):
+        member_role = A.role_of(member)
+        if not member_role:
+            continue
+        payload = custody_payload(member)
+        by_material = {m: [b for b in payload["balances"]
+                           if b["material"] == m] for m in MATERIALS}
+        staff.append({
+            "user": payload["user"], "role": member_role,
+            "home_screen_id": payload["home_screen_id"],
+            "balances": payload["balances"],
+            "balances_by_material": by_material,
+            "totals": payload["totals"],
+        })
+    return ok(staff)
 
 
 def custody_view(request, ep, user, role, data, pid):
@@ -645,7 +976,13 @@ def milling_create(user, role, data):
     expected = EXPECTED_FLOUR_KG_PER_BAG * bags
     expected_packs = int(powder // 10)
     remainder = powder - (10 * expected_packs)
-    low = powder < expected * MILLING_LOW_RATIO
+    if powder >= expected * MILLING_OK_RATIO:
+        flag_level = "ok"
+    elif powder > expected * MILLING_WARNING_RATIO:
+        flag_level = "warning"
+    else:
+        flag_level = "critical"
+    low = flag_level == "critical"
     Holding = _model("bag_stock.ProductionHolding")
     Powder = _model("bag_stock.PowderHolding")
     Milling = _model("bag_stock.MillingRecord")
@@ -662,9 +999,11 @@ def milling_create(user, role, data):
             powder_bags=data.get("powder_bags") or None,
             machine=str(data.get("machine") or "")[:100],
             note=str(data.get("note") or "")[:500], officer=user,
-            review_status="needs_review" if (low or shortfall) else "pending",
-            review_note=("Flour far below expected (83 kg/bag)."
-                         if low else
+            review_status="needs_review"
+            if (flag_level != "ok" or shortfall) else "pending",
+            review_note=(f"[{flag_level}] Flour below expected "
+                         f"(83 kg/bag)."
+                         if flag_level != "ok" else
                          "Bags used exceed clean bags in hand."
                          if shortfall else ""))
         holding.bags = max(0, holding.bags - bags)
@@ -686,6 +1025,15 @@ def milling_create(user, role, data):
             extra_roles=("gm",), reference=f"bag_stock:milling_record:{record.pk}",
             dedupe_suffix="recorded",
             payload={"material": material, "bags": bags, "shift": shift})
+    if flag_level == "warning" and not shortfall:
+        _notify("needs_review", actor=user, sender=user, receiver=user,
+                extra_roles=("gm",),
+                reference=f"bag_stock:milling_record:{record.pk}",
+                dedupe_suffix="flour_warning",
+                payload={"material": material, "bags_used": bags,
+                         "powder_kg": str(powder),
+                         "expected_flour_kg": str(expected),
+                         "flag_level": "warning"})
     if low or shortfall:
         _notify("needs_review", actor=user, sender=user, receiver=user,
                 extra_roles=("md",),
@@ -693,7 +1041,8 @@ def milling_create(user, role, data):
                 dedupe_suffix="low_flour" if low else "custody_shortfall",
                 payload={"material": material, "bags_used": bags,
                          "powder_kg": str(powder),
-                         "expected_flour_kg": str(expected)})
+                         "expected_flour_kg": str(expected),
+                         "flag_level": flag_level})
     out = serialize(record, role)
     out.update({
         "bags_used": bags,
@@ -701,6 +1050,7 @@ def milling_create(user, role, data):
         "expected_10kg_packs": expected_packs,
         "expected_packs_kg": expected_packs * 10,
         "remainder_kg": num(remainder),
+        "flag_level": flag_level,
         "flagged_for_md": bool(low or shortfall),
         "clean_bags_balance": holding.bags,
         "milled_flour_balance_kg": num(stock.kg),
@@ -1169,6 +1519,9 @@ def target_reward_pay(request, ep, user, role, data, pid):
 
 def handle_custody(request, ep, user, role, params, data):
     path = ep["path"]
+    if path == "/api/v1/staff-inventories/":
+        return staff_inventories(request, ep, user, role, data,
+                                 params.get("id"))
     if path.startswith("/api/v1/custody/") or path.endswith("/view-as/"):
         return custody_view(request, ep, user, role, data, params.get("id"))
     if path.startswith("/api/v1/bran/collections"):
