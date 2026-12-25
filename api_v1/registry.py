@@ -173,3 +173,36 @@ ENDPOINTS += [
     _custody("POST", "/api/v1/targets/{id}/reward-pay/", "Targets", ["md"],
              "action", "targets", "pricing.SalesTarget"),
 ]
+
+# ---- record receipt details (owner 2026-12-25) -----------------------------
+def _receipt_detail(method, path, group, roles, kind, resource, model=None):
+    return {"method": method, "path": path, "group": group, "roles": roles,
+            "kind": kind, "resource": resource, "model": model,
+            "public": False, "source": "receipt-detail"}
+# Every record clickable to its full receipt: detail reads for production
+# and bran records (serializer carries full fields + qr_payload).
+ENDPOINTS += [
+    _receipt_detail("GET", "/api/v1/milling-records/{id}/", "Production",
+             ["production", "gm", "md"], "detail", "milling-records",
+             "bag_stock.MillingRecord"),
+    _receipt_detail("GET", "/api/v1/packaging-records/{id}/", "Production",
+             ["production", "gm", "md"], "detail", "packaging-records",
+             "bag_stock.PackagingRecord"),
+    _receipt_detail("GET", "/api/v1/production-handovers/{id}/", "Raw store",
+             ["raw_store", "production", "gm", "md"], "detail",
+             "production-handovers", "bag_stock.ProductionTransfer"),
+    _receipt_detail("GET", "/api/v1/finished-handovers/{id}/", "Production",
+             ["production", "finished_store", "gm", "md"], "detail",
+             "finished-handovers", "bag_stock.FinishedHandover"),
+    _receipt_detail("GET", "/api/v1/sales-handovers/{id}/", "Finished store",
+             ["finished_store", "sales_manager", "gm", "md"], "detail",
+             "sales-handovers", "bag_stock.SalesGoodsHandover"),
+    _receipt_detail("GET", "/api/v1/bran-receipts/", "Bran",
+             ["raw_store", "gm", "md"], "list", "bran-receipts",
+             "production.BranReceipt"),
+    _receipt_detail("POST", "/api/v1/bran-receipts/", "Bran", ["raw_store"],
+             "create", "bran-receipts", "production.BranReceipt"),
+    _receipt_detail("GET", "/api/v1/bran-receipts/{id}/", "Bran",
+             ["raw_store", "gm", "md"], "detail", "bran-receipts",
+             "production.BranReceipt"),
+]

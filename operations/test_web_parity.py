@@ -56,21 +56,21 @@ class WebParityTests(TestCase):
 
         r = self.clients['prod'].get(reverse('operations:home'))
         self.assertContains(r, 'In your custody')
-        self.assertContains(r, 'Clean bags in hand — maize')
-        self.assertContains(r, 'Milled flour balance — maize')
-        self.assertContains(r, 'Packs in hand — wheat 10kg')
+        self.assertContains(r, 'Clean Maize')
+        self.assertContains(r, 'Flour Maize')
+        self.assertContains(r, 'Packs Wheat')
 
         r = self.clients['gm'].get('/reports/dashboard/')
-        self.assertContains(r, 'Goods in hand for direct sales — maize 10kg')
+        self.assertContains(r, 'Goods Maize')
         self.assertContains(r, '12')
-        self.assertContains(r, 'Bran awaiting your confirmation')
+        self.assertContains(r, 'Bran Pending')
 
         r = self.clients['raw'].get(reverse('operations:home'))
-        self.assertContains(r, 'Bran in store — maize')
+        self.assertContains(r, 'Bran Maize')
         r = self.clients['store'].get(reverse('operations:finished_home'))
-        self.assertContains(r, 'Finished store packs — maize 10kg')
+        self.assertContains(r, 'Packs Maize')
         r = self.clients['sales'].get(reverse('operations:sales_goods_home'))
-        self.assertContains(r, 'Packs in hand — maize 10kg')
+        self.assertContains(r, 'Packs Maize')
         r = self.clients['md'].get('/reports/dashboard/')
         self.assertContains(r, 'In your custody')
 
@@ -86,7 +86,7 @@ class WebParityTests(TestCase):
         r = self.clients['prod'].get(reverse('operations:balance_history'),
             {'key': 'milled_flour', 'material': 'maize'})
         self.assertContains(r, '415')
-        self.assertContains(r, 'Milled 5 bags')
+        self.assertContains(r, 'Milling Maize')
         # other staff cannot open someone else's balance
         r = self.clients['sales'].get(reverse('operations:balance_history'),
             {'key': 'milled_flour', 'material': 'maize',
@@ -172,7 +172,7 @@ class WebParityTests(TestCase):
         r = self.clients['md'].get(
             reverse('operations:view_as', args=[u['prod'].pk]))
         self.assertContains(r, 'read only')
-        self.assertContains(r, 'Clean bags in hand — maize')
+        self.assertContains(r, 'Clean Maize')
         self.assertTrue(AuditLog.objects.filter(action='VIEW_AS').exists())
         for who in ('gm', 'prod', 'raw'):
             r = self.clients[who].get(

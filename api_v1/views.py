@@ -525,7 +525,20 @@ def create_bound(model, payload, user, parent_id=None):
             "resolved_by","resolved_at","decision_by","returned_by","returned_at",
             "sender","sent_by","created_by","approved_by","cost_approved_by",
             "review_status","reviewed_by","reviewed_at","review_note","decision_note",
-            "md_notes","confirmed_by_name","confirm_note","resolution_note"}
+            "md_notes","confirmed_by_name","confirm_note","resolution_note",
+            "received_by","officer"}
+    payload = dict(payload or {})
+    if model.__name__ == "BranReceipt":
+        # Bran given from production, recorded by store officer: accept
+        # app field names, store canonical model fields.
+        if "material_type" not in payload and payload.get("material"):
+            payload["material_type"] = payload["material"]
+        if "qty_sacks" not in payload:
+            for _a in ("bags", "qty", "quantity", "sacks"):
+                if payload.get(_a) is not None:
+                    payload["qty_sacks"] = payload[_a]; break
+        if "notes" not in payload and payload.get("note"):
+            payload["notes"] = payload["note"]
     kwargs = {}
     for k, v in payload.items():
         # Normalise FK spellings (decided_by_id) so denied server-owned

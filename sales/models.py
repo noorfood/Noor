@@ -593,15 +593,12 @@ class DirectSalePayment(models.Model):
     def save(self, *args, **kwargs):
         from decimal import Decimal
         self.total_sale_value = (Decimal(str(self.unit_price or 0)) * int(self.qty_sold or 0)).quantize(Decimal('0.01'))
-        if not self.pk:
-            # Snapshot at sale; later price edits never rewrite it.
-            from pricing.retained import split_sale
-            pct, commission, expected = split_sale(
-                self.total_sale_value, self.material_type,
-                product_size=self.product_size, sale_date=self.date)
-            self.commission_pct = pct
-            self.commission_amount = commission
-            self.expected_company_amount = expected
+        # Owner 2026-12-25: direct sales have NO commission and their
+        # unit_price is set by the GM independently of the sales-manager
+        # price/commission config. Full amount is company money.
+        self.commission_pct = Decimal('0.00')
+        self.commission_amount = Decimal('0.00')
+        self.expected_company_amount = self.total_sale_value
         super().save(*args, **kwargs)
 
     @property

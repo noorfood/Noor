@@ -433,9 +433,16 @@ _RECEIPT_MODELS = [
 
 def _receipt_out(obj, reference, status, quantity, date, verified):
     from .qr import payload_for_obj
-    return {"reference": reference, "status": status, "quantity": quantity,
-            "date": date.isoformat() if hasattr(date, "isoformat") else date,
-            "verified": verified, "qr_payload": payload_for_obj(obj)}
+    from .serializers import serialize
+    out = {"reference": reference, "status": status, "quantity": quantity,
+           "date": date.isoformat() if hasattr(date, "isoformat") else date,
+           "verified": verified, "qr_payload": payload_for_obj(obj),
+           "record_id": getattr(obj, "pk", None)}
+    try:
+        out["fields"] = serialize(obj)
+    except Exception:
+        out["fields"] = {}
+    return out
 
 
 def receipt_lookup(code):

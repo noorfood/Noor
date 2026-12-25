@@ -261,3 +261,73 @@ class CustodyBatchTests(TestCase):
             object_id=str(self.prod.pk)).exists())
         r = self.get("md1", f"/api/v1/custody/staff/{self.prod.pk}/")
         self.assertEqual(r.status_code, 200, r.content)
+
+
+class OwnerCustodyLabelTests(CustodyBatchTests):
+    """Owner 2026-12-25: short labels, no transit card, commission SM only,
+    bran received from production, history rows open real receipts."""
+    def test_short_labels_no_transit_no_money_for_production(self):
+        data = self.get("raw1", "/api/v1/custody/me/").json()["data"]
+        labels = [b["label"] for b in data["balances"]]
+        self.assertIn("Raw Wheat", labels)
+        self.assertIn("Clean Maize", labels)
+        self.assertIn("Bran Wheat", labels)
+        self.assertFalse(any("awaiting" in x or "transit" in x.lower()
+                             for x in labels), labels)
+        self.assertTrue(all(len(x.split()) <= 2 for x in labels), labels)
+        prod = self.get("prod1", "/api/v1/custody/me/").json()["data"]
+        keys = {b["key"] for b in prod["balances"]}
+        self.assertNotIn("money_in_hand", keys)
+        self.assertNotIn("commission_retained", keys)
+        self.assertTrue(all(len(b["label"].split()) <= 2
+                            for b in prod["balances"]))
+
+    def test_bran_received_adds_balance_and_history(self):
+        r = self.post("raw1", "/api/v1/bran-receipts/",
+                      {"material": "wheat", "bags": 12, "date": "2026-12-24"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertTrue(r.json()["data"]["qr_payload"])
+        # Legacy path + canonical fields also work.
+        r2 = self.post("raw1", "/api/v1/bran/receipts/",
+                       {"material_type": "maize", "qty_sacks": 3,
+                        "date": "2026-12-24"})
+        self.assertEqual(r2.status_code, 201, r2.content)
+        data = self.get("raw1", "/api/v1/custody/me/").json()["data"]
+        self.assertEqual(self.balance(data, "bran_bags", "wheat"), 12)
+        self.assertEqual(self.balance(data, "bran_bags", "maize"), 3)
+        rows = [h for h in data["history"] if h["kind"] == "bran_receipt"]
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]["resource"], "bran-receipts")
+        self.assertTrue(rows[0]["record_id"])
+        self.assertEqual(rows[0]["label"].split()[0], "Bran")
+        # Production cannot record bran received (store officer records).
+        self.assertEqual(self.post("prod1", "/api/v1/bran-receipts/",
+                                   {"material": "wheat", "bags": 1}
+                                   ).status_code, 403)
+
+    def test_milling_history_opens_receipt_detail(self):
+        ProductionHolding.objects.create(officer=self.prod, material="wheat",
+                                         bags=5)
+        r = self.post("prod1", "/api/v1/milling-records/",
+                      {"material": "wheat", "shift": "morning", "bags": 5,
+                       "powder_kg": "415", "date": "2026-12-24"})
+        self.assertEqual(r.status_code, 201, r.content)
+        mid = r.json()["data"]["id"]
+        data = self.get("prod1", "/api/v1/custody/me/").json()["data"]
+        rows = [h for h in data["history"] if h["kind"] == "milling"]
+        self.assertTrue(rows)
+        self.assertEqual((rows[0]["resource"], rows[0]["record_id"]),
+                         ("milling-records", mid))
+        self.assertEqual(rows[0]["label"], "Milling Wheat")
+        detail = self.get("prod1", f"/api/v1/milling-records/{mid}/")
+        self.assertEqual(detail.status_code, 200, detail.content)
+        d = detail.json()["data"]
+        self.assertEqual(d["bags"], 5)
+        self.assertTrue(d["qr_payload"].startswith("NOOR1|"))
+        # Receipt lookup returns full fields + qr.
+        rec = self.get("prod1", f"/api/v1/receipts/{d['qr_payload']}/")
+        self.assertEqual(rec.status_code, 200, rec.content)
+        rd = rec.json()["data"]
+        self.assertTrue(rd["verified"])
+        self.assertEqual(rd["fields"]["bags"], 5)
+        self.assertTrue(rd["qr_payload"])
