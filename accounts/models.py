@@ -12,6 +12,7 @@ class User(models.Model):
         ('sales_manager', 'Sales Manager'),
         ('manager', 'General Manager'),
         ('md', 'Managing Director'),
+        ('unassigned', 'Unassigned'),
     ]
 
 

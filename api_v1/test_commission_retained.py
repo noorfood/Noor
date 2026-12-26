@@ -12,7 +12,7 @@ from django.test import TestCase
 from accounts.models import User
 from api_v1.models import Notification
 from commerce.models import MoneyHandover, ReportedSale
-from pricing.models import CommissionConfig, SalesTarget
+from pricing.models import CommissionConfig, PriceConfig, SalesTarget
 from sales.models import DirectSalePayment
 
 PW = "DemoPass123!"
@@ -40,6 +40,18 @@ class RetainedCommissionTests(TestCase):
             channel="sales_team", material_type="maize", product_size="10kg",
             commission_pct=Decimal("10"), effective_from="2026-12-01",
             created_by=self.md)
+        # MD-set direct/company price (owner 2026-12-26: locked).
+        PriceConfig.objects.create(
+            channel="company", material_type="maize", product_size="10kg",
+            price_per_unit=Decimal("7500"), effective_from="2026-12-01",
+            created_by=self.md)
+        # Stage 2: opening packs so sales pass the balance block.
+        from bag_stock.models import SalesManagerStock as _SMS
+        for _u in (self.sm, self.gm):
+            for _m in ("maize", "wheat"):
+                _SMS.objects.update_or_create(
+                    officer=_u, material=_m, pack_size_kg=10,
+                    defaults={"packs": 10000})
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -95,7 +107,7 @@ class RetainedCommissionTests(TestCase):
 
     def test_direct_sale_has_no_commission(self):
         # Owner 2026-12-25: direct sales have NO commission even though an
-        # SM commission config exists; GM unit_price is independent.
+        # SM commission config exists; price is the MD company price.
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "maize", "product_size": "10kg",
                        "qty_sold": 2, "unit_price": "7500",
@@ -184,6 +196,12 @@ class RetainedCommissionTests(TestCase):
 
     def test_over_expected_flagged(self):
         self.sell()
+        # Stage 2: sending more than held is blocked; opening money
+        # makes the 9,000 held while expected stays 8,100 (over flag).
+        from api_v1.models import OpeningBalance as _OB
+        _OB.objects.create(staff_id=self.sm.pk, balance_type="money",
+            material="", quantity=900, delta=900,
+            entered_by_id=self.md.pk)
         r = self.post("sm1", "/api/v1/money-handovers/",
                       {"recipient": self.gm.pk, "route": "sales_to_gm",
                        "method": "transfer", "amount": "9000",

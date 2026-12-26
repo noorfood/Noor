@@ -493,7 +493,20 @@ class FcmPushTransport:
                 raw = resp.read() or b"{}"
                 status = getattr(resp, "status", 200)
         except urllib.error.HTTPError as exc:
-            raise PushDeliveryError(f"FCM rejected the message (HTTP {exc.code}).") from exc
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "ignore")[:500]
+            except Exception:
+                pass
+            err_obj = PushDeliveryError(
+                f"FCM rejected the message (HTTP {exc.code}).")
+            # Dead token: app uninstalled / token rotated. Caller
+            # deactivates the device so it is never pushed again.
+            err_obj.dead_token = exc.code in (400, 404) and any(
+                marker in detail for marker in
+                ("UNREGISTERED", "INVALID_ARGUMENT", "NotRegistered",
+                 "InvalidRegistration"))
+            raise err_obj from exc
         except (urllib.error.URLError, OSError) as exc:
             raise PushDeliveryError("FCM could not be reached.") from exc
         if status >= 300:

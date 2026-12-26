@@ -37,6 +37,31 @@ class RoleEnforcementTests(TestCase):
         self.sm = make_user("sm1", "sales_manager")
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+        # Stage 2 opening stock fixture.
+        from bag_stock.models import (BagPosition as _BP,
+            FinishedProductionStock as _FPS, FinishedStoreStock as _FSS,
+            SalesManagerStock as _SMS)
+        from api_v1.models import OpeningBalance as _OB
+        for _m in ("maize", "wheat"):
+            for _loc in ("raw_store", "clean_store", "cleaning"):
+                _BP.objects.update_or_create(material=_m, location=_loc,
+                                             defaults={"bags": 10000})
+            _FSS.objects.update_or_create(material=_m, pack_size_kg=10,
+                                          defaults={"packs": 10000})
+            _OB.objects.create(
+                staff_id=getattr(self, "raw", self.md).pk,
+                balance_type="bran_bags", material=_m, quantity=10000,
+                delta=10000, entered_by_id=self.md.pk)
+            for _u in (getattr(self, "sm", None), getattr(self, "gm", None),
+                       getattr(self, "sm2", None)):
+                if _u is not None:
+                    _SMS.objects.update_or_create(officer=_u, material=_m,
+                        pack_size_kg=10, defaults={"packs": 10000})
+            if getattr(self, "prod", None) is not None:
+                _FPS.objects.update_or_create(officer=self.prod,
+                    material=_m, pack_size_kg=10,
+                    defaults={"packs": 10000})
+
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -158,7 +183,10 @@ class RoleEnforcementTests(TestCase):
         self.assertEqual(r.status_code, 403, r.content)
 
     def test_notification_body_has_no_raw_api_reference(self):
+        # Stage 3: staff_changed goes to the person changed (receiver),
+        # never self-notifies the MD actor.
         rows = notify_event("staff_changed", actor=self.md, sender=self.md,
+                            receiver=self.prod,
                             reference=f"api:staff:{self.prod.pk}")
         self.assertTrue(rows)
         for row in rows:
@@ -170,8 +198,10 @@ class RoleEnforcementTests(TestCase):
         # Even a caller-supplied body carrying raw code is cleaned.
         rows = notify_event(
             "staff_changed", actor=self.md, sender=self.md,
+            receiver=self.prod,
             reference="api:staff:99", dedupe_suffix="x",
             body="A staff record changed. Reference: api:staff:99.")
+        self.assertTrue(rows)
         for row in rows:
             self.assertNotIn("api:", row.body)
         self.assertFalse(Notification.objects.filter(body__contains="api:").exists())

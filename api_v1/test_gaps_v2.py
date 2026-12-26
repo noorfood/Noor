@@ -34,6 +34,43 @@ class GapTests(TestCase):
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
 
+    def seed_stage2(self):
+        """Opening stock for Stage 2 balance block (test fixture)."""
+        from decimal import Decimal as _D
+        from bag_stock.models import (BagPosition as _BP,
+            FinishedProductionStock as _FPS, FinishedStoreStock as _FSS,
+            PowderHolding as _PH, ProductionHolding as _PRH,
+            SalesManagerStock as _SMS)
+        from api_v1.models import OpeningBalance as _OB
+        for _m in ("maize", "wheat"):
+            for _loc in ("raw_store", "clean_store", "cleaning"):
+                _BP.objects.update_or_create(material=_m, location=_loc,
+                                             defaults={"bags": 10000})
+            _FSS.objects.update_or_create(material=_m, pack_size_kg=10,
+                                          defaults={"packs": 10000})
+            _OB.objects.create(
+                staff_id=getattr(self, "raw", self.md).pk,
+                balance_type="bran_bags", material=_m, quantity=10000,
+                delta=10000, entered_by_id=self.md.pk)
+            for _u in (getattr(self, "sm", None), getattr(self, "gm", None)):
+                if _u is not None:
+                    _SMS.objects.update_or_create(
+                        officer=_u, material=_m, pack_size_kg=10,
+                        defaults={"packs": 10000})
+            if getattr(self, "prod", None) is not None:
+                _PRH.objects.update_or_create(officer=self.prod,
+                    material=_m, defaults={"bags": 10000})
+                _PH.objects.update_or_create(officer=self.prod,
+                    material=_m, defaults={"kg": _D("1000000")})
+                _FPS.objects.update_or_create(officer=self.prod,
+                    material=_m, pack_size_kg=10,
+                    defaults={"packs": 10000})
+        for _u in (getattr(self, "sm", None), getattr(self, "gm", None)):
+            if _u is not None:
+                _OB.objects.create(staff_id=_u.pk, balance_type="money",
+                    material="", quantity=10000000, delta=10000000,
+                    entered_by_id=self.md.pk)
+
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
             {"username": username, "password": PW, "device_id": f"dev-{username}"}),
@@ -67,6 +104,7 @@ class GapTests(TestCase):
 
     # G4 incoming lists/detail + G3 aggregates
     def test_incoming_handovers_and_aggregates(self):
+        self.seed_stage2()
         r = self.post("raw1", "/api/v1/production-handovers/",
                       {"material": "maize", "bags": 10, "recipient": self.prod.pk})
         self.assertEqual(r.status_code, 201, r.content)
@@ -102,6 +140,7 @@ class GapTests(TestCase):
 
     # G5 cleaning close
     def test_cleaning_close_counts_differ(self):
+        self.seed_stage2()
         r = self.post("raw1", "/api/v1/cleaning-jobs/",
                       {"material": "maize", "cleaner": "Cleaner A", "issued_bags": 10})
         jid = r.json()["data"]["id"]
@@ -118,6 +157,7 @@ class GapTests(TestCase):
 
     # G6 thread + review
     def test_thread_and_production_review(self):
+        self.seed_stage2()
         r = self.post("prod1", "/api/v1/finished-handovers/",
                       {"material": "wheat", "pack_size_kg": "10", "packs": 3,
                        "recipient": self.fin.pk})
@@ -189,6 +229,7 @@ class GapTests(TestCase):
 
     # G10 decisions + G11 follow-up
     def test_decisions_and_direct_followup(self):
+        self.seed_stage2()
         # warehouse reject (signed with password)
         wh = self.post("md1", "/api/v1/warehouses/", {"name": "Kaduna Warehouse", "state": "Kaduna"})
         self.assertEqual(wh.status_code, 201, wh.content)
@@ -210,10 +251,16 @@ class GapTests(TestCase):
         self.assertEqual(self.post("gm1", f"/api/v1/warehouse-deliveries/{did2}/verify/",
                                    {"decision": "rejected", "password": PW}).status_code, 422)
         # direct sale confirm + follow-up payment parent bug
+        # MD-set company price locked (owner 2026-12-26).
+        from pricing.models import PriceConfig
+        PriceConfig.objects.create(
+            channel="company", material_type="maize", product_size="10kg",
+            price_per_unit="5000", effective_from="2026-01-01",
+            created_by=self.md)
         r = self.post("gm1", "/api/v1/direct-sales/",
-                      {"material_type": "maize", "qty_sold": 2, "unit_price": "5000",
-                       "total_sale_value": "10000", "payment_type": "partial",
-                       "balance": "4000", "buyer_name": "Buyer A"})
+                      {"material_type": "maize", "qty_sold": 2,
+                       "buyer_name": "Buyer A", "amount_paid": "6000",
+                       "payment_method": "transfer"})
         self.assertEqual(r.status_code, 201, r.content)
         dsid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/direct-sales/{dsid}/payments/",
@@ -245,6 +292,7 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["data"]["status"], "resolved")
 
     def test_money_handover_confirm_on_full_receipt(self):
+        self.seed_stage2()
         r = self.post("sm1", "/api/v1/money-handovers/",
                       {"recipient": self.gm.pk, "route": "sales_to_gm",
                        "method": "transfer", "amount": "10000"})
@@ -288,6 +336,7 @@ class GapTests(TestCase):
 
     # G13 attachment download, QR bound, exports
     def test_attachment_qr_exports(self):
+        self.seed_stage2()
         f = SimpleUploadedFile("proof.jpg", b"\xff\xd8\xff\xe0fakejpeg",
                                content_type="image/jpeg")
         r = self.client.post("/api/v1/attachments/", {"file": f}, **self.hdr("sm1"))
@@ -322,6 +371,7 @@ class GapTests(TestCase):
 
     # G14 preferences, updates, master data, must_change, credit limit
     def test_g14_misc(self):
+        self.seed_stage2()
         r = self.client.put("/api/v1/notifications/preferences/",
                             data=json.dumps({"preferences": {"sales": False}}),
                             content_type="application/json", **self.hdr("sm1"))
@@ -343,16 +393,20 @@ class GapTests(TestCase):
                        "customer_id": cid, "credit_amount": "6000"})
         self.assertEqual(r.status_code, 422, r.content)
         self.assertEqual(r.json()["code"], "credit_limit_exceeded")
-        # master-data create/update (MD only, owner 2026-12-25)
+        # master-data create/update (products/pack-sizes MD only;
+        # operational names owning role, owner 2026-12-26)
         for path in ("cleaners", "suppliers", "machines", "products", "pack-sizes"):
             r = self.post("md1", f"/api/v1/{path}/", {"name": f"Test {path}"})
             self.assertEqual(r.status_code, 201, (path, r.content))
             rid = r.json()["data"]["id"]
+            # GM oversight may edit operational names; products/pack-sizes
+            # stay MD-only.
             self.assertEqual(self.client.patch(
                 f"/api/v1/{path}/{rid}/",
                 data=json.dumps({"name": "GM rename"}),
                 content_type="application/json",
-                **self.hdr("gm1")).status_code, 403)
+                **self.hdr("gm1")).status_code,
+                403 if path in ("products", "pack-sizes") else 200)
             r = self.client.patch(f"/api/v1/{path}/{rid}/",
                                   data=json.dumps({"name": f"Renamed {path}"}),
                                   content_type="application/json", **self.hdr("md1"))
@@ -368,7 +422,7 @@ class GapTests(TestCase):
                               content_type="application/json", **self.hdr("sm1"))
         self.assertEqual(r.json()["data"]["status"], "inactive")
         self.assertEqual(self.post("gm1", "/api/v1/warehouses/",
-                                   {"name": "GM Warehouse"}).status_code, 403)
+                                   {"name": "GM Warehouse"}).status_code, 201)
         wh = self.post("md1", "/api/v1/warehouses/", {"name": "Zamfara Warehouse"})
         wid = wh.json()["data"]["id"]
         r = self.client.patch(f"/api/v1/warehouses/{wid}/",

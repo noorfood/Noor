@@ -19,5 +19,11 @@ services:
         fromConfig: psql_neon
       - key: DJANGO_SECRET_KEY
         sync: false
+      # Push (FCM): owner sets project id + uploads service-account JSON
+      # as a Render Secret File at this path. Never commit the key.
+      - key: FCM_PROJECT_ID
+        sync: false
+      - key: FCM_SERVICE_ACCOUNT_FILE
+        value: /etc/secrets/fcm-service-account.json
 # Manual migrate gate: build.sh never migrates. See docs/RUNBOOK_DEPLOY.md.
 # Keep old Neon rollback branch. Never delete it.

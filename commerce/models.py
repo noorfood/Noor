@@ -68,7 +68,10 @@ class MoneyHandover(models.Model):
     amount=models.DecimalField(max_digits=14,decimal_places=2)
     reference=models.CharField(max_length=150,blank=True)
     note=models.CharField(max_length=500,blank=True)
-    status=models.CharField(max_length=12,choices=[('pending','Waiting'),('confirmed','Confirmed'),('review','Needs review')],default='pending')
+    status=models.CharField(max_length=20,choices=[('pending','Pending'),('confirmed','Confirmed'),('review','Needs review'),('returned','Returned'),('returned_confirmed','Return confirmed')],default='pending')
+    return_confirmed_qty=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
+    return_confirmed_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='money_handover_return_confirmed')
+    return_confirmed_at=models.DateTimeField(null=True,blank=True)
     created_at=models.DateTimeField(auto_now_add=True)
     decided_at=models.DateTimeField(null=True,blank=True)
     decided_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='money_handover_decisions')
@@ -87,14 +90,16 @@ class MoneyHandover(models.Model):
             models.CheckConstraint(condition=~Q(sender=models.F('recipient')),name='money_handover_distinct_people'),
             models.CheckConstraint(condition=Q(method__in=['cash','transfer']),name='money_handover_method_valid'),
             models.CheckConstraint(condition=Q(route__in=['sales_to_gm','gm_to_md']),name='money_handover_route_valid'),
-            models.CheckConstraint(condition=(Q(status='pending',decided_at__isnull=True,decided_by__isnull=True)|Q(status__in=['review','confirmed'],decided_at__isnull=False,decided_by__isnull=False)),name='money_handover_decision_consistent'),
+            models.CheckConstraint(condition=(Q(status='pending',decided_at__isnull=True,decided_by__isnull=True)|Q(status__in=['review','confirmed','returned','returned_confirmed'],decided_at__isnull=False,decided_by__isnull=False)),name='money_handover_decision_consistent'),
         ]
     def expected_outstanding_before(self):
         from decimal import Decimal
         expected=ReportedSale.objects.filter(recorded_by_id=self.sender_id).aggregate(n=models.Sum('expected_company_amount'))['n'] or Decimal('0')
-        sent=MoneyHandover.objects.filter(sender_id=self.sender_id,route='sales_to_gm').exclude(status='review')
-        if self.pk:sent=sent.exclude(pk=self.pk)
-        sent_total=sent.aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
+        # Owner 2026-12-26: sending only queues the handover; money stays
+        # with the sender until the receiver accepts (records a receipt).
+        receipts=MoneyHandoverReceipt.objects.filter(handover__sender_id=self.sender_id,handover__route='sales_to_gm')
+        if self.pk:receipts=receipts.exclude(handover_id=self.pk)
+        sent_total=receipts.aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
         return expected-sent_total
     def evaluate_confirmation(self,received_total):
         """Flag received vs expected snapshot. Returns flag or ''."""
@@ -105,7 +110,7 @@ class MoneyHandover(models.Model):
         self.confirmation_flag='exact' if self.variance_amount==0 else 'shortfall' if self.variance_amount<0 else 'over'
         return self.confirmation_flag
     def save(self,*args,**kwargs):
-        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag'}):raise ValueError('Handover details cannot be edited.')
+        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag','return_confirmed_qty','return_confirmed_by','return_confirmed_at'}):raise ValueError('Handover details cannot be edited.')
         if not self.pk and self.route=='sales_to_gm' and self.expected_amount is None:
             from decimal import Decimal
             self.expected_amount=self.expected_outstanding_before().quantize(Decimal('0.01'))

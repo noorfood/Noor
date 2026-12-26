@@ -32,6 +32,8 @@ REQUIRED_EVENTS = [
     "direct_sale_money_confirmed", "warehouse_waiting_verification",
     "warehouse_verified", "warehouse_not_verified",
     "cleaning_return_waiting", "cleaning_count_difference", "bran_event",
+    "bran_confirm_needed", "bran_decided", "handover_returned",
+    "money_returned",
     "stock_warning", "production_recorded", "finished_recorded",
     "returns_waiting", "damaged_decision_needed", "team_event",
     "target_progress", "target_reached", "commission_statement_ready",
@@ -80,15 +82,15 @@ class MatrixTests(TestCase):
                                      for c in entry["title"] + entry["body"]))
 
     def test_md_gets_config_review_and_confirmed_money(self):
-        for event in ("config_changed", "needs_review", "money_confirmed",
+        for event in ("needs_review",
                       "correction_requested", "handover_disputed",
                       "money_disputed", "credit_override_requested",
                       "damaged_decision_needed", "expense_approval_needed",
-                      "staff_changed", "merge_suggestion",
+                      "merge_suggestion",
                       "security_alert"):
             self.assertIn("md", MATRIX[event]["recipients"], event)
             self.assertTrue(MATRIX[event]["critical"], event)
-        # Backup goes to MD/GM but stays preference-disableable.
+        # Backup goes to MD but stays preference-disableable.
         for event in ("backup_due", "backup_result"):
             self.assertIn("md", MATRIX[event]["recipients"], event)
             self.assertFalse(MATRIX[event]["critical"], event)
@@ -98,8 +100,7 @@ class MatrixTests(TestCase):
         self.assertEqual(MATRIX["cleaning_return_waiting"]["recipients"],
                          ["receiver"])
         self.assertEqual(MATRIX["handover_accepted"]["recipients"], ["sender"])
-        self.assertIn("receiver", MATRIX["money_waiting"]["recipients"])
-        self.assertIn("gm", MATRIX["money_waiting"]["recipients"])
+        self.assertEqual(MATRIX["money_waiting"]["recipients"], ["receiver"])
         self.assertIn("gm", MATRIX["warehouse_waiting_verification"]["recipients"])
         self.assertIn("gm", MATRIX["daily_cash_reminder"]["recipients"])
         self.assertIn("gm", MATRIX["discrepancy"]["recipients"])
@@ -141,8 +142,7 @@ class NotifyEventTests(TestCase):
     def test_sender_outcome_and_md_confirmed_money_no_unrelated(self):
         rows = notify_event("money_confirmed", sender=self.sender,
                             reference="MNY-1", transport=FakePushTransport())
-        self.assertEqual({r.user_id for r in rows},
-                         {self.sender.pk, self.md.pk})
+        self.assertEqual({r.user_id for r in rows}, {self.sender.pk})
         self.assertFalse(Notification.objects.filter(
             user_id__in=[self.gm.pk, self.sales_mgr.pk,
                          self.production.pk]).exists())
@@ -152,9 +152,10 @@ class NotifyEventTests(TestCase):
             user_id=self.md.pk, category="config", enabled=False)
         NotificationPreference.objects.create(
             user_id=self.gm.pk, category="config", enabled=False)
+        # Owner rule: config changes are FYI, never notified.
         rows = notify_event("config_changed", actor=self.gm,
                             reference="price-1", transport=FakePushTransport())
-        self.assertEqual({r.user_id for r in rows}, {self.md.pk, self.gm.pk})
+        self.assertEqual(rows, [])
 
     def test_non_critical_preference_skips_but_confirm_cannot_disable(self):
         # Waiting-confirm is critical: preference cannot mute it.
@@ -166,7 +167,7 @@ class NotifyEventTests(TestCase):
         # Non-critical stock category can be muted.
         NotificationPreference.objects.create(
             user_id=self.receiver.pk, category="stock", enabled=False)
-        rows = notify_event("bran_event", receiver=self.receiver,
+        rows = notify_event("bran_decided", receiver=self.receiver,
                             reference="BRN-1", transport=FakePushTransport())
         self.assertNotIn(self.receiver.pk, [r.user_id for r in rows])
 
@@ -210,7 +211,7 @@ class NotifyEventTests(TestCase):
             body="Secret Name paid 50000.",
             payload={"amount": 50000, "name": "Secret Name"},
             deep_link="noor://money/MNY-9", transport=fake)
-        self.assertEqual(len(fake.sent), 2)  # sender + MD
+        self.assertEqual(len(fake.sent), 1)  # sender only
         for sent in fake.sent:
             self.assertEqual(sent["title"], MATRIX["money_confirmed"]["title"])
             self.assertEqual(sent["body"], MATRIX["money_confirmed"]["body"])
@@ -218,7 +219,8 @@ class NotifyEventTests(TestCase):
             self.assertNotIn("Secret", sent["title"] + sent["body"])
             self.assertEqual(set(sent["data"]), {
                 "event", "kind", "reference", "screen", "deep_link",
-                "notification_id", "title", "body"})
+                "notification_id", "resource", "record_id", "action",
+                "title", "body"})
             # Data title/body are the generic matrix text too (foreground
             # display), never the caller's amount/name text.
             self.assertEqual(sent["data"]["title"],
@@ -233,7 +235,8 @@ class NotifyEventTests(TestCase):
             self.assertEqual(sent["data"]["deep_link"], "noor://money/MNY-9")
         # In-app row keeps caller text + payload for the authenticated app.
         row = [r for r in rows if r.user_id == self.sender.pk][0]
-        self.assertEqual(row.payload, {"amount": 50000, "name": "Secret Name"})
+        self.assertEqual(row.payload, {"amount": 50000, "name": "Secret Name",
+                                       "action": "money_confirmed"})
         self.assertIn("50000", row.body)
 
     @override_settings(NOOR_PUSH_TRANSPORT=None)
@@ -286,10 +289,10 @@ class NotifyEventTests(TestCase):
 
     def test_notify_user_and_notify_roles_are_targeted(self):
         fake = FakePushTransport()
-        rows = notify_user(self.receiver, "config_changed",
+        rows = notify_user(self.receiver, "needs_review",
                            reference="cfg-3", transport=fake)
         self.assertEqual([r.user_id for r in rows], [self.receiver.pk])
-        rows = notify_roles(["md"], "config_changed", reference="cfg-4",
+        rows = notify_roles(["md"], "needs_review", reference="cfg-4",
                             transport=fake)
         self.assertEqual([r.user_id for r in rows], [self.md.pk])
 

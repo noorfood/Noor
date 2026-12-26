@@ -27,6 +27,10 @@ def can(role, method, path):
         return False
     if ep.get("public"):
         return True
+    # Owner 2026-12-27: production has nothing to do with bran.
+    if role == "production" and ("bran" in path
+                                 or "bran" in str(ep.get("resource") or "")):
+        return False
     if role in ep["roles"]:
         return True
     # MD view-as / another staff member's custody is MD-only: GM oversight

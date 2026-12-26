@@ -181,6 +181,12 @@ class WarehouseDelivery(models.Model):
         max_length=200, help_text='Name of the person receiving the goods',
     )
     supply_to_phone = models.CharField(max_length=20, help_text='Receiver phone number')
+    # Owner 2026-12-26: warehouse delivery records who drove the goods
+    # and which warehouse/state they are going to.
+    driver_name = models.CharField(max_length=200, blank=True)
+    driver_phone = models.CharField(max_length=20, blank=True)
+    state = models.CharField(max_length=100, blank=True,
+                             help_text='State the warehouse is in')
     quantity = models.PositiveIntegerField(help_text='Number of 10kg sacks')
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES, default='maize')
     product_size = models.CharField(max_length=5, choices=PRODUCT_SIZE_CHOICES, default='10kg')

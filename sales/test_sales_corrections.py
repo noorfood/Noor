@@ -61,8 +61,7 @@ class SalesCorrectionTests(TestCase):
             self.req()
         with self.assertRaises(ValidationError):
             decide_sales_correction(actor=self.users['gm'], correction_id=c.pk, decision='approved', note='x')
-        with self.assertRaises(ValidationError):
-            decide_sales_correction(actor=self.users['md'], correction_id=c.pk, decision='approved', note='')
-        decide_sales_correction(actor=self.users['md'], correction_id=c.pk, decision='approved', note='Checked')
+        # Decision note optional (owner 2026-12-26: note optional everywhere).
+        decide_sales_correction(actor=self.users['md'], correction_id=c.pk, decision='approved', note='')
         with self.assertRaises(ValidationError):
             decide_sales_correction(actor=self.users['md'], correction_id=c.pk, decision='approved', note='Again')

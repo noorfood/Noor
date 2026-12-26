@@ -188,8 +188,12 @@ def warehouse_reject(request, user, role, data, pid):
     if obj.status != "pending":
         return err(409, "invalid_transition", f"Delivery is already {obj.status}.",
                    {"current_status": [obj.status]})
+    if not str(data.get("reason") or data.get("note") or "").strip():
+        return err(422, "reason_required",
+                   "Write the reason for rejecting.",
+                   {"reason": ["Reason is required."]})
     obj.status = "rejected"; obj.confirmed_at = timezone.now()
-    obj.confirm_note = str(data.get("note") or data.get("reason") or "")[:2000]
+    obj.confirm_note = str(data.get("reason") or data.get("note") or "")[:2000]
     obj.confirmed_by_name = getattr(user, "full_name", "") or ""
     obj.save(update_fields=["status", "confirmed_at", "confirm_note", "confirmed_by_name"])
     sender = A.user_model().objects.filter(pk=obj.recorded_by_id).first()
@@ -241,7 +245,7 @@ def expense_decision(user, role, data, pid, approve):
     obj.decision_note = str(data.get("note") or "")[:300]
     obj.save(update_fields=["status", "decided_by", "decided_at", "decision_note"])
     sender = A.user_model().objects.filter(pk=obj.recorded_by_id).first()
-    _notify("expense_approval_needed", actor=user, sender=sender, receiver=sender,
+    _notify("expense_decided", actor=user, sender=sender, receiver=sender,
             extra_users=(sender,) if sender else (),
             reference=f"api:expenses:{obj.pk}", dedupe_suffix=f"decision:{obj.status}",
             payload={"resource": "expenses", "decision": obj.status})
@@ -282,16 +286,39 @@ def money_confirm(user, role, data, pid):
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Money handover not found.")
-    if obj.recipient_id != user.pk and role != "md":
+    if obj.recipient_id != user.pk:
+        # Owner 2026-12-26: only the named receiver accepts money.
         return err(403, "wrong_receiver", "Only the named receiver can confirm this money.")
     received = money_received_total(obj.pk)
     if obj.status == "confirmed":
-        return ok({**serialize(obj, role), "received_total": format(received.quantize(Decimal("0.01")), "f")})
+        return ok({**serialize(obj, role, user=user), "received_total": format(received.quantize(Decimal("0.01")), "f")})
+    if obj.status in ("returned", "returned_confirmed"):
+        return err(409, "invalid_transition", "This money was returned.",
+                   {"current_status": [obj.status]})
+    # Stage 4: confirm is the receiver accepting -- it records the
+    # receipt itself (amount given, else the full remaining amount),
+    # so the app need not call receipts/ first. Partial confirm
+    # records a part receipt and stays pending for the rest.
+    _remaining = _dec(obj.amount) - received
+    _amt_raw = data.get("amount", data.get("received_amount",
+                        data.get("amount_received")))
+    try:
+        _amt = _dec(_amt_raw) if _amt_raw not in (None, "") else _remaining
+    except Exception:
+        _amt = None
+    if _amt is None or _amt <= 0 or _amt > _remaining:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"amount": ["Enter an amount up to the amount sent."]})
+    Receipt = _model("commerce.MoneyHandoverReceipt")
+    Receipt.objects.create(handover_id=obj.pk, amount=_amt,
+                           actor_id=user.pk,
+                           note=str(data.get("note") or "")[:500])
+    received = money_received_total(obj.pk)
     if received < _dec(obj.amount):
-        return err(409, "invalid_transition",
-                   "Receipts do not yet cover the full amount sent.",
-                   {"current_status": [obj.status], "received_total": [format(received.quantize(Decimal("0.01")), "f")],
-                    "amount": [format(_dec(obj.amount), "f")]})
+        return ok({**serialize(obj, role, user=user),
+                   "received_total": format(received.quantize(Decimal("0.01")), "f"),
+                   "remaining_amount": format((_dec(obj.amount)-received).quantize(Decimal("0.01")), "f"),
+                   "confirmation_flag": obj.confirmation_flag})
     obj.status = "confirmed"; obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
     flag = obj.evaluate_confirmation(received)
     obj.save(update_fields=["status", "reason", "decided_by", "decided_at",
@@ -306,7 +333,7 @@ def money_confirm(user, role, data, pid):
                          "confirmation_flag": "shortfall",
                          "expected_amount": str(obj.expected_amount),
                          "received_total": str(received)})
-    return ok({**serialize(obj, role),
+    return ok({**serialize(obj, role, user=user),
                "received_total": format(received.quantize(Decimal("0.01")), "f"),
                "expected_amount": format(obj.expected_amount, "f")
                if obj.expected_amount is not None else None,
@@ -339,6 +366,17 @@ def staff_edit(user, role, data, pid):
                    {"sales_user_type": ["Use promoter or driver."]})
     if getattr(u, "is_last_active_md", False) and data.get("role") and data["role"] != "md":
         return err(409, "last_md", "This is the last active MD account. Create another MD first.")
+    # Role/store changes go through counted role management, never a
+    # direct edit. Name/notes edits remain allowed.
+    from .role_management import holder_role as _hr, normalize_role as _nr
+    _new_role = _nr(data.get("role"), data.get("store_type")) if data.get("role") else None
+    if data.get("role") and _new_role != _hr(u):
+        return err(409, "role_change_required",
+                   "Use a counted role change to change this staff "
+                   "member's role.")
+    if "store_type" in data and (data.get("store_type") or None) != (u.store_type or None):
+        return err(409, "role_change_required",
+                   "Use a counted role change to change the store role.")
     if data.get("username") and data["username"] != u.username and \
             User.objects.filter(username=data["username"]).exists():
         return err(409, "username_taken", "Username already exists.")
@@ -363,6 +401,12 @@ def staff_delete(user, role, data, pid):
         return err(409, "invalid_transition", "You cannot delete your own account.")
     if getattr(u, "is_last_active_md", False):
         return err(409, "last_md", "This is the last active MD account. Create another MD first.")
+    from .role_management import holder_role as _hr2
+    if _hr2(u):
+        return err(409, "role_change_required",
+                   "This staff member holds a permanent role. Remove "
+                   "them through a counted role change; their records "
+                   "remain.")
     blockers = {}
     for model in apps.get_models():
         if model is User:
@@ -431,13 +475,18 @@ _RECEIPT_MODELS = [
 ]
 
 
-def _receipt_out(obj, reference, status, quantity, date, verified):
+def _receipt_out(obj, reference, status, quantity, date, verified, full=True):
     from .qr import payload_for_obj
     from .serializers import serialize
     out = {"reference": reference, "status": status, "quantity": quantity,
            "date": date.isoformat() if hasattr(date, "isoformat") else date,
-           "verified": verified, "qr_payload": payload_for_obj(obj),
-           "record_id": getattr(obj, "pk", None)}
+           "verified": verified}
+    if not full:
+        # Public (unauthenticated) lookup: never leak record fields or a
+        # genuine signed qr_payload for a guessed/typed reference.
+        return out
+    out["qr_payload"] = payload_for_obj(obj)
+    out["record_id"] = getattr(obj, "pk", None)
     try:
         out["fields"] = serialize(obj)
     except Exception:
@@ -445,7 +494,7 @@ def _receipt_out(obj, reference, status, quantity, date, verified):
     return out
 
 
-def receipt_lookup(code):
+def receipt_lookup(code, full=True):
     """Signed QR payload first, then generic records, then synthesized
     <XXX>-<id> bound references (typed by hand). Returns "invalid" for a
     Noor-looking QR payload whose signature fails."""
@@ -461,21 +510,21 @@ def receipt_lookup(code):
             p = rec.payload or {}
             return _receipt_out(rec, rec.reference, rec.status,
                                 p.get("quantity") or p.get("qty"),
-                                p.get("date") or rec.created_at.date(), True)
+                                p.get("date") or rec.created_at.date(), True, full=full)
         if subject.startswith("m:"):
             label, _, pk = subject[2:].rpartition(":")
             model = _model(label)
             obj = model.objects.filter(pk=pk).first() if model else None
             if obj is None:
                 return None
-            return _bound_receipt(obj, verified=True)
+            return _bound_receipt(obj, verified=True, full=full)
         return "invalid"
     rec = ApiRecord.objects.filter(reference=code).first()
     if rec:
         p = rec.payload or {}
         return _receipt_out(rec, rec.reference, rec.status,
                             p.get("quantity") or p.get("qty"),
-                            p.get("date") or rec.created_at.date(), False)
+                            p.get("date") or rec.created_at.date(), False, full=full)
     m = re.fullmatch(r"([A-Z]{3})-(\d+)", str(code or "").strip().upper())
     if not m:
         return None
@@ -487,11 +536,11 @@ def receipt_lookup(code):
         obj = model.objects.filter(pk=pk).first()
         if obj is None:
             continue
-        return _bound_receipt(obj, verified=False)
+        return _bound_receipt(obj, verified=False, full=full)
     return None
 
 
-def _bound_receipt(obj, verified):
+def _bound_receipt(obj, verified, full=True):
     qty = None
     for f in ("packs", "bags", "quantity", "num_bags", "qty_sold", "qty_given",
               "issued_bags", "qty_sacks"):
@@ -504,7 +553,7 @@ def _bound_receipt(obj, verified):
                  or getattr(obj, "reference_no", None)
                  or f"{obj.__class__.__name__[:3].upper()}-{obj.pk}")
     return _receipt_out(obj, reference, getattr(obj, "status", "recorded"),
-                        qty, d, verified)
+                        qty, d, verified, full=full)
 
 
 def build_export_csv(report, params):
@@ -696,6 +745,27 @@ def handle_v2(request, ep, user, role, params, data):
         return sales_dispute_resolve(request, user, role, data, pid)
     if path == "/api/v1/money-handovers/{id}/confirm/":
         return money_confirm(user, role, data, pid)
+    if path == "/api/v1/direct-sales/price/" and method == "GET":
+        # MD-set company/direct price, locked for the GM form.
+        from datetime import date as _date
+        material = str(request.GET.get("material") or
+                       request.GET.get("material_type") or "").lower()
+        size = str(request.GET.get("product_size") or "10kg").lower()
+        if size in ("10", "10.0"):
+            size = "10kg"
+        elif size in ("1", "1.0"):
+            size = "1kg"
+        PriceConfig = _model("pricing.PriceConfig")
+        prices = {}
+        mats = [material] if material in ("wheat", "maize") else ["wheat", "maize"]
+        for mat in mats:
+            price = PriceConfig.get_active_price(
+                "company", mat, size, _date.today())
+            prices[mat] = (format(price.quantize(Decimal("0.01")), "f")
+                           if price is not None else None)
+        return ok({"channel": "company", "product_size": size,
+                   "prices": prices, "price_locked": True,
+                   "unit_price": prices.get(material) if material else None})
     if path == "/api/v1/staff/{id}/" and method in ("PATCH", "PUT", "POST"):
         return staff_edit(user, role, data, pid)
     if path == "/api/v1/staff/{id}/delete/" or \

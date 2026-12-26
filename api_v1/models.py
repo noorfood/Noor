@@ -174,7 +174,8 @@ class BranCollection(models.Model):
     bags = models.PositiveIntegerField()
     status = models.CharField(max_length=16, default="pending_gm",
         choices=[("pending_gm", "Waiting GM confirmation"),
-                 ("confirmed", "Confirmed")])
+                 ("confirmed", "Confirmed"),
+                 ("rejected", "Rejected")])
     recorded_by_id = models.IntegerField(db_index=True)
     confirmed_by_id = models.IntegerField(null=True, blank=True)
     confirmed_at = models.DateTimeField(null=True, blank=True)
@@ -185,6 +186,7 @@ class BranCollection(models.Model):
     payment_method = models.CharField(max_length=10, blank=True)
     bran_sale_id = models.IntegerField(null=True, blank=True)
     over_balance = models.BooleanField(default=False)
+    rejection_reason = models.CharField(max_length=500, blank=True)
     note = models.CharField(max_length=500, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -219,3 +221,156 @@ class RecordCorrection(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     class Meta:
         ordering = ["-id"]
+
+
+class OpeningBalance(models.Model):
+    """MD-entered opening custody baseline (Stage 2, owner 2026-12-26).
+
+    Sets a staff member's balance for one material/type so legitimate
+    stock can move under the block-over-balance rule. Signed by the MD
+    and audited. For derived balances (bran, money) `delta` is added by
+    the balance calculators; table-backed stocks are set directly.
+    """
+    staff_id = models.IntegerField(db_index=True)
+    balance_type = models.CharField(max_length=40, db_index=True)
+    material = models.CharField(max_length=10, blank=True)
+    pack_size_kg = models.DecimalField(max_digits=8, decimal_places=2,
+                                       default=10)
+    quantity = models.DecimalField(max_digits=14, decimal_places=2)
+    delta = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    entered_by_id = models.IntegerField(db_index=True)
+    note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-id"]
+
+
+PERMANENT_ROLES = [
+    ("raw_store", "Procurement Officer"),
+    ("production", "Production Officer"),
+    ("finished_store", "Finished Goods Store Officer"),
+    ("sales_manager", "Sales Manager"),
+    ("gm", "General Manager (GM)"),
+    ("md", "Managing Director (MD)"),
+]
+
+
+class PermanentRole(models.Model):
+    """The six factory roles. They are permanent and cannot be deleted."""
+    code = models.CharField(max_length=40, unique=True, choices=PERMANENT_ROLES)
+    title = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def delete(self, *args, **kwargs):
+        raise models.ProtectedError(
+            "Permanent roles cannot be deleted.", [self])
+
+    class Meta:
+        ordering = ["id"]
+
+
+class RoleChangeRequest(models.Model):
+    """MD-requested role change gated by a GM/MD stock-and-cash count."""
+    ACTIONS = [
+        ("assign", "Assign role"), ("change", "Change role"),
+        ("swap", "Swap roles"), ("remove_role", "Remove from role"),
+        ("remove_staff", "Remove staff completely"),
+        ("resolve_conflict", "Resolve duplicate holders"),
+    ]
+    STATUSES = [
+        ("pending_count", "Waiting for count"),
+        ("pending_md_review", "Waiting for MD review"),
+        ("recount_requested", "Recount requested"),
+        ("approved", "Approved"), ("applied", "Applied"),
+        ("rejected", "Rejected"), ("cancelled", "Cancelled"),
+    ]
+    action = models.CharField(max_length=30, choices=ACTIONS)
+    role = models.CharField(max_length=40, choices=PERMANENT_ROLES)
+    second_role = models.CharField(max_length=40, blank=True,
+                                   choices=PERMANENT_ROLES)
+    outgoing_user_id = models.IntegerField(null=True, blank=True, db_index=True)
+    incoming_user_id = models.IntegerField(null=True, blank=True, db_index=True)
+    second_outgoing_user_id = models.IntegerField(null=True, blank=True)
+    # For change: the staff member moving is outgoing_user_id and the
+    # destination is second_role. For swap, incoming is second holder.
+    status = models.CharField(max_length=30, choices=STATUSES,
+                              default="pending_count", db_index=True)
+    requested_by_id = models.IntegerField(db_index=True)
+    count_by_id = models.IntegerField(null=True, blank=True)
+    counted_at = models.DateTimeField(null=True, blank=True)
+    decided_by_id = models.IntegerField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    reason = models.TextField(blank=True)
+    decision_note = models.TextField(blank=True)
+    expected_balances = models.JSONField(default=list)
+    differences = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
+class RoleCountLine(models.Model):
+    request = models.ForeignKey(RoleChangeRequest, on_delete=models.CASCADE,
+                                related_name="count_lines")
+    role = models.CharField(max_length=40, choices=PERMANENT_ROLES)
+    outgoing_user_id = models.IntegerField(null=True, blank=True, db_index=True)
+    balance_key = models.CharField(max_length=80)
+    balance_type = models.CharField(max_length=40, blank=True)
+    label = models.CharField(max_length=120, blank=True)
+    material = models.CharField(max_length=10, blank=True)
+    unit = models.CharField(max_length=20, blank=True)
+    pack_size_kg = models.DecimalField(max_digits=8, decimal_places=2,
+                                       default=10)
+    expected_quantity = models.DecimalField(max_digits=14, decimal_places=2,
+                                            default=0)
+    counted_quantity = models.DecimalField(max_digits=14, decimal_places=2,
+                                           null=True, blank=True)
+    difference = models.DecimalField(max_digits=14, decimal_places=2,
+                                     null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class RoleAssignment(models.Model):
+    """Role history: one row per holding (permanent or temporary cover)."""
+    role = models.CharField(max_length=40, choices=PERMANENT_ROLES,
+                            db_index=True)
+    user_id = models.IntegerField(db_index=True)
+    user_name = models.CharField(max_length=200, blank=True)
+    is_current = models.BooleanField(default=True, db_index=True)
+    is_cover = models.BooleanField(default=False, db_index=True)
+    covers_user_id = models.IntegerField(null=True, blank=True)
+    started_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    changed_by_id = models.IntegerField(null=True, blank=True)
+    changed_by_name = models.CharField(max_length=200, blank=True)
+    request = models.ForeignKey(RoleChangeRequest, null=True, blank=True,
+                                on_delete=models.SET_NULL,
+                                related_name="assignments")
+    reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-started_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["role"], condition=models.Q(
+                    is_current=True, is_cover=False),
+                name="uniq_current_permanent_role_holder"),
+            models.UniqueConstraint(
+                fields=["role"], condition=models.Q(
+                    is_current=True, is_cover=True),
+                name="uniq_current_role_cover"),
+            models.UniqueConstraint(
+                fields=["user_id"], condition=models.Q(
+                    is_current=True, is_cover=False),
+                name="uniq_current_role_per_staff"),
+        ]

@@ -58,9 +58,6 @@ def send_to_cleaner(*, key, date, material, cleaner, amount, actor):
     amount = qty(amount)
     job = CleaningJob.objects.create(request_key=key, date=date, material=material, cleaner=cleaner.strip(), issued_kg=amount, remaining_kg=amount, issued_by=actor)
     _post(material=material, source='raw_store', destination='cleaning', amount=amount, date=date, actor=actor, cleaning_job=job)
-    _notify('cleaning_return_waiting',actor=actor,sender=actor,receiver=actor,extra_roles=('raw_store',),
-            reference=f'operations:cleaning_job:{job.pk}',dedupe_suffix='waiting',
-            payload={'material':material,'amount_kg':str(amount),'cleaner':job.cleaner})
     return job
 
 @transaction.atomic

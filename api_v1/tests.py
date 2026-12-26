@@ -91,7 +91,8 @@ class ApiTests(TestCase):
                                  payload={"quantity": 3, "date": "2026-12-22", "customer": "Secret Name"})
         r = self.client.get("/api/v1/receipts/SAL-0204/")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(set(r.json()["data"]), {"reference", "status", "quantity", "date"})
+        self.assertEqual(set(r.json()["data"]), {"reference", "status", "quantity", "date", "verified"})
+        self.assertFalse(r.json()["data"]["verified"])
 
     def test_health_and_config_public(self):
         self.assertEqual(self.client.get("/health/").status_code, 200)

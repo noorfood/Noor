@@ -41,6 +41,37 @@ class HandoverRecipientTests(TestCase):
         self.sm = make_user("sm1", "sales_manager")
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+        # Stage 2 opening stock fixture.
+        from bag_stock.models import (BagPosition as _BP,
+            FinishedProductionStock as _FPS, FinishedStoreStock as _FSS,
+            SalesManagerStock as _SMS)
+        from api_v1.models import OpeningBalance as _OB
+        for _m in ("maize", "wheat"):
+            for _loc in ("raw_store", "clean_store", "cleaning"):
+                _BP.objects.update_or_create(material=_m, location=_loc,
+                                             defaults={"bags": 10000})
+            _FSS.objects.update_or_create(material=_m, pack_size_kg=10,
+                                          defaults={"packs": 10000})
+            _OB.objects.create(
+                staff_id=getattr(self, "raw", self.md).pk,
+                balance_type="bran_bags", material=_m, quantity=10000,
+                delta=10000, entered_by_id=self.md.pk)
+            for _u in (getattr(self, "sm", None), getattr(self, "gm", None),
+                       getattr(self, "sm2", None)):
+                if _u is not None:
+                    _SMS.objects.update_or_create(officer=_u, material=_m,
+                        pack_size_kg=10, defaults={"packs": 10000})
+            if _m == "maize":
+                for _u in (self.sm, self.gm):
+                    _OB.objects.create(staff_id=_u.pk,
+                        balance_type="money", material="",
+                        quantity=10000000, delta=10000000,
+                        entered_by_id=self.md.pk)
+            if getattr(self, "prod", None) is not None:
+                _FPS.objects.update_or_create(officer=self.prod,
+                    material=_m, pack_size_kg=10,
+                    defaults={"packs": 10000})
+
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -142,6 +173,11 @@ class HandoverRecipientTests(TestCase):
         self.assertEqual(MoneyHandover.objects.count(), 0)
 
     def test_direct_sale_gm_submit_only(self):
+        from pricing.models import PriceConfig
+        PriceConfig.objects.create(
+            channel="company", material_type="maize", product_size="10kg",
+            price_per_unit="7500", effective_from="2026-12-01",
+            created_by=self.md)
         body = {"material_type": "maize", "product_size": "10kg",
                 "qty_sold": 1, "unit_price": "7500", "date": "2026-12-10",
                 "buyer_name": "Walk-in"}

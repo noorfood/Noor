@@ -207,3 +207,201 @@ ENDPOINTS += [
              ["raw_store", "gm", "md"], "detail", "bran-receipts",
              "production.BranReceipt"),
 ]
+
+# ---- operational name-adding (owner 2026-12-26) ----------------------------
+# Adding a NAME (supplier/cleaner/customer/machine/warehouse) is operational
+# work for the owning role, not an MD task: the raw store officer adds
+# suppliers/cleaners, production adds machines, finished store adds
+# warehouses, raw/SM/GM add customers (bran/sale/direct sale). MD/GM keep
+# oversight. Products/pack-sizes stay MD-only master data.
+_NAME_ADD_ROLES = {
+    "suppliers": ["raw_store", "gm", "md"],
+    "cleaners": ["raw_store", "gm", "md"],
+    "customers": ["raw_store", "sales_manager", "gm", "md"],
+    "machines": ["production", "gm", "md"],
+    "warehouses": ["finished_store", "gm", "md"],
+}
+for _ep in ENDPOINTS:
+    if _ep["resource"] in _NAME_ADD_ROLES and _ep["method"] in ("POST", "PATCH"):
+        _ep["roles"] = list(_NAME_ADD_ROLES[_ep["resource"]])
+    if _ep["resource"] == "customers" and _ep["method"] == "GET":
+        _ep["roles"] = list(_NAME_ADD_ROLES["customers"])
+
+
+# ---- handover workflow (owner 2026-12-26) ----------------------------------
+# Send = pending queue only; goods/money stay with the sender until the
+# receiver accepts. Every handover type now has receiver accept +
+# reject/return (reason required) endpoints, and the receiver can list
+# and open handovers addressed to them. Finished handovers previously
+# had no accept endpoint at all (receipts child only) and a GM/MD
+# recipient could not accept sales/money handovers addressed to them.
+def _flow(method, path, group, roles, kind, resource, model=None):
+    return {"method": method, "path": path, "group": group, "roles": roles,
+            "kind": kind, "resource": resource, "model": model,
+            "public": False, "source": "handover-flow"}
+
+ENDPOINTS += [
+    _flow("POST", "/api/v1/production-handovers/{id}/reject/", "Raw store",
+          ["production"], "action", "production-handovers",
+          "bag_stock.ProductionTransfer"),
+    _flow("POST", "/api/v1/finished-handovers/{id}/accept/", "Production",
+          ["finished_store"], "action", "finished-handovers",
+          "bag_stock.FinishedHandover"),
+    _flow("POST", "/api/v1/finished-handovers/{id}/return/", "Production",
+          ["finished_store"], "action", "finished-handovers",
+          "bag_stock.FinishedHandover"),
+    _flow("POST", "/api/v1/finished-handovers/{id}/reject/", "Production",
+          ["finished_store"], "action", "finished-handovers",
+          "bag_stock.FinishedHandover"),
+    _flow("POST", "/api/v1/sales-handovers/{id}/return/", "Finished store",
+          ["sales_manager", "gm", "md"], "action", "sales-handovers",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/sales-handovers/{id}/reject/", "Finished store",
+          ["sales_manager", "gm", "md"], "action", "sales-handovers",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/money-handovers/{id}/return/", "Money",
+          ["gm", "md"], "action", "money-handovers",
+          "commerce.MoneyHandover"),
+    _flow("POST", "/api/v1/money-handovers/{id}/reject/", "Money",
+          ["gm", "md"], "action", "money-handovers",
+          "commerce.MoneyHandover"),
+    _custody("GET", "/api/v1/bran/collections/{id}/", "Bran",
+             ["raw_store", "gm", "md"], "detail", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/bran/collections/{id}/reject/", "Bran",
+             ["gm"], "action", "bran-collections", "api_v1.BranCollection"),
+    # Finished-goods store Direct Sales quick action: issue goods to the
+    # GM or MD only (owner 2026-12-26). Same handover record/accept flow
+    # as sales-handovers; the Sales Manager route is unchanged.
+    _flow("POST", "/api/v1/direct-sales-issues/", "Finished store",
+          ["finished_store"], "create", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("GET", "/api/v1/direct-sales-issues/", "Finished store",
+          ["finished_store", "gm", "md"], "list", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("GET", "/api/v1/direct-sales-issues/{id}/", "Finished store",
+          ["finished_store", "gm", "md"], "detail", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/direct-sales-issues/{id}/accept/",
+          "Finished store", ["gm", "md"], "action", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/direct-sales-issues/{id}/return/",
+          "Finished store", ["gm", "md"], "action", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/direct-sales-issues/{id}/reject/",
+          "Finished store", ["gm", "md"], "action", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    # Sender confirms the exact goods/money physically returned after
+    # the receiver rejected (owner 2026-12-26). Sender-only, returned
+    # state only; closes as returned_confirmed.
+    _flow("POST", "/api/v1/production-handovers/{id}/confirm-return/",
+          "Handovers", _ALL, "action", "production-handovers",
+          "bag_stock.ProductionTransfer"),
+    _flow("POST", "/api/v1/finished-handovers/{id}/confirm-return/",
+          "Handovers", _ALL, "action", "finished-handovers",
+          "bag_stock.FinishedHandover"),
+    _flow("POST", "/api/v1/sales-handovers/{id}/confirm-return/",
+          "Handovers", _ALL, "action", "sales-handovers",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/direct-sales-issues/{id}/confirm-return/",
+          "Handovers", _ALL, "action", "direct-sales-issues",
+          "bag_stock.SalesGoodsHandover"),
+    _flow("POST", "/api/v1/money-handovers/{id}/confirm-return/",
+          "Handovers", _ALL, "action", "money-handovers",
+          "commerce.MoneyHandover"),
+    # Receiver pending queue across every handover type.
+    _flow("GET", "/api/v1/handovers/incoming/", "Handovers", _ALL,
+          "aggregate", "handovers-incoming", None),
+    # MD-set direct-sale price (locked) for the GM direct-sale form.
+    _v2("GET", "/api/v1/direct-sales/price/", "Direct sales",
+        ["gm", "md", "finished_store"], "special", "direct-sales", None),
+    # Factory reset (owner 2026-12-26): MD wipes the database for fresh
+    # records; only the MD account survives. Confirm text + password.
+    _v2("POST", "/api/v1/factory-reset/", "MD", ["md"], "special",
+        "factory-reset", None),
+]
+for _ep in ENDPOINTS:
+    _p, _m = _ep["path"], _ep["method"]
+    # A GM/MD recipient accepts/disputes goods addressed to them.
+    if _p in ("/api/v1/sales-handovers/{id}/accept/",
+              "/api/v1/sales-handovers/{id}/dispute/"):
+        _ep["roles"] = ["sales_manager", "gm", "md"]
+    # GM/MD recipient lists sales handovers addressed to them.
+    if _p == "/api/v1/sales-handovers/" and _m == "GET":
+        _ep["roles"] = ["finished_store", "sales_manager", "gm", "md"]
+    # Money receiver (GM/MD) lists and opens handovers addressed to them.
+    if _p in ("/api/v1/money-handovers/", "/api/v1/money-handovers/{id}/") \
+            and _m == "GET":
+        _ep["roles"] = ["sales_manager", "gm", "md"]
+
+# Stage 2 (owner 2026-12-26): MD opening balances set the custody
+# baseline before the block-over-balance rule bites.
+ENDPOINTS += [
+    _custody("POST", "/api/v1/opening-balances/", "MD", ["md"], "create",
+             "opening-balances", "api_v1.OpeningBalance"),
+    _custody("GET", "/api/v1/opening-balances/", "MD", ["md"], "list",
+             "opening-balances", "api_v1.OpeningBalance"),
+]
+
+# Stage 3 owner rules (2026-12-26): MD approves expenses, never creates
+# them (GM records his own, sees only his own list). Full factory report
+# summary is MD+GM only; sales-manager keeps his own report endpoint.
+for _ep in ENDPOINTS:
+    if _ep["path"] == "/api/v1/expenses/" and _ep["method"] == "POST":
+        _ep["roles"] = ["gm"]
+    elif _ep["path"] == "/api/v1/expenses/" and _ep["method"] == "GET":
+        _ep["roles"] = ["md", "gm"]
+    elif _ep["resource"] == "reports" and \
+            _ep["path"] != "/api/v1/reports/sales-manager/":
+        _ep["roles"] = ["gm", "md"]
+
+
+# Permanent single-holder roles (owner 2026-12-26): counted role
+# changes, temporary cover, role history. Roles cannot be deleted.
+def _roles_ep(method, path, roles, kind="special", resource="roles"):
+    return {"method": method, "path": path, "group": "MD", "roles": roles,
+            "kind": kind, "resource": resource, "model": None,
+            "public": False, "source": "role-management"}
+
+ENDPOINTS += [
+    _roles_ep("GET", "/api/v1/roles/", ["gm", "md"]),
+    _roles_ep("DELETE", "/api/v1/roles/{code}/", ["md"]),
+    _roles_ep("GET", "/api/v1/roles/history/", ["gm", "md"],
+              resource="role-history"),
+    _roles_ep("POST", "/api/v1/roles/cover/", ["md"],
+              resource="role-cover"),
+    _roles_ep("POST", "/api/v1/roles/cover/{id}/end/", ["md"],
+              resource="role-cover"),
+    _roles_ep("POST", "/api/v1/role-changes/", ["md"],
+              resource="role-changes"),
+    _roles_ep("GET", "/api/v1/role-changes/", ["gm", "md"],
+              resource="role-changes"),
+    _roles_ep("GET", "/api/v1/role-changes/{id}/", ["gm", "md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-changes/{id}/count/", ["gm", "md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-changes/{id}/approve/", ["md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-changes/{id}/recount/", ["md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-changes/{id}/reject/", ["md"],
+              resource="role-changes"),
+]
+
+# Dedupe (2026-12-26): receipt-detail rows repeated three handover detail
+# endpoints already in the catalogue. First row wins for routing; roles are
+# unioned so the intended receipt readers keep access, and the schema count
+# matches the registry count.
+_seen = {}
+_deduped = []
+for _ep in ENDPOINTS:
+    _key = (_ep["method"], _ep["path"])
+    if _key in _seen:
+        _first = _seen[_key]
+        for _role in _ep["roles"]:
+            if _role not in _first["roles"]:
+                _first["roles"].append(_role)
+        continue
+    _seen[_key] = _ep
+    _deduped.append(_ep)
+ENDPOINTS = _deduped

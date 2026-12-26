@@ -59,10 +59,9 @@ def decide_sales_correction(actor, correction_id, decision, note):
         raise ValidationError('The MD who decides must not be the original recorder.')
     if decision not in ('approved', 'rejected'):
         raise ValidationError('Decision must be approved or rejected.')
-    if not (note or '').strip():
-        raise ValidationError('A decision note is required.')
+    # Owner 2026-12-26: note is optional on every form.
     correction.status = decision
-    correction.decision_note = note.strip()
+    correction.decision_note = (note or '').strip()
     correction.decided_by = actor
     correction.decided_at = timezone.now()
     correction.save()

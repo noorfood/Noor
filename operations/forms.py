@@ -75,7 +75,7 @@ class PackagingForm(BaseForm):
     powder_used_bags=forms.IntegerField(label='Powder bags used',required=False,min_value=1,max_value=2147483647,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric'}))
     packs=bags('Packs packaged')
     pack_size_kg=forms.DecimalField(label='Pack size (kg)',initial=Decimal('10'),min_value=Decimal('0.01'),max_digits=8,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
-    note=forms.CharField(label='Note to the MD (required if you used extra flour)',required=False,max_length=500,widget=forms.Textarea(attrs={'rows':2}))
+    note=forms.CharField(label='Note to the MD (optional)',required=False,max_length=500,widget=forms.Textarea(attrs={'rows':2}))
 
 
 class FinishedIssueForm(BaseForm):

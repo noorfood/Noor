@@ -62,14 +62,10 @@ def send_to_cleaner(*,key,date,material,cleaner,bags,weight_kg,actor):
     if not cleaner.strip(): raise ValidationError('Enter the cleaner’s name.')
     job=CleaningJob.objects.create(request_key=key,date=date,material=material,cleaner=cleaner.strip(),issued_bags=bags,weight_kg=measured,issued_by=actor)
     _post(material=material,source='raw_store',destination=None,bags=bags,date=date,actor=actor,kind='cleaning_issue',cleaning_job=job)
-    # Cleaner has no login: the raw store owns the waiting return.
-    _notify('cleaning_return_waiting',actor=actor,sender=actor,receiver=actor,extra_roles=('raw_store',),
-            reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix='waiting',
-            payload={'material':material,'bags':bags,'cleaner':job.cleaner})
     return job
 
 @transaction.atomic
-def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weight_kg,is_final,actor):
+def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weight_kg,is_final,actor,reason=''):
     clean_bags=count(clean_bags,allow_zero=True)
     cw,loss=weight(clean_weight_kg),weight(loss_weight_kg,allow_zero=True)
     if not isinstance(is_final, bool): raise ValidationError('Select partial or final return.')
@@ -79,31 +75,38 @@ def receive_from_cleaner(*,key,job_id,date,clean_bags,clean_weight_kg,loss_weigh
     if date<job.date: raise ValidationError('Date cannot be before the material was sent.')
     if job.returns.filter(date__gt=date).exists(): raise ValidationError('Date cannot be before an earlier recorded return.')
     if clean_bags==0 and cw is not None: raise ValidationError('Clean weight requires at least one clean bag.')
-    returned=CleaningReturn.objects.create(request_key=key,job=job,date=date,clean_bags=clean_bags,clean_weight_kg=cw,loss_weight_kg=loss,is_final=is_final,received_by=actor)
+    returned=CleaningReturn.objects.create(request_key=key,job=job,date=date,clean_bags=clean_bags,clean_weight_kg=cw,loss_weight_kg=loss,is_final=is_final,received_by=actor,reason=str(reason or '').strip()[:500])
     if clean_bags: _post(material=job.material,source=None,destination='clean_store',bags=clean_bags,date=date,actor=actor,kind='cleaning_output',cleaning_job=job,cleaning_return=returned)
     from django.db.models import Sum
     total=job.returns.aggregate(n=Sum('clean_bags'))['n'] or 0
-    if is_final or total>=job.issued_bags:
+    if is_final:
         job.status='closed'
         # A count difference is a prompt to review, never a calculated loss.
         job.counts_differ=(total != job.issued_bags)
         job.save(update_fields=['status','counts_differ'])
         if job.counts_differ:
-            for _ev,_sfx in (('needs_review','count_difference'),('cleaning_count_difference','count_difference')):
-                _notify(_ev,actor=actor,sender=job.issued_by,receiver=actor,
-                        reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix=_sfx,
-                        payload={'material':job.material,'issued_bags':job.issued_bags,'returned_bags':total})
+            _notify('cleaning_count_difference',actor=actor,sender=job.issued_by,receiver=actor,
+                    reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix='count_difference',
+                    payload={'cleaner':job.cleaner,'material':job.material,'material_type':job.material,'sent_bags':job.issued_bags,'issued_bags':job.issued_bags,'quantity_sent':job.issued_bags,'total_received':total,'returned_bags':total,'shortfall':max(job.issued_bags-total,0),'shortfall_bags':max(job.issued_bags-total,0),'over_received':max(total-job.issued_bags,0),'over_issued':total>job.issued_bags,'reason':returned.reason})
     else:
-        job.status='received'; job.counts_differ=False
+        # Owner 2026-12-27: Partial stays In Progress until a Final receive.
+        job.status='in_progress'; job.counts_differ=(total>job.issued_bags)
         job.save(update_fields=['status','counts_differ'])
+        if job.counts_differ:
+            _notify('cleaning_count_difference',actor=actor,sender=job.issued_by,receiver=actor,
+                    reference=f'bag_stock:cleaning_job:{job.pk}',dedupe_suffix=f'over_received:{total}',
+                    payload={'cleaner':job.cleaner,'material':job.material,'material_type':job.material,'sent_bags':job.issued_bags,'issued_bags':job.issued_bags,'quantity_sent':job.issued_bags,'total_received':total,'returned_bags':total,'shortfall':0,'shortfall_bags':0,'over_received':total-job.issued_bags,'over_issued':True,'reason':returned.reason})
     return returned
 
 @transaction.atomic
 def send_to_production(*,key,date,material,bags,weight_kg,sender,recipient):
     bags=count(bags); measured=weight(weight_kg)
     if recipient.status!='active' or recipient.role!='production_officer' or sender.pk==recipient.pk: raise ValidationError('Select an active production officer.')
+    # Owner 2026-12-26: sending only queues the handover; bags remain in
+    # the sender's clean-store balance until the receiver accepts.
+    clean=BagPosition.objects.filter(material=material,location='clean_store').first()
+    if clean is None or clean.bags<bags: raise ValidationError('Not enough available bags.')
     transfer=ProductionTransfer.objects.create(request_key=key,date=date,material=material,bags=bags,weight_kg=measured,sent_by=sender,recipient=recipient)
-    _post(material=material,source='clean_store',destination='transit',bags=bags,date=date,actor=sender,kind='production_issue',transfer=transfer)
     _notify('handover_waiting',actor=sender,sender=sender,receiver=recipient,
             reference=f'bag_stock:production_transfer:{transfer.pk}',dedupe_suffix='waiting',
             payload={'material':material,'bags':bags})
@@ -120,7 +123,9 @@ def decide_transfer(*,transfer_id,actor,accept,reason=''):
         holding,_=ProductionHolding.objects.get_or_create(officer=actor,material=transfer.material)
         holding.bags+=transfer.bags
         holding.save(update_fields=['bags'])
-    _post(material=transfer.material,source='transit',destination='production' if accept else 'clean_store',bags=transfer.bags,date=timezone.localdate(),actor=actor,kind='production_accepted' if accept else 'production_rejected',transfer=transfer)
+    if accept:
+        _post(material=transfer.material,source='clean_store',destination='production',bags=transfer.bags,date=timezone.localdate(),actor=actor,kind='production_accepted',transfer=transfer)
+    # Reject: bags never left the sender, nothing moves back.
     transfer.status='accepted' if accept else 'rejected';transfer.decision_by=actor;transfer.decided_at=timezone.now();transfer.rejection_reason='' if accept else reason.strip()
     transfer.save(update_fields=['status','decision_by','decided_at','rejection_reason'])
     _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
@@ -201,8 +206,9 @@ def send_finished(*,key,date,material,pack_size_kg,packs,recipient,sender):
     if PackagingRecord.objects.filter(officer=sender,material=material,pack_size_kg=size,date__gt=date).exists() or FinishedHandover.objects.filter(sent_by=sender,material=material,pack_size_kg=size,date__gt=date).exists(): raise ValidationError('Date cannot be before a later production or handover record.')
     stock=FinishedProductionStock.objects.filter(officer=sender,material=material,pack_size_kg=size).first()
     if stock is None or packs>stock.packs: raise ValidationError('Not enough recorded packs available to send.')
+    # Owner 2026-12-26: packs stay with production until the finished
+    # store accepts; send only queues the handover.
     obj=FinishedHandover.objects.create(request_key=key,date=date,material=material,pack_size_kg=size,packs=packs,sent_by=sender,recipient=recipient)
-    stock.packs-=packs;stock.save(update_fields=['packs'])
     FinishedStockEvent.objects.create(material=material,pack_size_kg=size,packs=packs,kind='sent',recorded_by=sender,occurred_on=date,handover=obj)
     _notify('handover_waiting',actor=sender,sender=sender,receiver=recipient,
             reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix='waiting',
@@ -228,6 +234,10 @@ def receive_finished(*,handover_id,actor,key,packs,is_final,reason=''):
     if not is_final and packs==remaining: raise ValidationError('Select final receipt when all remaining packs are received.')
     if is_final and packs<remaining and not reason.strip(): raise ValidationError('Enter a reason for the difference.')
     receipt=FinishedPartialReceipt.objects.create(request_key=key,handover=obj,packs=packs,is_final=is_final,recorded_by=actor)
+    # Accepted packs move production -> finished store now.
+    prod_stock=FinishedProductionStock.objects.select_for_update().filter(officer_id=obj.sent_by_id,material=obj.material,pack_size_kg=obj.pack_size_kg).first()
+    if prod_stock:
+        prod_stock.packs=max(0,prod_stock.packs-packs);prod_stock.save(update_fields=['packs'])
     FinishedStoreStock.objects.get_or_create(material=obj.material,pack_size_kg=obj.pack_size_kg)
     stock=FinishedStoreStock.objects.select_for_update().get(material=obj.material,pack_size_kg=obj.pack_size_kg)
     stock.packs+=packs;stock.save(update_fields=['packs'])
@@ -268,8 +278,8 @@ def return_finished(*,handover_id,actor,key,packs):
     packs=count(packs)
     if packs>_remaining(obj): raise ValidationError('Packs returned cannot exceed the unaccounted amount.')
     returned=FinishedPartialReturn.objects.create(request_key=key,handover=obj,packs=packs,recorded_by=actor)
-    stock=FinishedProductionStock.objects.select_for_update().get(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
-    stock.packs+=packs;stock.save(update_fields=['packs'])
+    # Returned packs never left production (deducted only on accept),
+    # so there is nothing to credit back.
     FinishedStockEvent.objects.create(material=obj.material,pack_size_kg=obj.pack_size_kg,packs=packs,kind='returned',recorded_by=actor,occurred_on=obj.date,handover=obj,goods_return=returned)
     obj.returned_packs+=packs;obj.returned_by=actor;obj.returned_at=timezone.now();obj.save(update_fields=['returned_packs','returned_by','returned_at'])
     _notify('returns_waiting',actor=actor,sender=obj.sent_by,receiver=obj.recipient,
@@ -286,7 +296,7 @@ def resolve_finished(*,handover_id,actor,note):
     if _remaining(obj)!=0: raise ValidationError('All packs must be accounted for before closing the review.')
     if not note.strip(): raise ValidationError('Enter a resolution note.')
     obj.status='accepted' if obj.returned_packs==0 else ('returned' if obj.received_packs==0 else 'resolved')
-    obj.resolved_by=actor;obj.resolved_at=timezone.now();obj.resolution_note=note.strip()
+    obj.resolved_by=actor;obj.resolved_at=timezone.now();obj.resolution_note=(note or '').strip()
     obj.save(update_fields=['status','resolved_by','resolved_at','resolution_note'])
     _notify('handover_accepted',actor=actor,sender=obj.sent_by,receiver=obj.recipient,
             extra_users=(obj.sent_by,obj.recipient),
@@ -334,8 +344,9 @@ def send_sales_goods(*,actor,key,date,material,pack_size_kg,packs,recipient):
     stock=FinishedStoreStock.objects.select_for_update().filter(material=material,pack_size_kg=size).first()
     if stock is None or packs>stock.packs:raise ValidationError('Not enough recorded packs in the store.')
     if FinishedStockEvent.objects.filter(material=material,pack_size_kg=size,kind='received',occurred_on__gt=date).exists() or SalesGoodsHandover.objects.filter(material=material,pack_size_kg=size,date__gt=date).exists():raise ValidationError('Date cannot be before a later stock movement.')
+    # Owner 2026-12-26: packs stay in the finished store until the
+    # receiver accepts; send only queues the handover.
     obj=SalesGoodsHandover.objects.create(request_key=key,date=date,material=material,pack_size_kg=size,packs=packs,sent_by=actor,recipient=recipient)
-    stock.packs-=packs;stock.save(update_fields=['packs'])
     SalesGoodsEvent.objects.create(handover=obj,kind='sent',recorded_by=actor)
     _notify('handover_waiting',actor=actor,sender=actor,receiver=recipient,
             reference=f'bag_stock:sales_goods_handover:{obj.pk}',dedupe_suffix='waiting',
@@ -352,6 +363,9 @@ def decide_sales_goods(*,handover_id,actor,accept,reason=''):
     if not isinstance(reason,str) or len(reason.strip())>300:raise ValidationError('Enter a valid review reason.')
     if not accept and not reason.strip():raise ValidationError('Enter a reason for review.')
     if accept:
+        store_stock=FinishedStoreStock.objects.select_for_update().filter(material=obj.material,pack_size_kg=obj.pack_size_kg).first()
+        if store_stock:
+            store_stock.packs=max(0,store_stock.packs-obj.packs);store_stock.save(update_fields=['packs'])
         SalesManagerStock.objects.get_or_create(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
         holding=SalesManagerStock.objects.select_for_update().get(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
         holding.packs+=obj.packs;holding.save(update_fields=['packs'])
@@ -372,8 +386,7 @@ def return_sales_goods(*,handover_id,actor):
     actor=User.objects.get(pk=actor.pk)
     if actor.status!='active' or actor.pk!=obj.sent_by_id or actor.role!='store_officer' or actor.store_type!='finished':raise ValidationError('Only the sender can confirm the return.')
     if obj.status!='disputed':raise ValidationError('This handover is not awaiting return.')
-    stock=FinishedStoreStock.objects.select_for_update().get(material=obj.material,pack_size_kg=obj.pack_size_kg)
-    stock.packs+=obj.packs;stock.save(update_fields=['packs'])
+    # Returned packs never left the store (deducted only on accept).
     SalesGoodsEvent.objects.create(handover=obj,kind='returned',recorded_by=actor)
     obj.status='returned';obj.returned_by=actor;obj.returned_at=timezone.now()
     obj.save(update_fields=['status','returned_by','returned_at'])

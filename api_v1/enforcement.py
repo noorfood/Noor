@@ -189,6 +189,7 @@ _RESOURCE_ACTIONS = {
     "finished-handovers": _CUSTODY_ACTIONS,
     "handovers": _CUSTODY_ACTIONS,
     "sales-handovers": _CUSTODY_ACTIONS,
+    "direct-sales-issues": _CUSTODY_ACTIONS,
     "production-handovers": _CUSTODY_ACTIONS,
     "money-handovers": _CUSTODY_ACTIONS,
     "cleaning-jobs": _CUSTODY_ACTIONS,
@@ -218,6 +219,13 @@ def validate_transition(resource, current_status, action):
     res = _norm_word(resource)
     act = str(action or "").strip().lower()
     act = _ACTION_ALIASES.get(act, act)
+    # Owner 2026-12-26: receiver reject == return the handover (goods
+    # stay with the sender). Corrections keep their own reject.
+    if act == "reject" and res in (
+            "production-handovers", "finished-handovers",
+            "sales-handovers", "direct-sales-issues", "money-handovers",
+            "handovers", "warehouse-deliveries", "cleaning-jobs"):
+        act = "return"
     current = str(current_status or "").strip().lower()
     if current == "rejected" and res == "production-handovers":
         current = "returned"
@@ -294,7 +302,7 @@ def validate_partial(sent_qty, received_qty, already_received=0):
 # Only the named receiver may do these; resolve/verify are third-party
 # (GM/MD) acts and are not receiver-only.
 _RECEIVER_ONLY_ACTIONS = frozenset(
-    {"accept", "needs_review", "partial", "return"})
+    {"accept", "needs_review", "partial", "return", "reject"})
 
 
 def _norm_id(value):

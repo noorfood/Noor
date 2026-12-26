@@ -65,39 +65,50 @@ MATRIX = {
         ["sender"], False, "handover", "Handover accepted",
         "Your handover was accepted.", "handover_detail"),
     "handover_partial": _e(
-        ["sender", "gm", "md"], True, "handover", "Handover partly accepted",
+        ["sender", "md"], True, "handover", "Handover partly accepted",
         "A handover was only partly accepted and needs review.",
         "handover_detail"),
+    "return_confirmed": _e(
+        ["receiver"], False, "returns", "Return confirmed",
+        "The sender confirmed the returned goods.", "handover_detail"),
     "handover_disputed": _e(
-        ["sender", "gm", "md"], True, "handover", "Handover disputed",
+        ["sender", "md"], True, "handover", "Handover disputed",
         "A handover is disputed and needs a decision.", "handover_detail"),
+    "handover_returned": _e(
+        ["sender"], True, "handover", "Handover returned",
+        "Your handover was returned. Confirm the goods you received back.",
+        "handover_detail"),
+    "money_returned": _e(
+        ["sender"], True, "money", "Money returned",
+        "Money you sent was returned. Confirm what you received back.",
+        "money_detail"),
     # -- Review / corrections: MD decides, requester hears the outcome -----
     "needs_review": _e(
         ["md", "gm"], True, "review", "Item needs review",
         "An item is waiting for review.", "review_queue"),
     "correction_requested": _e(
-        ["md", "gm"], True, "review", "Correction requested",
+        ["md"], True, "review", "Correction requested",
         "A correction was requested and needs a decision.",
         "correction_detail"),
     "correction_decided": _e(
-        ["sender", "actor"], False, "review", "Correction decided",
+        ["sender"], False, "review", "Correction decided",
         "A correction request was decided.", "correction_detail"),
     # -- Money: receiver + GM while waiting, sender + MD when confirmed ----
     "money_waiting": _e(
-        ["receiver", "gm"], True, "money", "Money waiting",
+        ["receiver"], True, "money", "Money waiting",
         "Money is waiting for confirmation.", "money_detail"),
     "money_confirmed": _e(
-        ["sender", "md"], True, "money", "Money confirmed",
+        ["sender"], True, "money", "Money confirmed",
         "Money was confirmed.", "money_detail"),
     "money_disputed": _e(
-        ["sender", "gm", "md"], True, "money", "Money disputed",
+        ["sender", "md"], True, "money", "Money disputed",
         "Money is disputed and needs a decision.", "money_detail"),
     "direct_sale_recorded": _e(
         ["actor", "gm", "md"], False, "sales",
         "Direct sale recorded", "A direct sale was recorded.",
         "direct_sale_detail"),
     "direct_sale_money_confirmed": _e(
-        ["sender", "gm", "md"], True, "money",
+        ["sender"], True, "money",
         "Direct sale money confirmed",
         "Direct sale money was confirmed.", "direct_sale_detail"),
     # -- Warehouse / cleaning ----------------------------------------------
@@ -106,10 +117,10 @@ MATRIX = {
         "A warehouse record is waiting for verification.",
         "warehouse_verification"),
     "warehouse_verified": _e(
-        ["sender", "gm", "md"], False, "warehouse", "Warehouse verified",
+        ["sender"], False, "warehouse", "Warehouse verified",
         "A warehouse record was verified.", "warehouse_verification"),
     "warehouse_not_verified": _e(
-        ["sender", "gm", "md"], True, "warehouse",
+        ["sender", "md"], True, "warehouse",
         "Warehouse not verified",
         "A warehouse record was not verified and needs review.",
         "warehouse_verification"),
@@ -118,13 +129,20 @@ MATRIX = {
         "A cleaning return is waiting for your confirmation.",
         "cleaning_detail"),
     "cleaning_count_difference": _e(
-        ["sender", "receiver", "gm", "md"], True, "cleaning",
+        ["gm", "md"], True, "cleaning",
         "Cleaning count difference",
         "A cleaning count difference needs review.", "cleaning_detail"),
     # -- Stock / production --------------------------------------------------
     "bran_event": _e(
         ["receiver", "gm"], False, "stock", "Bran event",
         "A bran movement was recorded.", "stock"),
+    "bran_confirm_needed": _e(
+        ["gm"], True, "stock", "Bran collection to confirm",
+        "A bran collection is waiting for your confirmation.",
+        "bran_confirm"),
+    "bran_decided": _e(
+        ["receiver"], False, "stock", "Bran collection decided",
+        "A bran collection was decided.", "bran_confirm"),
     "stock_warning": _e(
         ["receiver", "gm"], False, "stock",
         "Stock warning", "Stock needs attention.", "stock"),
@@ -149,14 +167,14 @@ MATRIX = {
         ["receiver"], False, "target", "Target progress",
         "Target progress was updated.", "targets"),
     "target_reached": _e(
-        ["receiver", "gm", "md"], False, "target",
+        ["receiver", "md"], False, "target",
         "Target reached", "A target was reached.", "targets"),
     "commission_statement_ready": _e(
         ["receiver"], False, "commission",
         "Commission statement ready",
         "A commission statement is ready.", "commission"),
     "target_reward_paid": _e(
-        ["receiver", "md"], True, "target", "Target reward paid",
+        ["receiver"], True, "target", "Target reward paid",
         "A target reward was paid.", "targets"),
     "commission_payable": _e(
         ["receiver", "gm", "md"], True, "commission",
@@ -166,49 +184,49 @@ MATRIX = {
         ["actor", "gm"], False, "credit", "Credit warning",
         "A credit limit needs attention.", "credit"),
     "credit_blocked": _e(
-        ["actor", "gm", "md"], True, "credit",
+        ["md"], True, "credit",
         "Credit blocked", "Credit was blocked.", "credit"),
     "credit_override_requested": _e(
-        ["md", "gm"], True, "credit", "Credit override requested",
+        ["md"], True, "credit", "Credit override requested",
         "A credit override was requested and needs a decision.", "credit"),
     "customer_overdue": _e(
-        ["receiver", "gm"], False, "customer",
+        ["receiver"], False, "customer",
         "Customer overdue", "A customer payment is overdue.", "customers"),
     # -- Expenses / cash / discrepancy ---------------------------------------
     "expense_approval_needed": _e(
-        ["md", "gm"], True, "expense", "Expense approval needed",
+        ["md"], True, "expense", "Expense approval needed",
         "An expense is waiting for approval.", "expenses"),
     "expense_decided": _e(
-        ["actor", "sender"], False, "expense", "Expense decided",
+        ["sender"], False, "expense", "Expense decided",
         "An expense request was decided.", "expenses"),
     "daily_cash_reminder": _e(
-        ["actor", "gm"], False, "cash", "Daily cash reminder",
+        ["gm"], False, "cash", "Daily cash reminder",
         "Please complete the daily cash record.", "daily_cash"),
     "discrepancy": _e(
         ["gm", "md"], True, "discrepancy", "Discrepancy found",
         "A discrepancy needs review.", "discrepancy_detail"),
     # -- Admin / system: MD owns config, staff, merge, backup, security -----
     "config_changed": _e(
-        ["md", "gm"], True, "config", "Settings changed",
+        ["md"], True, "config", "Settings changed",
         "A cost, price, commission, target or threshold setting changed.",
         "settings"),
     "staff_changed": _e(
-        ["md", "gm"], True, "staff", "Staff record changed",
+        ["receiver"], True, "staff", "Staff record changed",
         "A staff record changed.", "staff"),
     "merge_suggestion": _e(
-        ["md", "gm"], True, "review", "Merge suggestion",
+        ["md"], True, "review", "Merge suggestion",
         "A possible duplicate record needs review.", "merge_suggestions"),
     "backup_due": _e(
-        ["md", "gm"], False, "system", "Backup due",
+        ["md"], False, "system", "Backup due",
         "A backup is due.", "backup"),
     "backup_result": _e(
-        ["md", "gm"], False, "system", "Backup result",
+        ["md"], False, "system", "Backup result",
         "A backup finished. Check the result.", "backup"),
     "security_alert": _e(
-        ["md", "gm"], True, "security", "Security alert",
+        ["receiver", "md"], True, "security", "Security alert",
         "A security event needs attention.", "security"),
     "ageing_reminder": _e(
-        ["actor", "gm"], True, "ageing", "Ageing reminder",
+        ["actor"], True, "ageing", "Ageing reminder",
         "An old item still needs attention.", "ageing"),
     "ageing_escalation": _e(
         ["actor", "gm", "md"], True, "ageing", "Ageing escalation",
@@ -219,6 +237,62 @@ MATRIX = {
 }
 
 EVENT_MATRIX = MATRIX
+
+#: Owner rule (2026-12-26): no team/FYI notifications. Only notify a person
+#: when it needs their attention/review or is an important outcome for them.
+#: These events are recorded in the app/report summary, never notified.
+SUPPRESSED_EVENTS = frozenset({
+    "team_event", "production_recorded", "finished_recorded",
+    "direct_sale_recorded", "target_progress", "config_changed",
+    "commission_statement_ready", "commission_payable", "credit_warning",
+    "bran_event",
+})
+#: Call-site extra_roles may only widen to these roles per event; any other
+#: extra role is ignored so a create/issue can never broadcast to a team.
+ALLOWED_EXTRA_ROLES = {
+    "needs_review": {"gm", "md"},
+    "bran_event": {"gm", "md"},
+    "warehouse_waiting_verification": {"gm"},
+    "expense_approval_needed": {"md"},
+    "correction_requested": {"md"},
+    "security_alert": {"md"},
+    "ageing_reminder": {"gm", "md", "raw_store", "production",
+                        "finished_store", "sales_manager"},
+    "ageing_escalation": {"gm", "md", "raw_store", "production",
+                          "finished_store", "sales_manager"},
+    "cleaning_return_waiting": {"raw_store"},
+    "discrepancy": {"gm", "md"},
+    "credit_override_requested": {"md"},
+    "credit_blocked": {"md"},
+    "handover_disputed": {"gm", "md"},
+    "handover_partial": {"md"},
+    "return_confirmed": {"md"},
+    "money_disputed": {"md"},
+    "cleaning_count_difference": {"gm", "md"},
+    "damaged_decision_needed": {"gm", "md"},
+    "merge_suggestion": {"md"},
+    "stock_warning": {"gm"},
+}
+#: Actor is the person who just did it: never self-notify, except system
+#: reminders where "actor" carries the responsible person, and test push.
+_ACTOR_MAY_RECEIVE = frozenset(
+    {"test_push", "ageing_reminder", "ageing_escalation"})
+_RESOURCE_SCREENS = {
+    "production-handovers": "handover_detail",
+    "finished-handovers": "handover_detail",
+    "sales-handovers": "handover_detail",
+    "direct-sales-issues": "handover_detail",
+    "money-handovers": "money_detail",
+    "warehouse-deliveries": "warehouse_verification",
+    "cleaning-jobs": "cleaning_detail",
+    "corrections": "correction_detail",
+    "record_correction": "correction_detail",
+    "bran_collection": "bran_confirm",
+    "bran-collections": "bran_confirm",
+    "expenses": "expenses",
+    "direct-sales": "direct_sale_detail",
+    "staff": "staff_detail",
+}
 
 _ROLE_FILTERS = {
     "md": {"role": "md"},
@@ -322,6 +396,8 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
         entry = MATRIX[event]
     except (KeyError, TypeError):
         raise ValueError(f"unknown notification event: {event!r}") from None
+    if event in SUPPRESSED_EVENTS:
+        return []  # FYI/team event: visible in app + reports, not notified
     if payload is not None and not isinstance(payload, dict):
         raise ValueError("payload must be a dict or None")
     reference = "" if reference is None else str(reference)
@@ -339,8 +415,29 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
     eff_title = _human(title or entry["title"])[:255] or entry["title"]
     eff_body = _human(body) if body is not None else entry["body"]
 
+    # Extra roles only widen where the policy allows; never broadcast.
+    allowed = ALLOWED_EXTRA_ROLES.get(event, set())
+    extra_roles = tuple(r for r in (extra_roles or ())
+                        if str(r).strip().lower() in allowed)
+    eff_entry = entry
+    if event == "needs_review" and extra_roles:
+        # Warning -> GM only, critical -> MD only, as the caller flagged.
+        eff_entry = {**entry, "recipients": list(extra_roles)}
+        extra_roles = ()
     recipient_ids = _resolve_recipient_ids(
-        entry, actor, sender, receiver, extra_users, extra_roles, _only_users)
+        eff_entry, actor, sender, receiver, extra_users, extra_roles,
+        _only_users)
+    if event.startswith("bran_"):
+        # Owner 2026-12-27: production never gets bran notifications.
+        from accounts.models import User as _U
+        _prod = set(_U.objects.filter(pk__in=recipient_ids,
+                                      role="production_officer")
+                    .values_list("pk", flat=True))
+        recipient_ids = [i for i in recipient_ids if i not in _prod]
+    if event not in _ACTOR_MAY_RECEIVE:
+        actor_id = _uid_of(actor)
+        if actor_id is not None:
+            recipient_ids = [i for i in recipient_ids if i != actor_id]
     if not recipient_ids:
         return []
 
@@ -352,13 +449,32 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
         if not recipient_ids:
             return []
 
+    # Deep link to the real record: resource + record_id + action ride in
+    # payload, screen/deep_link on the row and in push data.
+    payload = dict(payload or {})
+    if not payload.get("resource") and reference.count(":") >= 2:
+        _parts = reference.split(":")
+        payload["resource"] = _parts[1]
+        if _parts[-1].isdigit():
+            payload.setdefault("record_id", int(_parts[-1]))
+    if payload.get("record_id") is None and reference.rsplit(":", 1)[-1].isdigit():
+        payload["record_id"] = int(reference.rsplit(":", 1)[-1])
+    payload.setdefault("action", dedupe_suffix or event)
+    if not screen and payload.get("resource") in _RESOURCE_SCREENS \
+            and not event.startswith("correction_"):
+        # Correction notifications open the correction (edit/decide),
+        # payload carries exact record_id + correction_id.
+        eff_screen = _RESOURCE_SCREENS[payload["resource"]]
+    if not eff_deep_link and payload.get("resource") and payload.get("record_id"):
+        eff_deep_link = f"noor://{payload['resource']}/{payload['record_id']}"
+
     rows, created_rows = [], []
     for uid in recipient_ids:
         defaults = {
             "title": eff_title, "body": eff_body, "kind": event[:60],
             "reference": reference[:80], "category": entry["category"],
             "deep_link": eff_deep_link, "screen": eff_screen,
-            "payload": dict(payload or {}),
+            "payload": payload,
         }
         try:
             with transaction.atomic():
@@ -400,6 +516,9 @@ def _push_created(event, entry, created_rows, reference, screen,
                 "reference": str(reference),
                 "screen": str(screen), "deep_link": str(deep_link),
                 "notification_id": str(row.pk),
+                "resource": str((row.payload or {}).get("resource", "")),
+                "record_id": str((row.payload or {}).get("record_id", "")),
+                "action": str((row.payload or {}).get("action", "")),
                 "title": entry["title"], "body": entry["body"]}
         sent = 0
         not_configured = False
@@ -412,7 +531,11 @@ def _push_created(event, entry, created_rows, reference, screen,
             except PushNotConfigured:
                 not_configured = True
                 break
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "dead_token", False):
+                    Device.objects.filter(
+                        user_id=row.user_id, push_token=token).update(
+                            push_token="", is_active=False)
                 continue
         if not_configured:
             _set_push_status(row, "not_configured")

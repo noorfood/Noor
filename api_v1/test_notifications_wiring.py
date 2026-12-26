@@ -48,6 +48,11 @@ class WiringBase(TestCase):
         self.finished = make_user("wire_fin", "store_officer", "finished")
         self.prod = make_user("wire_prod", "production_officer")
         self.today = timezone.localdate()
+        # Stage 2 opening stock fixture.
+        from bag_stock.models import FinishedStoreStock as _FSS
+        for _m in ("maize", "wheat"):
+            _FSS.objects.update_or_create(material=_m, pack_size_kg=10,
+                                          defaults={"packs": 10000})
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -110,7 +115,7 @@ class ServiceWiringTests(WiringBase):
             key=str(uuid.uuid4()), date=self.today, material="maize",
             cleaner="Fictional Cleaner", bags=10, weight_kg=None,
             actor=self.raw)
-        self.assertIn("cleaning_return_waiting", kinds_for(self.raw))
+        self.assertNotIn("cleaning_return_waiting", kinds_for(self.raw))  # no self-FYI
         services.receive_from_cleaner(
             key=str(uuid.uuid4()), job_id=job.pk, date=self.today,
             clean_bags=8, clean_weight_kg=None, loss_weight_kg=None,
@@ -128,7 +133,7 @@ class ServiceWiringTests(WiringBase):
         services.decide_money_handover(handover_id=handover.pk, actor=self.gm,
                                        decision="confirmed")
         self.assertIn("money_confirmed", kinds_for(self.sm))
-        self.assertIn("money_confirmed", kinds_for(self.md))
+        self.assertNotIn("money_confirmed", kinds_for(self.md))
 
         # GM -> MD: MD is the receiver who confirms.
         handover2 = services.report_money_handover(
@@ -184,12 +189,8 @@ class ApiWiringTests(WiringBase):
         self.assertIn(r.status_code, (200, 201), r.content)
         receipt.refresh_from_db()
         self.assertEqual(str(receipt.cost_per_bag), "1000.00")
-        self.assertIn("config_changed", kinds_for(self.md))
-        # Cost value must not leak into the notification payload/body.
-        row = Notification.objects.get(user_id=self.md.pk,
-                                       kind="config_changed")
-        self.assertNotIn("1000", json.dumps(row.payload))
-        self.assertNotIn("1000", row.body)
+        # Owner rule: MD setting cost is FYI, no notification at all.
+        self.assertNotIn("config_changed", kinds_for(self.md))
 
     def test_warehouse_verify_via_api(self):
         from finished_store.models import Warehouse, WarehouseDelivery
@@ -224,8 +225,8 @@ class ApiWiringTests(WiringBase):
                 "outstanding_balance": "0"}
         r = self.post("/api/v1/reported-sales/", sm, body)
         self.assertEqual(r.status_code, 422, r.content)
-        self.assertIn("credit_blocked", kinds_for(self.sm))
-        self.assertIn("credit_blocked", kinds_for(self.gm))
+        self.assertNotIn("credit_blocked", kinds_for(self.sm))
+        self.assertIn("credit_blocked", kinds_for(self.md))
         self.assertIn("credit_override_requested", kinds_for(self.md))
         before = Notification.objects.filter(kind="credit_blocked").count()
         r = self.post("/api/v1/reported-sales/", sm, body)
@@ -291,12 +292,13 @@ class ApiWiringTests(WiringBase):
             "full_name": "Fictional New", "password": "wire-temp-pass-1!"})
         self.assertEqual(r.status_code, 201, r.content)
         new_id = r.json()["data"]["id"]
-        self.assertIn("staff_changed", kinds_for(self.md))
+        self.assertNotIn("staff_changed", kinds_for(self.md))  # person only
         self.assertTrue(Notification.objects.filter(
             user_id=new_id, kind="staff_changed").exists())
         r = self.post(f"/api/v1/staff/{new_id}/suspend/", md, {})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertIn("security_alert", kinds_for(self.md))
+        # MD suspended them himself: no self-notification.
+        self.assertNotIn("security_alert", kinds_for(self.md))
 
     def test_reset_request_security_alert_md(self):
         sm = self.login("wire_sm")
@@ -321,8 +323,8 @@ class ApiWiringTests(WiringBase):
             "product_size": "10kg", "month": self.today.month,
             "year": self.today.year, "target_qty": 100})
         self.assertIn(r.status_code, (200, 201), r.content)
-        self.assertIn("config_changed", kinds_for(self.md))
-        self.assertIn("target_progress", kinds_for(self.sm))
+        self.assertNotIn("config_changed", kinds_for(self.md))
+        self.assertNotIn("target_progress", kinds_for(self.sm))
 
     def test_notify_failure_never_fails_business_action(self):
         from bag_stock.models import BagPosition

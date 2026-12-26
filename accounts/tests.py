@@ -41,8 +41,8 @@ class AccessHardeningTests(TestCase):
         log=AuditLog.objects.create(module='test',action='KEEP')
         for url in ('/data-explorer/','/data-explorer/clear-database/','/data-explorer/audit-log/%s/edit/'%log.pk):
             for method in (self.client.get,self.client.post):self.assertEqual(method(url).status_code,404)
-        self.assertEqual(self.client.post(reverse('accounts:staff_delete',args=[self.raw.pk])).status_code,302)  # zero-record delete allowed
-        self.assertTrue(AuditLog.objects.filter(pk=log.pk).exists());self.assertFalse(User.objects.filter(pk=self.raw.pk).exists())
+        self.assertEqual(self.client.post(reverse('accounts:staff_delete',args=[self.raw.pk])).status_code,403)  # role holder: counted removal only
+        self.assertTrue(AuditLog.objects.filter(pk=log.pk).exists());self.assertTrue(User.objects.filter(pk=self.raw.pk).exists())
     def test_impersonation_cannot_start(self):
         self.assertEqual(self.client.get(reverse('accounts:md_impersonate',args=[self.raw.pk])).status_code,403)
         self.assertNotIn('impersonate_id',self.client.session)
@@ -71,15 +71,16 @@ class AccessHardeningTests(TestCase):
         data.update(password='valid-test-6942-password!',confirm_password='valid-test-6942-password!',store_type='not_a_store')
         self.assertEqual(self.client.post(url,data).status_code,200)
         self.assertFalse(User.objects.filter(username='new_user').exists())
-        data['store_type']='raw'
+        data['store_type']='finished'  # raw role already has a holder
         self.assertEqual(self.client.post(url,data).status_code,302)
         self.assertTrue(User.objects.get(username='new_user').check_password('valid-test-6942-password!'))
-    def test_edit_persists_store_assignment_and_rejects_unknown_role(self):
+    def test_edit_store_assignment_requires_counted_role_change(self):
         url=reverse('accounts:staff_edit',args=[self.raw.pk])
         self.assertEqual(self.client.post(url,{'full_name':'Raw','role':'invented'}).status_code,200)
         self.raw.refresh_from_db();self.assertEqual(self.raw.role,'store_officer')
-        self.assertEqual(self.client.post(url,{'full_name':'Raw','role':'store_officer','store_type':'finished'}).status_code,302)
-        self.raw.refresh_from_db();self.assertEqual(self.raw.store_type,'finished')
+        # Store-role change requires a counted role change now.
+        self.assertEqual(self.client.post(url,{'full_name':'Raw','role':'store_officer','store_type':'finished'}).status_code,200)
+        self.raw.refresh_from_db();self.assertEqual(self.raw.store_type,'raw')
     def test_password_reset_rejects_weak_password(self):
         url=reverse('accounts:staff_reset_password',args=[self.raw.pk])
         self.assertEqual(self.client.post(url,{'password':'123','confirm_password':'123'}).status_code,200)

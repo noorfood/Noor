@@ -177,6 +177,28 @@ def staff_list(request):
     return render(request, 'accounts/staff_list.html', {'current_user': user, 'staff': staff})
 
 
+def _role_changed(staff, role, store_type):
+    try:
+        from api_v1.role_management import normalize_role, holder_role
+        return normalize_role(role, store_type) != holder_role(staff)
+    except Exception:
+        return False
+
+
+def _role_occupied(role, store_type):
+    try:
+        from api_v1.role_management import (normalize_role, current_holder,
+                                            sync_existing_assignments)
+        api_role = normalize_role(role, store_type)
+        if not api_role:
+            return False
+        sync_existing_assignments()
+        holder, conflicts = current_holder(api_role)
+        return bool(holder or conflicts)
+    except Exception:
+        return False
+
+
 @role_required('md')
 def staff_register(request):
     user = get_current_user(request)
@@ -201,6 +223,8 @@ def staff_register(request):
             error = "Name or username is too long."
         elif User.objects.filter(username=username).exists():
             error = f"Username '{username}' is already taken."
+        elif _role_occupied(role, store_type):
+            error = "This permanent role already has a holder. Use a counted role change."
         else:
             if role != 'sales_user':
                 sales_user_type = None
@@ -224,6 +248,11 @@ def staff_register(request):
                 with transaction.atomic():
                     new_staff.set_password(password)
                     new_staff.save()
+                    from api_v1.role_management import normalize_role, _start_assignment
+                    _api_role = normalize_role(role, store_type)
+                    if _api_role:
+                        _start_assignment(_api_role, new_staff, user,
+                                          "Assigned on staff creation")
                     log_action(request, user, 'accounts', 'REGISTER_STAFF', f'Registered new staff: {username} ({role})')
                 _staff_changed(user,new_staff,'registered',extra_payload={'role':role,'username':username})
                 messages.success(request, f"Staff '{full_name}' registered successfully.")
@@ -258,6 +287,8 @@ def staff_edit(request, pk):
             error = "Name is too long."
         elif staff.is_last_active_md and role != 'md':
             error = "This is the last active MD account. Create another MD first."
+        elif _role_changed(staff, role, store_type):
+            error = "Use a counted role change to change this staff member's role."
         else:
             old_role = staff.role
             staff.full_name = full_name
@@ -358,6 +389,9 @@ def staff_action(request, pk):
             if staff.pk == user.pk:
                 messages.error(request, "You cannot suspend or dismiss yourself.")
                 return redirect('accounts:staff_list')
+            if action == 'dismiss' and _role_changed(staff, staff.role, staff.store_type) is False and staff.role != 'unassigned':
+                messages.error(request, "Remove a role holder through a counted role change.")
+                return redirect('accounts:staff_list')
             if action in ('suspend', 'dismiss') and staff.is_last_active_md:
                 messages.error(request, "This is the last active MD account. Create another MD first.")
                 return redirect('accounts:staff_list')
@@ -381,6 +415,7 @@ def staff_delete(request, pk):
     user=get_current_user(request); staff=get_object_or_404(User,pk=pk)
     if staff.pk==user.pk: return HttpResponseForbidden('You cannot delete yourself.')
     if staff.is_last_active_md: return HttpResponseForbidden('This is the last active MD account. Create another MD first.')
+    if staff.role != 'unassigned': return HttpResponseForbidden('Remove a role holder through a counted role change; records remain.')
     if request.method!='POST': return HttpResponseForbidden('Delete requires POST confirmation.')
     total=0
     for model in apps.get_models():

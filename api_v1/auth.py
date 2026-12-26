@@ -53,6 +53,15 @@ def user_model():
 
 
 def role_of(user):
+    # Permanent-role assignments / temporary cover win over the legacy
+    # role field. A holder whose role is being covered cannot act;
+    # the cover acts in the role under their own name.
+    try:
+        from .role_management import effective_role
+        if hasattr(user, "role"):
+            return effective_role(user)
+    except Exception:
+        pass
     role = getattr(user, "role", None)
     if role == "md": return "md"
     if role == "manager": return "gm"
@@ -94,11 +103,32 @@ def check_user_password(user, raw):
     return False
 
 
+def role_version(user_id):
+    """Version of role assignments affecting this user. Access tokens
+    carry it; any counted change/cover/removal bumps it and old
+    tokens stop working immediately."""
+    try:
+        from django.db.models import Q
+        from .models import RoleAssignment
+        rows = RoleAssignment.objects.filter(
+            Q(user_id=user_id) | Q(covers_user_id=user_id)).filter(
+            Q(request__isnull=False) | Q(is_cover=True)
+            | Q(ended_at__isnull=False))
+        latest = rows.order_by("-updated_at", "-id").first()
+        if latest is None:
+            return ""
+        stamp = latest.ended_at or latest.updated_at or latest.started_at
+        return f"{latest.pk}:{int(stamp.timestamp() * 1000000)}"
+    except Exception:
+        return ""
+
+
 def issue_tokens(user, device_id=""):
     from .models import Device, RefreshTokenRecord
     now = int(time.time()); role = role_of(user)
     access = encode_token({"sub": str(user.pk), "role": role, "type": "access",
                            "device_id": device_id, "iat": now, "exp": now + ACCESS_TTL,
+                           "rv": role_version(user.pk),
                            "jti": secrets.token_hex(16)})
     jti = secrets.token_hex(24)
     refresh = encode_token({"sub": str(user.pk), "role": role, "type": "refresh",
@@ -124,7 +154,7 @@ def rotate_refresh(token, device_id=""):
     if not rec or rec.revoked_at or rec.expires_at < timezone.now():
         return None, "revoked_refresh"
     user = user_model().objects.filter(pk=claims["sub"]).first()
-    if not user or user_status(user) != "active":
+    if not user or user_status(user) != "active" or not role_of(user):
         return None, "account_not_active"
     rec.revoked_at = timezone.now(); rec.save(update_fields=["revoked_at"])
     return issue_tokens(user, device_id or claims.get("device_id", "")), None
@@ -148,4 +178,8 @@ def authenticate(request):
         return None, None, "invalid_token"
     if user_status(user) != "active":
         return None, None, "account_suspended"
+    if claims.get("rv", "") != role_version(user.pk):
+        return None, None, "session_revoked"
+    # Unassigned pool staff may sign in (e.g. waiting for cover/role)
+    # but role gates block every operational endpoint.
     return user, role_of(user), None

@@ -58,6 +58,11 @@ class MdGmDashboardTests(TestCase):
         return self.client.get(path, **self.hdr(who))
 
     def seed_sales_and_stock(self):
+        # Stage 2: opening packs (sale debits to final stock below).
+        for _u, _m, _n in ((self.sm, "maize", 11), (self.sm2, "wheat", 3),
+                           (self.gm, "maize", 6), (self.gm, "wheat", 4)):
+            SalesManagerStock.objects.create(
+                officer=_u, material=_m, pack_size_kg=10, packs=_n)
         # SM maize sale 9000 -> expected 8100; SM2 wheat 10000 -> 9000.
         r = self.post("sm1", "/api/v1/reported-sales/",
                       {"material": "maize", "pack_size_kg": "10", "packs": 1,
@@ -74,14 +79,10 @@ class MdGmDashboardTests(TestCase):
                            "qty_sold": qty, "unit_price": price,
                            "date": "2026-12-10", "buyer_name": "Walk-in"})
             self.assertEqual(r.status_code, 201, r.content)
-        SalesManagerStock.objects.create(
-            officer=self.sm, material="maize", pack_size_kg=10, packs=10)
-        SalesManagerStock.objects.create(
-            officer=self.sm2, material="wheat", pack_size_kg=10, packs=2)
-        SalesManagerStock.objects.create(
-            officer=self.gm, material="maize", pack_size_kg=10, packs=4)
-        SalesManagerStock.objects.create(
-            officer=self.gm, material="wheat", pack_size_kg=10, packs=3)
+        SalesManagerStock.objects.filter(officer=self.sm, material="maize").update(packs=10)
+        SalesManagerStock.objects.filter(officer=self.sm2, material="wheat").update(packs=2)
+        SalesManagerStock.objects.filter(officer=self.gm, material="maize").update(packs=4)
+        SalesManagerStock.objects.filter(officer=self.gm, material="wheat").update(packs=3)
 
     def test_md_money_cards_only(self):
         self.seed_sales_and_stock()
@@ -133,10 +134,16 @@ class MdGmDashboardTests(TestCase):
         self.assertIn("manager_money_maize", hist_keys)
         self.assertIn("goods_maize", hist_keys)
         # GM sends half his cash pool (23000 direct + 8100 manager)
-        # to MD: manager money held halves too.
-        MoneyHandover.objects.create(
+        # to MD. Owner 2026-12-26: pending send stays in GM custody
+        # until the MD accepts; only then does manager money halve.
+        sent = MoneyHandover.objects.create(
             date=date(2026, 12, 12), sender=self.gm, recipient=self.md,
             route="gm_to_md", method="cash", amount=Decimal("15550"))
+        data = self.get("gm1", "/api/v1/custody/me/").json()["data"]
+        by_key = {b["key"]: b["quantity"] for b in data["balances"]}
+        self.assertEqual(by_key["manager_money_maize"], 8100)
+        MoneyHandoverReceipt.objects.create(
+            handover=sent, amount=Decimal("15550"), actor=self.md)
         data = self.get("gm1", "/api/v1/custody/me/").json()["data"]
         by_key = {b["key"]: b["quantity"] for b in data["balances"]}
         self.assertEqual(by_key["manager_money_maize"], 4050)
@@ -156,7 +163,7 @@ class MdGmDashboardTests(TestCase):
             self.assertEqual(data["flag_level"], level, powder)
             self.assertEqual(data["flagged_for_md"], flagged, powder)
             self.assertEqual(data["review_status"],
-                             "pending" if level == "ok" else "needs_review")
+                             "normal" if level == "ok" else "needs_review")
         from api_v1.models import Notification
         self.assertTrue(Notification.objects.filter(
             user_id=self.md.pk, kind="needs_review").exists())
@@ -166,17 +173,17 @@ class MdGmDashboardTests(TestCase):
             date=date(2026, 12, 1), material="wheat", cleaner="Abdullahi",
             issued_bags=10, status="needs_review", counts_differ=True,
             issued_by=self.raw)
-        # Partial receipt: needs_review -> received, clean store credited.
+        # Partial receipt: stays In Progress, clean store credited.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job.pk}/returns/",
                       {"clean_bags": 4, "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         job.refresh_from_db()
-        self.assertEqual(job.status, "received")
+        self.assertEqual(job.status, "in_progress")
         self.assertEqual(BagPosition.objects.get(
             material="wheat", location="clean_store").bags, 4)
-        # Receiving the rest closes it even without is_final.
+        # Receiving the rest as Partial still stays In Progress; Final closes.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job.pk}/returns/",
-                      {"clean_bags": 6, "date": "2026-12-10"})
+                      {"clean_bags": 6, "return_type": "final", "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         job.refresh_from_db()
         self.assertEqual(job.status, "closed")

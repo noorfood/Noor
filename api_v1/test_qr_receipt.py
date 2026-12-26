@@ -23,6 +23,9 @@ class QrReceiptTests(TestCase):
         h = PBKDF2PasswordHasher(); h.iterations = 1000
         u.password_hash = make_password(PW, hasher=h); u.save()
         self.sm = u
+        from bag_stock.models import SalesManagerStock
+        SalesManagerStock.objects.create(officer=u, material="maize",
+                                         pack_size_kg=10, packs=100)
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
             {"username": "sm1", "password": PW, "device_id": "dev-sm1"}),
             content_type="application/json")
@@ -85,6 +88,17 @@ class QrReceiptTests(TestCase):
         out = r.json()["data"]
         self.assertFalse(out["verified"])
         self.assertEqual(out["qr_payload"], data["qr_payload"])
+
+    def test_public_typed_reference_leaks_nothing(self):
+        # Unauthenticated lookup by guessed reference: safe fields only,
+        # no record fields and no genuine signed qr_payload to reprint.
+        data = self._sale()
+        r = self.client.get(f"/api/v1/receipts/{data['reference']}/")
+        self.assertEqual(r.status_code, 200, r.content)
+        out = r.json()["data"]
+        self.assertEqual(set(out), {"reference", "status", "quantity",
+                                    "date", "verified"})
+        self.assertFalse(out["verified"])
 
     def test_unknown_reference_404(self):
         r = self.client.get("/api/v1/receipts/ZZZ-999999/", **self.hdr)

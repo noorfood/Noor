@@ -1,7 +1,7 @@
 """Custody batch tests (owner instructions 2026-12-24).
 
 Custody balances wheat/maize + totals, milling expected flour/packs/remainder
-+ low flag, packaging note-required + high flag, bran pending -> GM confirm,
++ low flag, packaging note-optional + high flag, bran pending -> GM confirm,
 GM expenses, correction approve -> apply with old/new, MD-only view-as.
 """
 import json
@@ -122,16 +122,11 @@ class CustodyBatchTests(TestCase):
         self.assertTrue(Notification.objects.filter(
             user_id=self.md.pk, kind="needs_review").exists())
 
-    def test_packaging_note_required_and_high_flag(self):
+    def test_packaging_note_optional_and_high_flag(self):
         PowderHolding.objects.create(officer=self.prod, material="maize",
                                      kg=Decimal("415"))
-        # 8 packs, 81 kg actual, no note -> 422
-        r = self.post("prod1", "/api/v1/packaging-records/",
-                      {"material": "maize", "packs": 8, "pack_size": 10,
-                       "powder_used_kg": "81"})
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(r.json()["code"], "note_required")
-        # with note -> recorded, expected 80 shown, actual deducted
+        # Owner 2026-12-26: note optional on every form. 8 packs, 81 kg
+        # actual, no note -> recorded (flag tiers still apply).
         r = self.post("prod1", "/api/v1/packaging-records/",
                       {"material": "maize", "packs": 8, "pack_size": 10,
                        "powder_used_kg": "81",
@@ -192,14 +187,15 @@ class CustodyBatchTests(TestCase):
                       {"description": "Fuel", "amount": "5000"})
         self.assertEqual(r.status_code, 201, r.content)
         gid = r.json()["data"]["id"]
+        # Stage 3: MD approves expenses, never creates them.
         r = self.post("md1", "/api/v1/expenses/",
                       {"description": "MD expense", "amount": "7000"})
-        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.status_code, 403, r.content)
         gm_list = [x["id"] for x in self.get("gm1", "/api/v1/expenses/").json()["data"]]
         self.assertEqual(gm_list, [gid])
         md_list = [x["id"] for x in self.get("md1", "/api/v1/expenses/").json()["data"]]
         self.assertIn(gid, md_list)
-        self.assertEqual(len(md_list), 2)
+        self.assertEqual(len(md_list), 1)
 
     def test_correction_approve_then_apply_old_and_new(self):
         ProductionHolding.objects.create(officer=self.prod, material="maize", bags=5)

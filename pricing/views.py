@@ -323,7 +323,7 @@ def list_expenses(request):
     })
 
 
-@role_required('md', 'manager')
+@role_required('manager')  # Stage 3: GM records, MD approves only
 def new_expense(request):
     user = get_current_user(request)
     error = None
@@ -345,14 +345,9 @@ def new_expense(request):
                     notes=notes,
                     recorded_by=user,
                 )
-                if amount>50000:
-                    _notify('expense_approval_needed',actor=user,sender=user,receiver=None,
-                            extra_roles=('md',),reference=f'pricing:expense:{exp.pk}',
-                            dedupe_suffix='approval',payload={'amount':str(amount),'description':description})
-                else:
-                    _notify('team_event',actor=user,sender=user,receiver=None,
-                            extra_roles=('gm',),reference=f'pricing:expense:{exp.pk}',
-                            dedupe_suffix='recorded',payload={'amount':str(amount),'description':description})
+                _notify('expense_approval_needed',actor=user,sender=user,receiver=None,
+                        extra_roles=('md',),reference=f'api:expenses:{exp.pk}',
+                        dedupe_suffix='approval',payload={'resource':'expenses','amount':str(amount)})
                 log_action(request, user, 'pricing', 'NEW_EXPENSE',
                            f'Recorded expense: {description} | \u20a6{amount:,.0f}',
                            'OperationalExpense', exp.pk)

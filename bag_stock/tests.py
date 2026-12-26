@@ -46,7 +46,7 @@ class BagWorkflowTests(TestCase):
         self.assertEqual(BagPosition.objects.get(material='wheat',location='raw_store').bags,12)
     def test_partial_and_final_do_not_infer_remaining_or_loss(self):
         self.receipt(10);job=self.job(10);r=self.ret(job,4)
-        job.refresh_from_db();self.assertEqual(job.status,'received');self.assertIsNone(job.remaining_input_bags)
+        job.refresh_from_db();self.assertEqual(job.status,'in_progress');self.assertIsNone(job.remaining_input_bags)
         self.assertEqual(self.balance('clean_store'),4);self.assertIsNone(r.input_bags_accounted);self.assertIsNone(r.loss_weight_kg)
         self.assertFalse(BagMovement.objects.filter(kind='cleaning_input').exists())
         last=self.ret(job,5,True);job.refresh_from_db()
@@ -70,7 +70,7 @@ class BagWorkflowTests(TestCase):
         # Owner 2026-12-25: receiving clean bags moves a needs_review
         # job to received instead of refusing the receipt.
         self.receipt(10);job=self.job();job.status='needs_review';job.save(update_fields=['status'])
-        self.ret(job,3);job.refresh_from_db();self.assertEqual(job.status,'received')
+        self.ret(job,3);job.refresh_from_db();self.assertEqual(job.status,'in_progress')
     def test_wrong_return_dates_rejected(self):
         self.receipt(10);job=self.job();self.ret(job,2,date_=self.today)
         with self.assertRaises(ValidationError):self.ret(job,2,date_=self.today-timedelta(days=1))
@@ -87,11 +87,11 @@ class BagWorkflowTests(TestCase):
             with transaction.atomic():self.job(3,key=key)
         self.assertEqual(self.balance('raw_store'),7);self.assertEqual(CleaningJob.objects.count(),1)
     def test_production_confirmation_only_once_by_recipient(self):
-        self.cleaned();transfer=self.transfer();self.assertEqual(self.balance('clean_store'),4)
+        self.cleaned();transfer=self.transfer();self.assertEqual(self.balance('clean_store'),9)  # pending: stays with sender
         with self.assertRaises(ValidationError):services.decide_transfer(transfer_id=transfer.pk,actor=self.other,accept=True)
         services.decide_transfer(transfer_id=transfer.pk,actor=self.prod,accept=True)
         with self.assertRaises(ValidationError):services.decide_transfer(transfer_id=transfer.pk,actor=self.prod,accept=True)
-        self.assertEqual(self.balance('production'),5);self.assertEqual(self.balance('transit'),0)
+        self.assertEqual(self.balance('production'),5);self.assertEqual(self.balance('clean_store'),4);self.assertEqual(self.balance('transit'),0)
     def test_rejected_transfer_requires_reason(self):
         self.cleaned();transfer=self.transfer()
         with self.assertRaises(ValidationError):services.decide_transfer(transfer_id=transfer.pk,actor=self.prod,accept=False)
@@ -203,13 +203,21 @@ class ProductionWorkflowTests(BagWorkflowTests):
         self.assertEqual(obj.powder_bags,3);self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('158.45'))
         for bad in ('0','-1','1.5'):
             with self.assertRaises(ValidationError):services.record_packaging(key=uuid.uuid4(),date=self.today,material='maize',shift='night',powder_used_kg=None,powder_used_bags=bad,packs=1,pack_size_kg='10',actor=self.prod)
-    def test_packaging_form_accepts_unknown_usage(self):
+    def test_packaging_form_requires_actual_flour_used(self):
+        # Owner 2026-12-25: packaging records flour actually used (tiers +
+        # note for excess). Unknown usage no longer saves through the web
+        # form; powder bags alone must not mark the balance unknown.
         from .models import PackagingRecord,PowderHolding
         self.setup_stock();self.mill();self.session(self.prod)
         data={'request_key':str(uuid.uuid4()),'date':self.today.isoformat(),'material':'maize','shift':'morning','powder_used_kg':'','powder_used_bags':'2','packs':'10','pack_size_kg':'10'}
+        response=self.client.post(reverse('operations:packaging'),data)
+        self.assertEqual(response.status_code,200)
+        self.assertIn('powder_used_kg',response.context['form'].errors)
+        self.assertFalse(PackagingRecord.objects.exists())
+        data={**data,'request_key':str(uuid.uuid4()),'powder_used_kg':'100'}
         self.assertEqual(self.client.post(reverse('operations:packaging'),data).status_code,302)
-        rec=PackagingRecord.objects.get();self.assertIsNone(rec.powder_used_kg);self.assertEqual(rec.powder_used_bags,2)
-        self.assertIsNone(PowderHolding.objects.get(officer=self.prod,material='maize').kg)
+        rec=PackagingRecord.objects.get();self.assertEqual(rec.powder_used_kg,Decimal('100'));self.assertEqual(rec.powder_used_bags,2)
+        self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('75.50'))
 
 class FinishedGoodsWorkflowTests(TestCase):
     def setUp(self):
@@ -247,9 +255,9 @@ class FinishedGoodsWorkflowTests(TestCase):
         return services.return_finished(handover_id=obj.pk,actor=actor or self.prod,key=key or uuid.uuid4(),packs=packs)
     def test_partial_then_final_moves_only_confirmed_packs(self):
         from .models import FinishedStockEvent
-        obj=self.send();self.assertEqual(self.prod_stock(),13);self.assertEqual(self.store_stock(),0)
-        first=self.receive(obj,3);obj.refresh_from_db();self.assertEqual(obj.status,'partial');self.assertEqual(obj.received_packs,3);self.assertEqual(self.store_stock(),3)
-        self.receive(obj,4,is_final=True);obj.refresh_from_db();self.assertEqual(obj.status,'accepted');self.assertEqual(self.store_stock(),7)
+        obj=self.send();self.assertEqual(self.prod_stock(),20);self.assertEqual(self.store_stock(),0)  # pending: stays with production
+        first=self.receive(obj,3);obj.refresh_from_db();self.assertEqual(obj.status,'partial');self.assertEqual(obj.received_packs,3);self.assertEqual(self.store_stock(),3);self.assertEqual(self.prod_stock(),17)
+        self.receive(obj,4,is_final=True);obj.refresh_from_db();self.assertEqual(obj.status,'accepted');self.assertEqual(self.store_stock(),7);self.assertEqual(self.prod_stock(),13)
         self.assertEqual(list(obj.stock_events.order_by('id').values_list('kind',flat=True)),['sent','received','received'])
         with self.assertRaises(ValidationError):self.receive(obj,1,True)
         self.assertEqual(FinishedStockEvent.objects.filter(kind='packaged').count(),2);self.assertEqual(first.stock_event.packs,3)
@@ -257,14 +265,14 @@ class FinishedGoodsWorkflowTests(TestCase):
         obj=self.send()
         with self.assertRaises(ValidationError):self.receive(obj,4,is_final=True)
         self.receive(obj,4,is_final=True,reason='Count differs')
-        obj.refresh_from_db();self.assertEqual(obj.status,'disputed');self.assertEqual(obj.received_packs,4);self.assertEqual(self.store_stock(),4);self.assertEqual(self.prod_stock(),13)
+        obj.refresh_from_db();self.assertEqual(obj.status,'disputed');self.assertEqual(obj.received_packs,4);self.assertEqual(self.store_stock(),4);self.assertEqual(self.prod_stock(),16)
         with self.assertRaises(ValidationError):services.resolve_finished(handover_id=obj.pk,actor=self.md,note='Checked')
         with self.assertRaises(ValidationError):self.ret(obj,2,actor=self.other)
-        self.ret(obj,2);obj.refresh_from_db();self.assertEqual(obj.returned_packs,2);self.assertEqual(self.prod_stock(),15)
+        self.ret(obj,2);obj.refresh_from_db();self.assertEqual(obj.returned_packs,2);self.assertEqual(self.prod_stock(),16)  # returned packs never left
         with self.assertRaises(ValidationError):self.ret(obj,2)
         self.receive(obj,1,is_final=True);obj.refresh_from_db();self.assertEqual(obj.status,'disputed');self.assertEqual(self.store_stock(),5)
         with self.assertRaises(ValidationError):services.resolve_finished(handover_id=obj.pk,actor=self.prod,note='Checked')
-        with self.assertRaises(ValidationError):services.resolve_finished(handover_id=obj.pk,actor=self.md,note='')
+        # Resolution note optional (owner 2026-12-26).
         services.resolve_finished(handover_id=obj.pk,actor=self.md,note='Counts checked')
         obj.refresh_from_db();self.assertEqual(obj.status,'resolved');self.assertEqual(obj.resolution_note,'Counts checked');self.assertEqual(self.prod_stock()+self.store_stock(),20)
     def test_all_returned_needs_management_review(self):
@@ -289,7 +297,7 @@ class FinishedGoodsWorkflowTests(TestCase):
         key=uuid.uuid4();obj=self.send(key=key)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():self.send(packs=2,key=key)
-        self.assertEqual(self.prod_stock(),13);self.assertEqual(FinishedHandover.objects.count(),1)
+        self.assertEqual(self.prod_stock(),20);self.assertEqual(FinishedHandover.objects.count(),1)
         key2=uuid.uuid4();self.receive(obj,2,key=key2)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():self.receive(obj,2,key=key2)
@@ -298,13 +306,13 @@ class FinishedGoodsWorkflowTests(TestCase):
         key3=uuid.uuid4();self.ret(obj,2,key=key3)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():self.ret(obj,2,key=key3)
-        self.assertEqual(self.prod_stock(),15);self.assertEqual(FinishedPartialReturn.objects.count(),1)
+        self.assertEqual(self.prod_stock(),18);self.assertEqual(FinishedPartialReturn.objects.count(),1)
     def test_http_views_and_permissions(self):
         from .models import FinishedHandover
         self.session(self.prod)
         form={'request_key':str(uuid.uuid4()),'date':self.today.isoformat(),'material':'maize','pack_size_kg':'10','packs':'7','recipient':str(self.store.pk)}
         self.assertEqual(self.client.post(reverse('operations:finished_send'),form).status_code,302)
-        obj=FinishedHandover.objects.get();self.assertContains(self.client.get(reverse('operations:finished_home')),'Waiting')
+        obj=FinishedHandover.objects.get();self.assertContains(self.client.get(reverse('operations:finished_home')),'Pending')
         detail=reverse('operations:finished_detail',args=[obj.pk])
         self.session(self.store2);self.assertEqual(self.client.get(detail).status_code,404)
         self.session(self.raw);self.assertEqual(self.client.get(reverse('operations:finished_home')).status_code,403)
@@ -432,12 +440,13 @@ class FinishedGoodsWorkflowTests(TestCase):
         inbound=self.send();self.receive(inbound,7,is_final=True)
         self.assertEqual(self.store_stock(),7)
         key=uuid.uuid4();obj=services.send_sales_goods(actor=self.store,key=key,date=self.today,material='maize',pack_size_kg='10',packs=4,recipient=sm)
-        self.assertEqual(self.store_stock(),3);self.assertEqual(SalesManagerStock.objects.count(),0)
+        self.assertEqual(self.store_stock(),7);self.assertEqual(SalesManagerStock.objects.count(),0)  # pending: stays in store
         with self.assertRaises(IntegrityError):
             with transaction.atomic():services.send_sales_goods(actor=self.store,key=key,date=self.today,material='maize',pack_size_kg='10',packs=2,recipient=sm)
         with self.assertRaises(ValidationError):services.decide_sales_goods(handover_id=obj.pk,actor=other_sm,accept=True)
-        self.assertEqual(self.store_stock(),3)
+        self.assertEqual(self.store_stock(),7)
         services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=True)
+        self.assertEqual(self.store_stock(),3)
         self.assertEqual(SalesManagerStock.objects.get(officer=sm).packs,4)
         self.assertEqual(self.prod_stock()+self.store_stock()+SalesManagerStock.objects.get(officer=sm).packs,20)
         with self.assertRaises(ValidationError):services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=True)
@@ -453,7 +462,7 @@ class FinishedGoodsWorkflowTests(TestCase):
         obj=services.send_sales_goods(actor=self.store,key=uuid.uuid4(),date=self.today,material='maize',pack_size_kg='10',packs=4,recipient=sm)
         with self.assertRaises(ValidationError):services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=False,reason='')
         services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=False,reason='Count needs checking')
-        self.assertEqual(self.store_stock(),3);self.assertFalse(SalesManagerStock.objects.exists())
+        self.assertEqual(self.store_stock(),7);self.assertFalse(SalesManagerStock.objects.exists())  # disputed: stays in store
         with self.assertRaises(ValidationError):services.return_sales_goods(handover_id=obj.pk,actor=self.store2)
         services.return_sales_goods(handover_id=obj.pk,actor=self.store)
         obj.refresh_from_db();self.assertEqual(obj.status,'returned');self.assertEqual(self.store_stock(),7)
