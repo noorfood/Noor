@@ -57,27 +57,18 @@ class Round2IntegrationTests(TestCase):
         self.assertEqual(r.json()["data"]["results"][0]["status"],"duplicate")
         self.assertEqual(ApiRecord.objects.filter(kind="customers").count(),1)
 
-    def test_signing_challenge_via_api(self):
-        sales=self.login("sales2"); key="ab"*32
-        r=self.post("/api/v1/auth/signing/register-key/",sales,{"device_id":"dev-9","public_key":key,"password":PW})
-        self.assertEqual(r.status_code,200,r.content)
-        r=self.post("/api/v1/auth/signing/challenge/",sales,{"device_id":"dev-9"})
-        self.assertEqual(r.status_code,200,r.content)
-        ch=r.json()["data"]
-        sig=hmac.new(bytes.fromhex(key),ch["challenge"].encode(),hashlib.sha256).hexdigest()
-        r=self.post("/api/v1/auth/signing/verify/",sales,{"device_id":"dev-9","challenge_id":ch["challenge_id"],"signature":sig,"method":"fingerprint"})
-        self.assertEqual(r.status_code,200,r.content)
-        # replay refused
-        r=self.post("/api/v1/auth/signing/verify/",sales,{"device_id":"dev-9","challenge_id":ch["challenge_id"],"signature":sig,"method":"fingerprint"})
-        self.assertIn(r.status_code,(409,422))
-
-    def test_pin_and_password_reentry_via_api(self):
+    def test_signing_endpoints_are_harmless_noops(self):
         sales=self.login("sales2")
-        self.assertEqual(self.post("/api/v1/auth/pin/set/",sales,{"pin":"7391","password":PW}).status_code,200)
-        self.assertEqual(self.post("/api/v1/auth/pin/verify/",sales,{"pin":"7391","password":PW}).status_code,200)
-        self.assertEqual(self.post("/api/v1/auth/pin/verify/",sales,{"pin":"9999"}).status_code,422)
-        self.assertEqual(self.post("/api/v1/auth/password/reentry/",sales,{"password":PW}).status_code,200)
-        self.assertEqual(self.post("/api/v1/auth/password/reentry/",sales,{"password":"wrong"}).status_code,422)
+        for path,body in [
+            ("/api/v1/auth/signing/register-key/",{"device_id":"dev-9","public_key":"ab"*32}),
+            ("/api/v1/auth/signing/challenge/",{"device_id":"dev-9"}),
+            ("/api/v1/auth/signing/verify/",{"signature":"bad"}),
+            ("/api/v1/auth/pin/set/",{"pin":"7391"}),
+            ("/api/v1/auth/pin/verify/",{"pin":"9999"}),
+            ("/api/v1/auth/password/reentry/",{"password":"wrong"})]:
+            r=self.post(path,sales,body)
+            self.assertEqual(r.status_code,200,(path,r.content))
+            self.assertFalse(r.json()["data"]["signing_required"])
 
     def test_commission_statement_endpoint_no_double_count(self):
         # Retained at sale: statement endpoint is a summary, nothing payable.

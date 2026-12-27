@@ -148,9 +148,9 @@ class HandoverWorkflowTests(TestCase):
             material="maize", location="clean_store").bags, 40)
         self.assertEqual(ProductionHolding.objects.get(
             officer=self.prod, material="maize").bags, 10)
-        r = self.post("prod1", f"/api/v1/production-handovers/{hid}/accept/",
-                      {"password": PW})
-        self.assertEqual(r.status_code, 409, r.content)
+        r = self.post("prod1", f"/api/v1/production-handovers/{hid}/accept/", {})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertTrue(r.json()["data"].get("idempotent"))
         self.assertEqual(ProductionHolding.objects.get(
             officer=self.prod, material="maize").bags, 10)
 
@@ -217,10 +217,10 @@ class HandoverWorkflowTests(TestCase):
             officer=self.prod).packs, 18)
         self.assertEqual(FinishedStoreStock.objects.get(
             material="maize").packs, 12)
-        # Re-accept cannot double-move.
-        r = self.post("fin1", f"/api/v1/finished-handovers/{hid}/accept/",
-                      {"password": PW})
-        self.assertEqual(r.status_code, 409, r.content)
+        # Re-accept is idempotent and cannot double-move.
+        r = self.post("fin1", f"/api/v1/finished-handovers/{hid}/accept/", {})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertTrue(r.json()["data"].get("idempotent"))
         self.assertEqual(FinishedStoreStock.objects.get(
             material="maize").packs, 12)
 
@@ -471,14 +471,15 @@ class HandoverWorkflowTests(TestCase):
         self.assertIsNone(BranCollection.objects.get(pk=cid).bran_sale_id)
 
     # ------------------------------------- note optional/packaging ----
-    def test_packaging_excess_note_optional_flag_still_alerts(self):
+    def test_packaging_client_flour_ignored_locked_calculation(self):
         self.seed_stage2()
         r = self.post("prod1", "/api/v1/packaging-records/",
                       {"material": "maize", "packs": 8,
                        "pack_size_kg": "10", "powder_used_kg": "84"})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["data"]["flag_level"], "critical")
-        self.assertTrue(r.json()["data"]["flagged_for_md"])
+        self.assertEqual(r.json()["data"]["flag_level"], "ok")
+        self.assertFalse(r.json()["data"]["flagged_for_md"])
+        self.assertEqual(str(r.json()["data"]["powder_used_kg"]), "80")
 
     # ------------------------------------------------ correction ----
     def test_correction_edit_returns_to_requester_only(self):

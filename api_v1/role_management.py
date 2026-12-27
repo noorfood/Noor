@@ -508,6 +508,8 @@ def roles_payload():
             "conflict": bool(conflicts),
             "conflict_holders": [person(u) for u in conflicts],
             "vacant": holder is None and not conflicts,
+            "assignable_on_add_staff": bool(
+                holder is None and not conflicts and code != "md"),
         })
     return rows
 
@@ -950,8 +952,9 @@ def start_cover(data, actor):
                    {"role": ["Unknown role."]})
     if cover_user is None or A.user_status(cover_user) != "active":
         return err(422, "validation_failed",
-                   "Choose an active staff member to cover.",
-                   {"cover_staff_id": ["Choose active staff."]})
+                   "Choose an existing active staff member to cover. "
+                   "Cover never creates a new account.",
+                   {"cover_staff_id": ["Choose existing staff."]})
     sync_existing_assignments(actor)
     holder, conflicts = current_holder(role)
     if conflicts:

@@ -65,7 +65,7 @@ MATRIX = {
         ["sender"], False, "handover", "Handover accepted",
         "Your handover was accepted.", "handover_detail"),
     "handover_partial": _e(
-        ["sender", "md"], True, "handover", "Handover partly accepted",
+        ["sender"], True, "handover", "Handover partly accepted",
         "A handover was only partly accepted and needs review.",
         "handover_detail"),
     "return_confirmed": _e(
@@ -120,7 +120,7 @@ MATRIX = {
         ["sender"], False, "warehouse", "Warehouse verified",
         "A warehouse record was verified.", "warehouse_verification"),
     "warehouse_not_verified": _e(
-        ["sender", "md"], True, "warehouse",
+        ["sender"], True, "warehouse",
         "Warehouse not verified",
         "A warehouse record was not verified and needs review.",
         "warehouse_verification"),
@@ -290,8 +290,19 @@ _RESOURCE_SCREENS = {
     "bran_collection": "bran_confirm",
     "bran-collections": "bran_confirm",
     "expenses": "expenses",
+    "reports": "report_summary",
+    "report-summary": "report_summary",
     "direct-sales": "direct_sale_detail",
     "staff": "staff_detail",
+    "milling-records": "milling_detail",
+    "packaging-records": "packaging_detail",
+    "stock-adjustments": "stock_adjustment_detail",
+    "reported-sales": "sale_detail",
+    "distributions": "distribution_detail",
+    "cleaning_job": "cleaning_detail",
+    "milling_record": "milling_detail",
+    "packaging_record": "packaging_detail",
+    "bran_collection": "bran_confirm",
 }
 
 _ROLE_FILTERS = {
@@ -398,6 +409,12 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
         raise ValueError(f"unknown notification event: {event!r}") from None
     if event in SUPPRESSED_EVENTS:
         return []  # FYI/team event: visible in app + reports, not notified
+    if event == "security_alert":
+        _action = str((payload or {}).get("action") or "")
+        if _action not in ("reset_request", "login_lockout"):
+            # Password reset/suspend already notify via staff_changed;
+            # a second generic security alert is noise.
+            return []
     if payload is not None and not isinstance(payload, dict):
         raise ValueError("payload must be a dict or None")
     reference = "" if reference is None else str(reference)
@@ -452,14 +469,31 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
     # Deep link to the real record: resource + record_id + action ride in
     # payload, screen/deep_link on the row and in push data.
     payload = dict(payload or {})
+    _aliases = {"milling_record": "milling-records",
+                "packaging_record": "packaging-records",
+                "cleaning_job": "cleaning-jobs",
+                "bran_collection": "bran-collections",
+                "record_correction": "record-corrections"}
+    if payload.get("resource") in _aliases:
+        payload["resource"] = _aliases[payload["resource"]]
     if not payload.get("resource") and reference.count(":") >= 2:
         _parts = reference.split(":")
-        payload["resource"] = _parts[1]
+        payload["resource"] = _aliases.get(_parts[1], _parts[1])
         if _parts[-1].isdigit():
             payload.setdefault("record_id", int(_parts[-1]))
     if payload.get("record_id") is None and reference.rsplit(":", 1)[-1].isdigit():
         payload["record_id"] = int(reference.rsplit(":", 1)[-1])
     payload.setdefault("action", dedupe_suffix or event)
+    if event == "needs_review":
+        _labels = {"milling-records": "Milling needs review",
+                   "packaging-records": "Packaging needs review",
+                   "stock-adjustments": "Stock adjustment needs decision",
+                   "bran-collections": "Bran collection needs review",
+                   "cleaning-jobs": "Cleaning needs review"}
+        _label = _labels.get(payload.get("resource"))
+        if _label and not title:
+            eff_title = _label
+            eff_body = "Open the record to review it."
     if not screen and payload.get("resource") in _RESOURCE_SCREENS \
             and not event.startswith("correction_"):
         # Correction notifications open the correction (edit/decide),

@@ -121,7 +121,8 @@ class WebParityTests(TestCase):
             'note': 'small spillage'})
         self.assertEqual(r.status_code, 302, r.content[:800])
         rec = PackagingRecord.objects.order_by('-id').first()
-        self.assertIn('[warning]', rec.review_note)
+        self.assertIn('[ok]', rec.review_note)
+        self.assertEqual(str(rec.powder_used_kg), '80.00')
         # form labels/helpers present
         r = self.clients['prod'].get(reverse('operations:milling'))
         self.assertContains(r, 'Bags used')
@@ -193,7 +194,7 @@ class WebParityTests(TestCase):
         rec = MillingRecord.objects.get()
         r = self.clients['prod'].post(reverse('operations:corrections'), {
             'resource': 'milling-records', 'record_id': rec.pk,
-            'requested_change': 'Machine name was wrong', 'reason': 'typo'})
+            'requested_change': 'Bags were wrong', 'reason': 'typo'})
         self.assertEqual(r.status_code, 302, r.content[:800])
         c = RecordCorrection.objects.get()
         # requester cannot approve own request
@@ -209,13 +210,13 @@ class WebParityTests(TestCase):
         self.assertEqual(c.status, 'approved')
         r = self.clients['prod'].post(
             reverse('operations:correction_detail', args=[c.pk]),
-            {'action': 'apply', 'field': 'machine', 'value': 'Mill B'})
+            {'action': 'apply', 'field': 'bags', 'value': '4'})
         c.refresh_from_db()
         rec.refresh_from_db()
         self.assertEqual(c.status, 'applied')
-        self.assertEqual(rec.machine, 'Mill B')
-        self.assertEqual(c.new_values.get('machine'), 'Mill B')
+        self.assertEqual(rec.bags, 4)
+        self.assertEqual(str(c.new_values.get('bags')), '4')
         r = self.clients['prod'].get(
             reverse('operations:correction_detail', args=[c.pk]))
         self.assertContains(r, 'EDITED')
-        self.assertContains(r, 'Mill B')
+        self.assertContains(r, '4')

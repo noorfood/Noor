@@ -45,7 +45,7 @@ class Stage1ServerTests(TestCase):
         return self.client.get(path,
             HTTP_AUTHORIZATION=f"Bearer {self.tokens[who]}")
 
-    def test_wrong_signing_password_plain_422_not_500(self):
+    def test_signing_removed_wrong_password_ignored(self):
         BagPosition.objects.create(material="maize",
                                    location="clean_store", bags=50)
         r = self.post("raw1", "/api/v1/production-handovers/",
@@ -54,15 +54,10 @@ class Stage1ServerTests(TestCase):
         for body in ({"password": "wrong-password"}, {"pin": "9999"}):
             r = self.post("prod1",
                           f"/api/v1/production-handovers/{hid}/accept/", body)
-            self.assertIn(r.status_code, (403, 422, 423), r.content)
+            self.assertEqual(r.status_code, 200, r.content)  # signing removed
             self.assertNotEqual(r.status_code, 500)
-            self.assertIn("message", r.json())
-        # Still pending; correct password then works.
         det = self.get("prod1", f"/api/v1/production-handovers/{hid}/")
-        self.assertEqual(det.json()["data"]["status"], "pending")
-        r = self.post("prod1", f"/api/v1/production-handovers/{hid}/accept/",
-                      {"password": PW})
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(det.json()["data"]["status"], "accepted")
 
     def test_gm_recipient_lists_sales_handovers_and_bran_detail(self):
         r = self.post("fin1", "/api/v1/sales-handovers/",

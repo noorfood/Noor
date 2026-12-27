@@ -121,8 +121,8 @@ class ServiceWiringTests(WiringBase):
             clean_bags=8, clean_weight_kg=None, loss_weight_kg=None,
             is_final=True, actor=self.raw)
         self.assertIn("cleaning_count_difference", kinds_for(self.gm))
-        self.assertIn("needs_review", kinds_for(self.md))
-        self.assertIn("needs_review", kinds_for(self.gm))
+        self.assertNotIn("needs_review", kinds_for(self.md))  # no duplicate generic
+        self.assertNotIn("needs_review", kinds_for(self.gm))
 
     def test_money_waiting_confirmed_md_and_correction(self):
         from commerce import services
@@ -288,7 +288,7 @@ class ApiWiringTests(WiringBase):
     def test_staff_create_and_suspend_via_api(self):
         md = self.login("wire_md")
         r = self.post("/api/v1/staff/", md, {
-            "username": "wire_new", "role": "sales_manager",
+            "username": "wire_new",
             "full_name": "Fictional New", "password": "wire-temp-pass-1!"})
         self.assertEqual(r.status_code, 201, r.content)
         new_id = r.json()["data"]["id"]

@@ -85,7 +85,7 @@ class Stage2Tests(TestCase):
         r = self.post("md1", "/api/v1/opening-balances/",
                       {"staff_id": self.sm.pk, "balance_type": "packs",
                        "material": "maize", "quantity": 10})
-        self.assertEqual(r.status_code, 422, r.content)  # unsigned
+        self.assertEqual(r.status_code, 201, r.content)  # signing removed
         self.opening(self.sm, "packs", 10)
         self.assertEqual(SalesManagerStock.objects.get(
             officer=self.sm, material="maize").packs, 10)

@@ -489,8 +489,8 @@ def _apply_opening(staff, balance_type, material, size, target, delta):
 
 
 def opening_balances(request, ep, user, role, data, pid):
-    """MD opening balances: POST sets a staff custody baseline (signed
-    with MD password/PIN/fingerprint, audited); GET lists entries."""
+    """MD opening balances: POST sets a staff custody baseline
+    (MD-only, audited, no signing); GET lists entries."""
     from .models import OpeningBalance
     if role != "md":
         return _err(403, "forbidden_role",
@@ -498,24 +498,7 @@ def opening_balances(request, ep, user, role, data, pid):
     if ep["method"] == "GET":
         rows = OpeningBalance.objects.all()[:500]
         return _ok([_opening_out(r) for r in rows])
-    # Signed: password / PIN / fingerprint challenge, like accept.
-    from . import signing as S
-    try:
-        if data.get("challenge_id") and data.get("signature"):
-            S.verify_signature(user.pk, data.get("device_id") or "",
-                               data["challenge_id"], data["signature"],
-                               data.get("signature_method", "fingerprint"))
-        elif data.get("pin"):
-            S.verify_pin(user.pk, data["pin"])
-        elif data.get("password"):
-            S.verify_password_reentry(user, data["password"])
-        else:
-            return _err(422, "signing_required",
-                        "Sign opening balances with fingerprint, PIN, "
-                        "or password.",
-                        {"signature": ["Signing is required."]})
-    except S.SigningError as e:
-        return _err(e.status, e.code, e.message, e.fields)
+    # Signing removed: MD role check above is the gate.
 
     entries = data.get("entries") if isinstance(data.get("entries"), list) \
         else [data]

@@ -157,7 +157,7 @@ def record_milling(*,key,date,material,shift,bags,input_weight_kg,powder_kg,mach
     if ProductionTransfer.objects.filter(recipient=actor,material=material,status='accepted',date__gt=date).exists(): raise ValidationError('Date cannot be before a later confirmed handover.')
     holding,_=ProductionHolding.objects.get_or_create(officer=actor,material=material)
     if holding.bags<bags: raise ValidationError('Not enough clean bags available to you.')
-    record=MillingRecord.objects.create(request_key=key,date=date,material=material,shift=shift,bags=bags,input_weight_kg=input_weight,powder_kg=powder,powder_bags=powder_bags,machine=machine.strip(),officer=actor)
+    record=MillingRecord.objects.create(request_key=key,date=date,material=material,shift=shift,bags=bags,input_weight_kg=input_weight,powder_kg=powder,powder_bags=powder_bags,machine='',officer=actor)
     _post(material=material,source='production',destination=None,bags=bags,date=date,actor=actor,kind='milling_input',milling=record)
     holding.bags-=bags;holding.save(update_fields=['bags'])
     stock,_=PowderHolding.objects.get_or_create(officer=actor,material=material)
@@ -172,9 +172,9 @@ def record_milling(*,key,date,material,shift,bags,input_weight_kg,powder_kg,mach
 @transaction.atomic
 def record_packaging(*,key,date,material,shift,powder_used_kg,packs,pack_size_kg,actor,powder_used_bags=None):
     actor=_production_actor(actor,material,shift,date)
-    used=weight(powder_used_kg); size=weight(pack_size_kg); packs=count(packs)
+    size=weight(pack_size_kg); packs=count(packs); used=(size*packs if size is not None and packs else None)  # client flour ignored, locked calculation
     if size is None: raise ValidationError('Enter the pack size.')
-    bags_used=count(powder_used_bags) if powder_used_bags not in (None,'') else None
+    bags_used=None
     if size>Decimal('999999.99'): raise ValidationError('Enter a valid pack size.')
     # A new-path milling record establishes this officer's powder holding.
     # Absence of a ledger is not proof of zero; opening stock requires reconciliation.

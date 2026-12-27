@@ -175,7 +175,7 @@ def bran_collections(request, ep, user, role, data, pid):
         _notify("bran_confirm_needed", actor=user, sender=user, receiver=None,
                 reference=f"api:bran_collection:{c.pk}",
                 dedupe_suffix="pending_gm",
-                payload={"material": material, "bags": bags})
+                payload={"resource": "bran-collections", "record_id": c.pk, "material": material, "bags": bags})
         out = _bran_out(c)
         out["bran_balance"] = bran_balance()
         return ok(out, 201)
@@ -252,14 +252,14 @@ def bran_collections(request, ep, user, role, data, pid):
                 
                 reference=f"api:bran_collection:{c.pk}",
                 dedupe_suffix="confirmed_over" if over else "confirmed",
-                payload={"material": c.material, "bags": c.bags,
+                payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                          "over_balance": over})
         if over:
             _notify("needs_review", actor=user, sender=recorder,
                     receiver=recorder, extra_roles=("md",),
                     reference=f"api:bran_collection:{c.pk}",
                     dedupe_suffix="over_balance",
-                    payload={"material": c.material, "bags": c.bags,
+                    payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                              "bran_balance_before": balance_before})
         out = _bran_out(c)
         out["bran_balance"] = bran_balance()
@@ -297,7 +297,7 @@ def bran_collections(request, ep, user, role, data, pid):
                 extra_users=(recorder,) if recorder else (),
                 reference=f"api:bran_collection:{c.pk}",
                 dedupe_suffix="rejected",
-                payload={"material": c.material, "bags": c.bags,
+                payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                          "reason": c.rejection_reason})
         out = _bran_out(c)
         out["bran_balance"] = bran_balance()
@@ -1125,7 +1125,7 @@ def milling_create(user, role, data):
             input_weight_kg=dec(data.get("input_weight_kg")),
             powder_kg=powder,
             powder_bags=data.get("powder_bags") or None,
-            machine=str(data.get("machine") or "")[:100],
+            machine="",  # machine field removed; legacy value ignored
             note=str(data.get("note") or "")[:500], officer=user,
             review_status="needs_review"
             if (flag_level != "ok" or shortfall) else "normal",
@@ -1150,24 +1150,24 @@ def milling_create(user, role, data):
         stock.kg = (stock.kg or Decimal("0")) + powder
         stock.save(update_fields=["kg"])
     _notify("production_recorded", actor=user, sender=user, receiver=user,
-            extra_roles=("gm",), reference=f"bag_stock:milling_record:{record.pk}",
+            extra_roles=("gm",), reference=f"api:milling-records:{record.pk}",
             dedupe_suffix="recorded",
-            payload={"material": material, "bags": bags, "shift": shift})
+            payload={"resource": "milling-records", "record_id": record.pk, "material": material, "bags": bags, "shift": shift})
     if flag_level == "warning" and not shortfall:
         _notify("needs_review", actor=user, sender=user, receiver=user,
                 extra_roles=("gm",),
-                reference=f"bag_stock:milling_record:{record.pk}",
+                reference=f"api:milling-records:{record.pk}",
                 dedupe_suffix="flour_warning",
-                payload={"material": material, "bags_used": bags,
+                payload={"resource": "milling-records", "record_id": record.pk, "material": material, "bags_used": bags,
                          "powder_kg": str(powder),
                          "expected_flour_kg": str(expected),
                          "flag_level": "warning"})
     if low or shortfall:
         _notify("needs_review", actor=user, sender=user, receiver=user,
                 extra_roles=("md",),
-                reference=f"bag_stock:milling_record:{record.pk}",
+                reference=f"api:milling-records:{record.pk}",
                 dedupe_suffix="low_flour" if low else "custody_shortfall",
-                payload={"material": material, "bags_used": bags,
+                payload={"resource": "milling-records", "record_id": record.pk, "material": material, "bags_used": bags,
                          "powder_kg": str(powder),
                          "expected_flour_kg": str(expected),
                          "flag_level": flag_level})
@@ -1190,8 +1190,7 @@ def milling_create(user, role, data):
 def packaging_create(user, role, data):
     material, shift, on = _production_defaults(data)
     size = dec(data.get("pack_size_kg", data.get("pack_size")), Decimal("10"))
-    used = dec(data.get("powder_used_kg", data.get(
-        "flour_used_kg", data.get("actual_flour_kg", data.get("powder_used")))))
+    used = None  # client flour ignored; calculated below
     note = str(data.get("note") or data.get("reason") or
                data.get("explanation") or "").strip()
     fields = {}
@@ -1212,11 +1211,9 @@ def packaging_create(user, role, data):
     if fields:
         return err(422, "validation_failed", "Check the fields.", fields)
     expected = size * packs
-    if used is None:
-        used = expected  # legacy payloads without actual flour
-    if used <= 0:
-        return err(422, "validation_failed", "Check the fields.",
-                   {"powder_used_kg": ["Enter the flour actually used (kg)."]})
+    # Owner 2026-12-27: flour used is calculated and locked
+    # (8 packs x 10 kg = 80 kg); any client figure is ignored.
+    used = expected
     # Owner 2026-12-26: note is optional on every form. Excess flour is
     # still tier-flagged below (warning GM / critical MD) with or
     # without a note.
@@ -1257,25 +1254,25 @@ def packaging_create(user, role, data):
                              occurred_on=on, packaging=record)
     _notify("finished_recorded", actor=user, sender=user, receiver=user,
             extra_roles=("gm",),
-            reference=f"bag_stock:packaging_record:{record.pk}",
+            reference=f"api:packaging-records:{record.pk}",
             dedupe_suffix="recorded",
-            payload={"material": material, "packs": packs,
+            payload={"resource": "packaging-records", "record_id": record.pk, "material": material, "packs": packs,
                      "pack_size_kg": str(size)})
     if flag_level == "warning" and not shortfall:
         _notify("needs_review", actor=user, sender=user, receiver=user,
                 extra_roles=("gm",),
-                reference=f"bag_stock:packaging_record:{record.pk}",
+                reference=f"api:packaging-records:{record.pk}",
                 dedupe_suffix="flour_warning",
-                payload={"material": material, "packs": packs,
+                payload={"resource": "packaging-records", "record_id": record.pk, "material": material, "packs": packs,
                          "powder_used_kg": str(used),
                          "expected_flour_kg": str(expected),
                          "flag_level": "warning", "note": note})
     if high or shortfall:
         _notify("needs_review", actor=user, sender=user, receiver=user,
                 extra_roles=("md",),
-                reference=f"bag_stock:packaging_record:{record.pk}",
+                reference=f"api:packaging-records:{record.pk}",
                 dedupe_suffix="high_flour" if high else "custody_shortfall",
-                payload={"material": material, "packs": packs,
+                payload={"resource": "packaging-records", "record_id": record.pk, "material": material, "packs": packs,
                          "powder_used_kg": str(used),
                          "expected_flour_kg": str(expected), "note": note})
     out = serialize(record, role)
@@ -1420,10 +1417,9 @@ def debit_direct_sale_goods(sale):
 CORRECTION_WHITELIST = {
     "milling-records": ("bag_stock.MillingRecord",
         ("date", "material", "shift", "bags", "powder_kg", "powder_bags",
-         "input_weight_kg", "machine")),
+         "input_weight_kg")),
     "packaging-records": ("bag_stock.PackagingRecord",
-        ("date", "material", "shift", "packs", "pack_size_kg",
-         "powder_used_kg", "powder_used_bags")),
+        ("date", "material", "shift", "packs", "pack_size_kg")),
     "cleaning-jobs": ("bag_stock.CleaningJob",
         ("date", "material", "cleaner", "issued_bags", "weight_kg")),
     "production-handovers": ("bag_stock.ProductionTransfer",
@@ -1551,10 +1547,16 @@ def corrections(request, ep, user, role, data, pid):
             return err(422, "validation_failed",
                        "decision must be approve or reject.",
                        {"decision": ["Use approve or reject."]})
-        if c.status != "pending":
+        desired = "approved" if decision.startswith("approve") else "rejected"
+        keep = bool(data.get("keep_mine") or data.get("force_resolution") or
+                    str(data.get("resolution") or "").lower() in
+                    ("keep_mine", "keep-mine", "mine"))
+        if c.status == desired or (desired == "approved" and c.status == "applied"):
+            return ok({**_correction_out(c, role), "idempotent": True})
+        if c.status != "pending" and not (keep and c.status in ("approved", "rejected")):
             return err(409, "invalid_transition",
                        f"Request is already {c.status}.")
-        c.status = "approved" if decision.startswith("approve") else "rejected"
+        c.status = desired
         c.decided_by_id = user.pk
         c.decided_at = timezone.now()
         c.decision_note = str(data.get("note") or "")[:500]
@@ -1724,6 +1726,35 @@ def corrections(request, ep, user, role, data, pid):
                                 "requested": [str(-delta_bags)]})
                 pos.bags += delta_bags
                 pos.save(update_fields=["bags"])
+        elif c.resource == "packaging-records":
+            # Flour used is locked: packs x pack size, always.
+            new_used = (dec(target.pack_size_kg, Decimal("10"))
+                        * int(target.packs))
+            delta_used = new_used - dec(before["powder_used_kg"], Decimal("0"))
+            delta_packs = int(target.packs) - int(before["packs"])
+            Powder = _model("bag_stock.PowderHolding")
+            prow, _ = Powder.objects.get_or_create(
+                officer_id=target.officer_id, material=target.material)
+            if delta_used > (prow.kg or Decimal("0")):
+                return err(422, "insufficient_balance",
+                           "Not enough flour held for that correction.",
+                           {"held": [str(prow.kg)], "requested": [str(delta_used)]})
+            prow.kg = (prow.kg or Decimal("0")) - delta_used
+            prow.save(update_fields=["kg"])
+            if delta_packs:
+                Fin = _model("bag_stock.FinishedProductionStock")
+                frow, _ = Fin.objects.get_or_create(
+                    officer_id=target.officer_id, material=target.material,
+                    pack_size_kg=target.pack_size_kg)
+                if frow.packs + delta_packs < 0:
+                    return err(422, "insufficient_balance",
+                               "Packs already sent onward.",
+                               {"held": [str(frow.packs)],
+                                "requested": [str(-delta_packs)]})
+                frow.packs += delta_packs
+                frow.save(update_fields=["packs"])
+            updates["powder_used_kg"] = new_used
+            updates["review_status"] = "normal"
         elif c.resource == "distributions" and "qty_given" in fields_in:
             delta_given = int(target.qty_given) - int(before["qty_given"])
             if delta_given:

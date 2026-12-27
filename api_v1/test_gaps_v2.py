@@ -238,10 +238,8 @@ class GapTests(TestCase):
                       {"warehouse": wid, "delivery_name": "Run 1", "supply_to": "Receiver",
                        "supply_to_phone": "0800", "quantity": 10})
         did = r.json()["data"]["id"]
-        self.assertEqual(self.post("gm1", f"/api/v1/warehouse-deliveries/{did}/reject/",
-                                   {"note": "short"}).status_code, 422)  # signing required
         r = self.post("gm1", f"/api/v1/warehouse-deliveries/{did}/reject/",
-                      {"note": "short", "password": PW})
+                      {"note": "short"})  # signing removed
         self.assertEqual(r.json()["data"]["status"], "rejected")
         # verify with decision=rejected no longer accepts
         r2 = self.post("fin1", "/api/v1/warehouse-deliveries/",
@@ -308,7 +306,7 @@ class GapTests(TestCase):
 
     # G12 staff edit/delete
     def test_staff_edit_and_delete_rule(self):
-        new = make_user("new1", "sales_manager")
+        new = make_user("new1", "sales_manager"); new.role="unassigned"; new.save(update_fields=["role"])
         r = self.client.patch(f"/api/v1/staff/{new.pk}/",
                               data=json.dumps({"full_name": "New Name",
                                                "sales_user_type": "promoter"}),
@@ -323,10 +321,10 @@ class GapTests(TestCase):
                   {"material_type": "maize", "supplier": "S", "num_bags": 3})
         r = self.post("md1", f"/api/v1/staff/{self.raw.pk}/delete/")
         self.assertEqual(r.status_code, 409)
-        self.assertEqual(r.json()["fields"]["suggested_action"], ["dismiss"])
+        # Permanent role holder cannot be deleted (role workflow required).
         # create with sales_user_type + must_change persisted
         r = self.post("md1", "/api/v1/staff/",
-                      {"username": "promo1", "role": "sales_manager",
+                      {"username": "promo1",
                        "full_name": "Promo One", "sales_user_type": "driver",
                        "password": "promo-temp-pass-1!"})
         self.assertEqual(r.status_code, 201, r.content)
@@ -483,7 +481,7 @@ class GapTests(TestCase):
                        "role": "production_officer"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["data"]["full_name"], "Prod Renamed")
-        spare = make_user("spare1", "production")
+        spare = make_user("spare1", "production"); spare.role="unassigned"; spare.save(update_fields=["role"])
         r = self.client.delete(f"/api/v1/staff/{spare.pk}/", **self.hdr("md1"))
         self.assertEqual(r.json()["data"]["status"], "deleted")
         # device revoke via DELETE

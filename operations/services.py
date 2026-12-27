@@ -77,10 +77,10 @@ def receive_from_cleaner(*, key, job_id, date, clean, loss, actor):
     job.remaining_kg -= clean + loss
     job.save(update_fields=['remaining_kg'])
     if loss:
-        for _ev in ('needs_review','cleaning_count_difference'):
+        for _ev in ('cleaning_count_difference',):
             _notify(_ev,actor=actor,sender=job.issued_by,receiver=actor,
-                    reference=f'operations:cleaning_job:{job.pk}',dedupe_suffix=f'loss:{returned.pk}',
-                    payload={'material':job.material,'clean_kg':str(clean),'loss_kg':str(loss)})
+                    reference=f'api:cleaning-jobs:{job.pk}',dedupe_suffix=f'loss:{returned.pk}',
+                    payload={'resource':'cleaning-jobs','record_id':job.pk,'material':job.material,'clean_kg':str(clean),'loss_kg':str(loss)})
     return returned
 
 @transaction.atomic

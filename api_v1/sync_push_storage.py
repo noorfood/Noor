@@ -142,11 +142,10 @@ def replay_sync_batch(user, role, items, dispatch_fn):
     * Malformed items -> ``error`` 422 with field messages.
     * One bad item never aborts the batch.
 
-    Recording policy: only deterministic outcomes are recorded (2xx and
-    non-409 4xx), mirroring ``views.dispatch`` recording ``status < 500``.
-    409/5xx/exceptions are NOT recorded, so a later retry re-dispatches and
-    re-surfaces the conflict/failure instead of returning a stored
-    ``duplicate`` the client might treat as done.
+    Recording policy: only successful outcomes are recorded. Errors and
+    conflicts are NOT recorded, so a later retry (or keep-mine
+    resolution) re-dispatches instead of replaying a stored failure
+    forever -- the queued-decision hang in owner screenshots.
     """
     if not isinstance(items, (list, tuple)):
         raise ValueError("items must be a list of sync item objects")
@@ -164,21 +163,30 @@ def replay_sync_batch(user, role, items, dispatch_fn):
             prev = IdempotencyRecord.objects.filter(user_id=user_id, key=key).first()
         except Exception:
             prev = None
+        if prev is not None and prev.status_code >= 400:
+            # Stored failure from an older build: never poison retries.
+            try:
+                prev.delete()
+            except Exception:
+                pass
+            prev = None
         if prev is not None:
-            # Accept both the canonical sync hash and the raw-body hash a
-            # direct (non-sync) request with the same key would have stored.
             _hashes = {_body_hash(body),
                        hashlib.sha256(json.dumps(body, default=str).encode()).hexdigest()}
+            _keep = bool(body.get("keep_mine") or body.get("force_resolution")
+                         or str(body.get("resolution") or "").lower()
+                         in ("keep_mine", "keep-mine", "mine"))
             if (prev.method != method or prev.path != path
-                    or prev.body_hash not in _hashes):
+                    or (prev.body_hash not in _hashes and not _keep)):
                 results.append(_sync_error(
                     client_id, 409, "idempotency_conflict",
                     "Idempotency-Key was used with a different request."))
                 continue
-            results.append({"client_id": client_id, "status": "duplicate",
-                            "status_code": prev.status_code,
-                            "response": prev.response or {}})
-            continue
+            if prev is not None:
+                results.append({"client_id": client_id, "status": "duplicate",
+                                "status_code": prev.status_code,
+                                "response": prev.response or {}})
+                continue
         try:
             outcome = dispatch_fn(method, path, body, key)
             status_code, response = outcome
@@ -198,7 +206,7 @@ def replay_sync_batch(user, role, items, dispatch_fn):
             status = "accepted"
         else:
             status = "error"
-        if status_code < 500 and status_code != 409:
+        if 200 <= status_code < 300:
             try:
                 # savepoint: the real dispatcher may already have recorded
                 # this key (views.dispatch does), which must not poison us.

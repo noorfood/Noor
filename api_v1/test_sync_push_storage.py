@@ -109,12 +109,12 @@ class SyncReplayTests(TestCase):
         second = replay_sync_batch(101, "gm", [item()], lambda *a: next(outcomes))
         self.assertEqual(second[0]["status"], "accepted")
 
-    def test_other_4xx_is_error_and_recorded(self):
+    def test_other_4xx_is_error_and_not_recorded_for_retry(self):
         results = replay_sync_batch(101, "gm", [item()],
                                     lambda *a: (422, {"code": "validation_failed"}))
         self.assertEqual((results[0]["status"], results[0]["status_code"]),
                          ("error", 422))
-        self.assertTrue(IdempotencyRecord.objects.filter(key="k1").exists())
+        self.assertFalse(IdempotencyRecord.objects.filter(key="k1").exists())
 
     def test_bad_items_isolated_batch_continues(self):
         calls = []

@@ -29,9 +29,7 @@ def build_schema():
         if ep["method"] in ("POST", "PUT", "PATCH"):
             op["parameters"] = params + [
                 {"name": "Idempotency-Key", "in": "header", "required": False, "schema": {"type": "string"}},
-                {"name": "X-Device-Id", "in": "header", "required": False, "schema": {"type": "string"}},
-                {"name": "X-Signature-Method", "in": "header", "required": False,
-                 "schema": {"type": "string", "enum": ["fingerprint", "pin", "password"]}}]
+                {"name": "X-Device-Id", "in": "header", "required": False, "schema": {"type": "string"}}]
             op["requestBody"] = {"content": {"application/json": {"schema": {"type": "object"}}}}
         paths.setdefault(ep["path"], {})[ep["method"].lower()] = op
     return {"openapi": "3.1.0",

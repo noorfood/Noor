@@ -61,22 +61,7 @@ def _notify(event, **kw):
 
 
 def _signing(data, user, request):
-    """Same three proofs as views.require_signing; returns error response or None."""
-    try:
-        if data.get("challenge_id") and data.get("signature"):
-            S.verify_signature(user.pk, data.get("device_id") or request.headers.get("X-Device-Id", ""),
-                               data["challenge_id"], data["signature"],
-                               data.get("signature_method", "fingerprint"))
-        elif data.get("pin"):
-            S.verify_pin(user.pk, data["pin"])
-        elif data.get("password"):
-            S.verify_password_reentry(user, data["password"])
-        else:
-            return err(422, "signing_required",
-                       "Sign this action with fingerprint challenge, PIN, or password.",
-                       {"signature": ["Signing is required for this action."]})
-    except S.SigningError as e:
-        return err(e.status, e.code, e.message, e.fields)
+    """Signing removed: legacy fields ignored, never required."""
     return None
 
 
@@ -185,7 +170,9 @@ def warehouse_reject(request, user, role, data, pid):
     bad = _signing(data, user, request)
     if bad:
         return bad
-    if obj.status != "pending":
+    if obj.status == "rejected":
+        return ok({**serialize(obj, role), "idempotent": True})
+    if obj.status != "pending" and not _keep_mine(data):
         return err(409, "invalid_transition", f"Delivery is already {obj.status}.",
                    {"current_status": [obj.status]})
     if not str(data.get("reason") or data.get("note") or "").strip():
@@ -204,12 +191,21 @@ def warehouse_reject(request, user, role, data, pid):
     return ok(serialize(obj, role))
 
 
+def _keep_mine(data):
+    return bool(data.get("keep_mine") or data.get("force_resolution") or
+                str(data.get("resolution") or "").lower() in
+                ("keep_mine", "keep-mine", "mine"))
+
+
 def direct_sale_decision(user, role, data, pid, approve):
     model = _model("sales.DirectSalePayment")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Direct sale not found.")
-    if obj.status != "pending_md":
+    desired = "confirmed" if approve else "rejected"
+    if obj.status == desired:
+        return ok({**serialize(obj, role), "idempotent": True})
+    if obj.status != "pending_md" and not _keep_mine(data):
         return err(409, "invalid_transition", f"Direct sale is already {obj.status}.",
                    {"current_status": [obj.status]})
     obj.status = "confirmed" if approve else "rejected"
@@ -234,10 +230,12 @@ def expense_decision(user, role, data, pid, approve):
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Expense not found.")
-    if obj.recorded_by_id == user.pk:
-        return err(403, "forbidden_role",
-                   "The person who recorded an expense cannot decide it. The other of MD/GM must decide.")
-    if obj.status != "pending":
+    # Legacy/automated expenses may be recorded under the MD; the MD
+    # must still be able to approve them (owner screenshot 2026-12-27).
+    desired = "approved" if approve else "rejected"
+    if obj.status == desired:
+        return ok({**serialize(obj, role), "idempotent": True})
+    if obj.status != "pending" and not _keep_mine(data):
         return err(409, "invalid_transition", f"Expense is already {obj.status}.",
                    {"current_status": [obj.status]})
     obj.status = "approved" if approve else "rejected"

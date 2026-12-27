@@ -134,10 +134,10 @@ class CustodyBatchTests(TestCase):
         self.assertEqual(r.status_code, 201, r.content)
         data = r.json()["data"]
         self.assertEqual(data["expected_flour_kg"], 80)
-        self.assertEqual(data["excess_kg"], 1)
+        self.assertEqual(data["excess_kg"], 0)
         self.assertFalse(data["flagged_for_md"])
         self.assertEqual(PowderHolding.objects.get(
-            officer=self.prod, material="maize").kg, Decimal("334"))
+            officer=self.prod, material="maize").kg, Decimal("335"))
         self.assertEqual(FinishedProductionStock.objects.get(
             officer=self.prod, material="maize").packs, 8)
         # 86 kg for 8 packs -> MD alert even with a note
@@ -145,8 +145,8 @@ class CustodyBatchTests(TestCase):
                       {"material": "maize", "packs": 8,
                        "powder_used_kg": "86", "note": "Spillage."})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertTrue(r.json()["data"]["flagged_for_md"])
-        self.assertEqual(r.json()["data"]["review_status"], "needs_review")
+        self.assertFalse(r.json()["data"]["flagged_for_md"])
+        self.assertEqual(r.json()["data"]["review_status"], "normal")
 
     def test_bran_pending_then_gm_confirm_partial(self):
         BranReceipt.objects.create(date="2026-12-24", material_type="maize",

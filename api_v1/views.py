@@ -3,8 +3,8 @@ Error format (brief 10.1): {code, message, fields, request_id}.
 Pagination: cursor (base64 of last id), limit<=100, filters status/from/to/product/person/q.
 Writes honour Idempotency-Key and run enforcement.py service checks
 (custody transitions, partial caps, credit limit, proof thresholds, version).
-Signing is real challenge-response (signing.py): X-Signature-Method plus
-challenge/signature or PIN in body on signed actions; see docs/API_EXAMPLES.md."""
+PIN/thumbprint signing was removed 2026-12-27; legacy signing fields
+and headers are ignored."""
 import base64, hashlib, json, secrets, uuid
 from datetime import date
 from django.apps import apps
@@ -205,7 +205,7 @@ def _notify_create(ep, data, user, role, obj):
     (the API create path bypasses services, so this fires exactly once)."""
     res = ep["resource"]
     ref = f"api:{res}:{getattr(obj, 'pk', '')}"
-    payload = {"resource": res}
+    payload = {"resource": res, "record_id": getattr(obj, "pk", None)}
     if res == "warehouse-deliveries":
         _notify("warehouse_waiting_verification", actor=user, sender=user,
                 receiver=None, extra_roles=("gm",), reference=ref,
@@ -419,7 +419,8 @@ def _notify_action(ep, action, data, user, role, pid, parent, created=None):
                 extra_roles=("md",), reference=ref,
                 dedupe_suffix=f"flag:{created_pk}", payload=payload)
     elif action == "flags":
-        _notify("needs_review", actor=user, sender=sender, receiver=user,
+        _notify("needs_review", actor=user, sender=sender, receiver=None,
+                extra_roles=("md",),
                 reference=ref, dedupe_suffix=f"flag:{created_pk}",
                 payload=payload)
     elif action == "messages":
@@ -974,23 +975,12 @@ def dispatch_internal(method, path, body, user, role, idem_key=""):
     return 404, {"code":"not_found","message":"Endpoint not found.","fields":{"path":[path]}}
 
 def require_signing(data, user, role, request):
-    """Signed actions need challenge signature, PIN, or password (brief signing).
+    """Owner 2026-12-27: PIN/thumbprint signing removed completely.
 
-    Stage 1 fix: a wrong signing password/PIN/signature is a plain
-    refusal (422/403 with message), never an unhandled 500."""
-    try:
-        if data.get("challenge_id") and data.get("signature"):
-            S.verify_signature(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""),
-                data["challenge_id"], data["signature"], data.get("signature_method","fingerprint")); return
-        if data.get("pin"):
-            S.verify_pin(user.pk, data["pin"]); return
-        if data.get("password"):
-            S.verify_password_reentry(user, data["password"]); return
-    except S.SigningError as e:
-        raise E.ApiError(e.status, e.code, e.message, e.fields) from None
-    raise E.ApiError(422, "signing_required",
-        "Sign this action with fingerprint challenge, PIN, or password.",
-        {"signature": ["Signing is required for this action."]})
+    Authenticated role checks still apply; any legacy signing fields
+    sent by an old app build are ignored, never verified.
+    """
+    return None
 
 # ---- special handlers -------------------------------------------------------
 def special(request, ep, user, role, params):
@@ -1035,7 +1025,7 @@ def special(request, ep, user, role, params):
                    "feature_flags": {"offline_sync": True, "push": True},
                    "roles": A.ROLES, "pack": {"size": "10kg", "pieces": 10}})
     if path == "/api/v1/content/help/":
-        return ok({"topics": [{"title": "Signing in", "body": "Use your username and password. PIN or fingerprint signs actions."},
+        return ok({"topics": [{"title": "Signing in", "body": "Use your username and password. Records submit directly."},
                               {"title": "No activity", "body": "Press No activity today when there is no work."}]})
     if path == "/api/v1/auth/login/":
         u = A.find_user(data.get("username", ""))
@@ -1092,40 +1082,16 @@ def special(request, ep, user, role, params):
         _code = 201 if not _bad else 422 if not _acc else 207
         return ok({"results": results, "accepted": _acc, "errors": _bad,
                    "has_errors": bool(_bad)}, _code)
-    if path == "/api/v1/auth/signing/challenge/":
-        try: return ok(S.issue_challenge(user.pk, data.get("device_id") or request.headers.get("X-Device-Id","")))
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/signing/verify/":
-        try:
-            out = S.verify_signature(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""),
-                data.get("challenge_id",""), data.get("signature",""), data.get("method","fingerprint"))
-            return ok(out)
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/signing/register-key/":
-        try:
-            S.verify_password_reentry(user, data.get("password",""))
-            return ok(S.register_device_key(user.pk, data.get("device_id") or request.headers.get("X-Device-Id",""), data.get("public_key","")))
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/pin/set/":
-        try:
-            S.verify_password_reentry(user, data.get("password",""))
-            return ok(S.set_pin(user.pk, data.get("pin","")))
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/pin/verify/":
-        try: return ok(S.verify_pin(user.pk, data.get("pin","")))
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/pin/reset/":
-        try: return ok(S.reset_pin(role, data.get("user_id")))
-        except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
-    if path == "/api/v1/auth/password/reentry/":
-        try: pw_ok = S.verify_password_reentry(user, data.get("password",""))
-        except S.SigningError: pw_ok = False
-        if pw_ok:
-            ApiRecord.objects.create(kind="signing_event", reference="password",
-                payload={"method":"password","device_id":request.headers.get("X-Device-Id","")},
-                owner_id=user.pk, owner_role=role)
-            return ok({"signed": True, "method": "password"})
-        return err(422, "wrong_password", "Password is wrong.", {"password":["Wrong."]})
+    if path in ("/api/v1/auth/signing/challenge/",
+                "/api/v1/auth/signing/verify/",
+                "/api/v1/auth/signing/register-key/",
+                "/api/v1/auth/pin/set/", "/api/v1/auth/pin/verify/",
+                "/api/v1/auth/pin/reset/",
+                "/api/v1/auth/password/reentry/"):
+        # Signing removed (owner 2026-12-27): legacy endpoints are
+        # harmless no-ops so old app builds do not hang.
+        return ok({"signed": True, "signing_required": False,
+                   "method": "none"})
     if path == "/api/v1/commissions/statement/":
         # Retained-at-sale (owner 2026-12-25): no statement to approve or
         # pay. This returns what the seller retained and what expected
@@ -1334,9 +1300,7 @@ def dispatch(request, ep, **params):
                 _audit_api(request, ep, user, role, params,
                            err(403, "forbidden_role", "refused"))
                 return err(403, "forbidden_role", "Your role cannot use this endpoint.")
-    sig = request.headers.get("X-Signature-Method")
-    if sig and sig.lower() not in SIGN_METHODS:
-        return err(422, "bad_signature_method", "Unknown signature method.", {"X-Signature-Method": ["Use fingerprint, pin or password."]})
+    # Legacy X-Signature-Method header ignored (signing removed).
 
     # idempotency replay (writes). Stage 2 double-tap guard: an
     # identical POST create from the same user to the same endpoint
@@ -1362,10 +1326,26 @@ def dispatch(request, ep, **params):
     body_hash = hashlib.sha256(request.body or b"").hexdigest()
     if idem_key and method in ("POST", "PUT", "PATCH") and user is not None:
         prev = IdempotencyRecord.objects.filter(user_id=user.pk, key=idem_key, method=method, path=request.path).first()
+        if prev and prev.status_code >= 400:
+            # A failed attempt must never poison retries (queued MD
+            # decisions hung on a stored error). Re-dispatch it.
+            prev.delete(); prev = None
         if prev:
+            # Keep-mine resolution may add resolution fields to the
+            # same queued item; that is the same request, not a conflict.
             if prev.body_hash != body_hash:
-                return err(409, "idempotency_conflict", "Idempotency-Key was used with a different body.")
-            return JsonResponse(prev.response, status=prev.status_code)
+                try:
+                    _new_body = json.loads(request.body or b"{}")
+                except Exception:
+                    _new_body = {}
+                if not (isinstance(_new_body, dict) and
+                        (_new_body.get("resolution") == "keep_mine" or
+                         _new_body.get("keep_mine") or
+                         _new_body.get("force_resolution"))):
+                    return err(409, "idempotency_conflict", "Idempotency-Key was used with a different body.")
+                prev.delete(); prev = None
+            if prev is not None:
+                return JsonResponse(prev.response, status=prev.status_code)
 
     try:
         response = handle(request, ep, user, role, params)
@@ -1392,7 +1372,7 @@ def dispatch(request, ep, **params):
                                       fromlist=["now"]).now())
         except IntegrityError:
             pass
-    if idem_key and method in ("POST", "PUT", "PATCH") and user is not None and response.status_code < 500 and ep["resource"] != "factory-reset":
+    if idem_key and method in ("POST", "PUT", "PATCH") and user is not None and 200 <= response.status_code < 300 and ep["resource"] != "factory-reset":
         try:
             IdempotencyRecord.objects.create(user_id=user.pk, key=idem_key, method=method,
                 path=request.path, body_hash=body_hash, status_code=response.status_code,
@@ -1614,6 +1594,10 @@ def _confirm_return(ep, pid, data, user, role):
 
 def handle(request, ep, user, role, params):
     kind, method, data = ep["kind"], ep["method"], body_of(request)
+    if isinstance(data, dict):
+        for _k in ("pin", "signature", "challenge_id", "signature_method",
+                   "signing_method", "fingerprint", "biometric"):
+            data.pop(_k, None)
     model = bound_model(ep)
     pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
 
@@ -1656,10 +1640,8 @@ def handle(request, ep, user, role, params):
         device_id = request.headers.get("X-Device-Id") or data.get("device_id") or "default"
         dev = Device.objects.filter(user_id=user.pk, device_id=device_id).first()
         if method == "PATCH":
-            if data.get("public_key"):
-                try:
-                    S.verify_password_reentry(user, data.get("password",""))
-                except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
+            # Signing removed: legacy public_key is ignored.
+            data.pop("public_key", None)
             if "push_token" in data and not data.get("push_token"):
                 _device_call("unregister_device", user, device_id)
                 dev = Device.objects.filter(user_id=user.pk, device_id=device_id).first()
@@ -1676,11 +1658,6 @@ def handle(request, ep, user, role, params):
                 if dev is None:
                     dev, _created = Device.objects.get_or_create(user_id=user.pk, device_id=device_id)
                     dev.push_token = token or ""; dev.platform = platform or ""
-            if data.get("public_key"):
-                try:
-                    S.register_device_key(user.pk, device_id, data["public_key"])
-                    dev.refresh_from_db()
-                except S.SigningError as e: return err(e.status, e.code, e.message, e.fields)
             if "biometric_enabled" in data: dev.biometric_enabled = data["biometric_enabled"]
             if "platform" in data: dev.platform = data["platform"]
             dev.save()
@@ -1935,6 +1912,22 @@ def handle(request, ep, user, role, params):
         _pm, _parent_before = parent_obj(ep, pid)
         if _parent_before is None and str(pid).isdigit():
             _parent_before = ApiRecord.objects.filter(kind=ep["resource"], pk=pid).first()
+        # Idempotent actions: a queued/retried accept/reject/verify
+        # whose desired end state already happened is success, not a
+        # Needs-attention conflict, and custody never moves twice.
+        if _parent_before is not None and hasattr(_parent_before, "status"):
+            _desired = {
+                "accept": {"accepted", "received", "confirmed", "delivered"},
+                "verify": {"verified", "delivered", "confirmed", "accepted"},
+                "reject": {"rejected", "returned", "returned_confirmed"},
+                "return": {"returned", "rejected", "returned_confirmed"},
+                "resolve": {"resolved"},
+                "confirm": {"confirmed", "accepted", "received"},
+            }.get(action, set())
+            if str(_parent_before.status).lower() in _desired:
+                _out = serialize(_parent_before, role, user=user)
+                _out["idempotent"] = True; _out["locked"] = True
+                return ok(_out, 200)
         try:
             enforce_write(ep, data, user, role)
             from .stage2 import validate_positive as _vp
@@ -2111,21 +2104,40 @@ def _md_temporary_password(data, username):
 
 
 def create_staff(data, user, role):
-    if not data.get("username") or not data.get("role"):
-        return err(422, "validation_failed", "username and role are required.",
-                   {"username": ["Required."], "role": ["Required."]})
+    """Add staff (owner 2026-12-27): dropdown offers vacant permanent
+    roles only and never MD. No raw/finished store selection -- the
+    chosen role derives it. No role (all occupied / none chosen)
+    creates unassigned staff who can later cover or be assigned.
+    """
+    if not data.get("username"):
+        return err(422, "validation_failed", "username is required.",
+                   {"username": ["Required."]})
     User = A.user_model()
     if User.objects.filter(username=data["username"]).exists():
         return err(409, "username_taken", "Username already exists.")
-    if data.get("role") not in ("md","manager","sales_manager","production_officer","store_officer","unassigned"):
-        return err(422, "validation_failed", "Unknown role.", {"role": ["Unknown role."]})
-    # One holder per permanent role: assigning an occupied role must
-    # go through the counted role-change workflow.
     from .role_management import (normalize_role as _norm_role,
                                   current_holder as _holder,
-                                  sync_existing_assignments as _sync_roles)
-    _api_role = _norm_role(data.get("role"), data.get("store_type"))
-    if _api_role:
+                                  sync_existing_assignments as _sync_roles,
+                                  legacy_for as _legacy_for)
+    raw_role = str(data.get("role") or "").strip().lower()
+    if raw_role in ("", "unassigned", "none", "no_role"):
+        _api_role = None
+    else:
+        # Canonical dropdown values; legacy store_officer without a
+        # store choice is ambiguous and no longer accepted here.
+        if raw_role == "store_officer":
+            return err(422, "validation_failed",
+                       "Choose Procurement Officer or Finished Goods "
+                       "Store Officer.",
+                       {"role": ["Choose the exact store role."]})
+        _api_role = _norm_role(raw_role)
+        if not _api_role:
+            return err(422, "validation_failed", "Unknown role.",
+                       {"role": ["Unknown role."]})
+        if _api_role == "md":
+            return err(422, "md_not_assignable",
+                       "MD cannot be assigned from Add Staff.",
+                       {"role": ["MD is never in this list."]})
         _sync_roles(user)
         _existing, _conflicts = _holder(_api_role)
         if _conflicts:
@@ -2134,32 +2146,42 @@ def create_staff(data, user, role):
                        "in role management first.")
         if _existing is not None:
             return err(409, "role_occupied",
-                       "This role already has a holder. Use a counted "
-                       "role change to replace them.",
+                       "This role already has a holder. Only vacant "
+                       "roles can be assigned here.",
                        {"role": ["Role occupied."]})
     temp, _pw_err = _md_temporary_password(data, data["username"])
     if _pw_err is not None:
         return _pw_err
     kwargs = {"username": data["username"]}
     fields = {f.name for f in User._meta.concrete_fields}
-    for k in ("full_name", "role", "store_type", "sales_user_type", "notes", "email", "first_name"):
-        if k in data and k in fields: kwargs[k] = data[k]
-    if data.get("role") == "unassigned":
-        kwargs["role"] = "unassigned"; kwargs.pop("store_type", None)
+    for k in ("full_name", "sales_user_type", "notes", "email", "first_name"):
+        if k in data and k in fields:
+            kwargs[k] = data[k]
+    if _api_role:
+        legacy_role, store_type = _legacy_for(_api_role)
+        kwargs["role"] = legacy_role
+        if store_type and "store_type" in fields:
+            kwargs["store_type"] = store_type
+    else:
+        kwargs["role"] = "unassigned"
     u = User(**kwargs); u.set_password(temp)
-    if hasattr(u, "must_change_password"): u.must_change_password = True
+    if hasattr(u, "must_change_password"):
+        u.must_change_password = True
     u.save()
     if _api_role:
         from .role_management import _start_assignment
         _start_assignment(_api_role, u, user, "Assigned on staff creation")
-    _notify("staff_changed", actor=user, sender=user, receiver=u, extra_users=(u,),
-            extra_roles=("md",), reference=f"api:staff:{u.pk}",
+    _notify("staff_changed", actor=user, sender=user, receiver=u,
+            extra_users=(u,), reference=f"api:staff:{u.pk}",
             dedupe_suffix="registered",
-            payload={"action": "registered", "username": u.username, "role": data.get("role")})
-    # Never echo the password back; the MD created it and already knows it.
-    out = A.public_user(u); out["must_change_password"] = True
+            payload={"resource": "staff", "record_id": u.pk,
+                     "action": "registered", "username": u.username,
+                     "role": _api_role or "unassigned"})
+    out = A.public_user(u)
+    out["must_change_password"] = True
+    out["assigned_role"] = _api_role
+    out["vacant_role_assigned"] = bool(_api_role)
     return ok(out, 201)
-
 
 def staff_action(pid, action, data, role, actor=None):
     from django.utils import timezone as _tz
@@ -2229,9 +2251,9 @@ def _close_cleaning_job(user, role, data, pid):
             _notify("cleaning_count_difference", actor=user,
                     sender=getattr(job, "issued_by", None),
                     receiver=user,
-                    reference=f"bag_stock:cleaning_job:{job.pk}",
+                    reference=f"api:cleaning-jobs:{job.pk}",
                     dedupe_suffix="count_difference",
-                    payload={"cleaner": getattr(job, "cleaner", ""),
+                    payload={"resource": "cleaning-jobs", "record_id": job.pk, "cleaner": getattr(job, "cleaner", ""),
                              "material": getattr(job, "material", ""),
                              "material_type": getattr(job, "material", ""),
                              "sent_bags": job.issued_bags,
@@ -2278,9 +2300,9 @@ def _after_action(ep, action, data, user, role, pid, obj):
                         _notify("cleaning_count_difference", actor=user,
                                 sender=getattr(job, "issued_by", None),
                                 receiver=user,
-                                reference=f"bag_stock:cleaning_job:{job.pk}",
+                                reference=f"api:cleaning-jobs:{job.pk}",
                                 dedupe_suffix=f"over_received:{clean_total}",
-                                payload={"cleaner": job.cleaner,
+                                payload={"resource": "cleaning-jobs", "record_id": job.pk, "cleaner": job.cleaner,
                                          "material": job.material,
                                          "material_type": job.material,
                                          "sent_bags": job.issued_bags,
