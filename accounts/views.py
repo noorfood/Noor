@@ -199,6 +199,79 @@ def _role_occupied(role, store_type):
         return False
 
 
+# Permanent single-holder roles offered on the web. The MD role is never
+# offered when adding staff, and the store is derived from the role
+# (Procurement = raw store, Finished Goods = finished store) instead of
+# a separate store selector.
+_WEB_ROLES = [
+    ('raw_store', 'Procurement Officer', 'store_officer', 'raw'),
+    ('production', 'Production Officer', 'production_officer', None),
+    ('finished_store', 'Finished Goods Store Officer', 'store_officer', 'finished'),
+    ('sales_manager', 'Sales Manager', 'sales_manager', None),
+    ('gm', 'General Manager (GM)', 'manager', None),
+]
+
+
+def _parse_web_role(value, store_type=''):
+    """Return (legacy_role, store_type, permanent_code) or None.
+
+    Accepts the permanent-role codes used by the form, plus the legacy
+    role/store pair so older posts still derive the same assignment.
+    'md' is never accepted here.
+    """
+    value = (value or '').strip()
+    if value == 'unassigned':
+        return ('unassigned', None, None)
+    for code, _label, legacy, store in _WEB_ROLES:
+        if value == code:
+            return (legacy, store, code)
+    if value == 'store_officer' and store_type in ('raw', 'finished'):
+        code = 'raw_store' if store_type == 'raw' else 'finished_store'
+        return ('store_officer', store_type, code)
+    for code, _label, legacy, store in _WEB_ROLES:
+        if value == legacy and store is None:
+            return (legacy, None, code)
+    return None
+
+
+def _vacant_role_options(current_staff=None):
+    """Vacant permanent roles only (never MD).
+
+    When every permanent role has a holder, the only option is staff
+    with no role ('unassigned'). For editing, the staff member's own
+    current role stays selectable so their name can be saved.
+    """
+    current_code = None
+    if current_staff is not None:
+        try:
+            from api_v1.role_management import holder_role
+            current_code = holder_role(current_staff)
+        except Exception:
+            current_code = None
+        if current_code == 'md':
+            return [('md', 'Managing Director (MD)')]
+    options = []
+    for code, label, legacy, store in _WEB_ROLES:
+        if code == current_code or not _role_occupied(legacy, store):
+            options.append((code, label))
+    if current_staff is not None and current_staff.role == 'unassigned':
+        options.append(('unassigned', 'No role (unassigned)'))
+    if not options:
+        options = [('unassigned', 'No role (unassigned) — all permanent roles have holders')]
+    return options
+
+
+def _current_role_value(staff):
+    try:
+        from api_v1.role_management import holder_role
+        code = holder_role(staff)
+    except Exception:
+        code = None
+    if code:
+        return code
+    parsed = _parse_web_role(staff.role, staff.store_type or '')
+    return parsed[2] if parsed and parsed[2] else staff.role
+
 @role_required('md')
 def staff_register(request):
     user = get_current_user(request)
@@ -207,9 +280,9 @@ def staff_register(request):
     if request.method == 'POST':
         full_name = request.POST.get('full_name', '').strip()
         username = request.POST.get('username', '').strip().lower()
-        role = request.POST.get('role', '')
-        store_type = request.POST.get('store_type', '')
-        sales_user_type = request.POST.get('sales_user_type', '')
+        parsed_role = _parse_web_role(request.POST.get('role', ''),
+                                      request.POST.get('store_type', ''))
+        role, store_type = parsed_role[:2] if parsed_role else ('', '')
         password = request.POST.get('password', '')
         confirm_password = request.POST.get('confirm_password', '')
 
@@ -217,8 +290,10 @@ def staff_register(request):
             error = "Please fill in all required fields."
         elif password != confirm_password:
             error = "Passwords do not match."
-        elif role not in dict(User.ROLE_CHOICES) or (role == "store_officer" and store_type not in dict(User.STORE_TYPE_CHOICES)):
-            error = "Select a valid role and store assignment."
+        elif not parsed_role:
+            error = "Select a vacant permanent role."
+        elif role == 'unassigned' and _vacant_role_options()[0][0] != 'unassigned':
+            error = "Select a vacant permanent role."
         elif len(full_name)>200 or len(username)>150:
             error = "Name or username is too long."
         elif User.objects.filter(username=username).exists():
@@ -226,10 +301,7 @@ def staff_register(request):
         elif _role_occupied(role, store_type):
             error = "This permanent role already has a holder. Use a counted role change."
         else:
-            if role != 'sales_user':
-                sales_user_type = None
-            if role != 'store_officer':
-                store_type = None
+            sales_user_type = None
 
             new_staff = User(
                 username=username,
@@ -261,8 +333,7 @@ def staff_register(request):
     return render(request, 'accounts/staff_register.html', {
         'current_user': user,
         'error': error,
-        'roles': User.ROLE_CHOICES,
-        'sales_types': User.SALES_USER_TYPE_CHOICES
+        'roles': _vacant_role_options(),
     })
 
 
@@ -274,15 +345,19 @@ def staff_edit(request, pk):
 
     if request.method == 'POST':
         full_name = request.POST.get('full_name', '').strip()
-        role = request.POST.get('role', '')
-        store_type = request.POST.get('store_type', '')
-        sales_user_type = request.POST.get('sales_user_type', '')
+        posted_role = request.POST.get('role', '')
+        if posted_role == 'md' and staff.role == 'md':
+            parsed_role = ('md', None, 'md')
+        else:
+            parsed_role = _parse_web_role(
+                posted_role, request.POST.get('store_type', ''))
+        role, store_type = parsed_role[:2] if parsed_role else ('', '')
         notes = request.POST.get('notes', '').strip()
 
         if not full_name or not role:
             error = "Full Name and Role are required."
-        elif role not in dict(User.ROLE_CHOICES) or (role == "store_officer" and store_type not in dict(User.STORE_TYPE_CHOICES)):
-            error = "Select a valid role and store assignment."
+        elif not parsed_role:
+            error = "Select a valid role."
         elif len(full_name)>200:
             error = "Name is too long."
         elif staff.is_last_active_md and role != 'md':
@@ -294,7 +369,7 @@ def staff_edit(request, pk):
             staff.full_name = full_name
             staff.role = role
             staff.store_type = store_type if role == 'store_officer' else None
-            staff.sales_user_type = sales_user_type if role == 'sales_user' else None
+            staff.sales_user_type = None
             staff.notes = notes
             staff.save()
 
@@ -311,8 +386,8 @@ def staff_edit(request, pk):
         'current_user': user,
         'staff': staff,
         'error': error,
-        'roles': User.ROLE_CHOICES,
-        'sales_types': User.SALES_USER_TYPE_CHOICES
+        'roles': _vacant_role_options(staff),
+        'current_role': _current_role_value(staff),
     })
 
 # ==========================================

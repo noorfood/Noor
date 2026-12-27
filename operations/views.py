@@ -63,7 +63,7 @@ def cleaning_issue(request):
 
 @access('store_officer','manager',md_read=True)
 def cleaning_return(request):
-    return _form_page(request,CleaningReturnForm,'Receive from cleaning','RECEIVE_CLEANING',lambda d,u: services.receive_from_cleaner(key=d['request_key'],job_id=d['job'].pk,date=d['date'],clean_bags=d['clean_bags'],clean_weight_kg=d['clean_weight_kg'],loss_weight_kg=d['loss_weight_kg'],is_final=d['return_type']=='final',actor=u))
+    return _form_page(request,CleaningReturnForm,'Receive from cleaning','RECEIVE_CLEANING',lambda d,u: services.receive_from_cleaner(key=d['request_key'],job_id=d['job'].pk,date=d['date'],clean_bags=d['clean_bags'],clean_weight_kg=d['clean_weight_kg'],loss_weight_kg=d['loss_weight_kg'],is_final=d['return_type']=='final',actor=u,reason=d.get('reason','') or ''))
 
 @access('store_officer','manager',md_read=True)
 def production_issue(request):
@@ -103,30 +103,6 @@ def production_home(request):
         holdings=holdings.filter(officer=user);powder=powder.filter(officer=user)
         milling=milling.filter(officer=user);packaging=packaging.filter(officer=user)
     return render(request,'operations/production_home.html',{'current_user':user,'custody':custody_payload(user),'mine':mine,'holdings':holdings,'powder':powder,'milling':milling[:8],'packaging':packaging[:8]})
-
-def _production_form(request, form_class, title, model, service, action):
-    form=form_class(request.POST or None)
-    if request.method=='POST' and form.is_valid():
-        try:
-            with transaction.atomic():
-                data=form.cleaned_data.copy();data['key']=data.pop('request_key');data['actor']=request.ops_user
-                record=service(**data)
-                log_action(request,request.ops_user,'operations',action,title,type(record).__name__,record.pk)
-            # Show the officer what he now holds, so the balance is visible
-            # right after the work is recorded.
-            holding=ProductionHolding.objects.filter(officer=request.ops_user,material=record.material).first()
-            powder=PowderHolding.objects.filter(officer=request.ops_user,material=record.material).first()
-            stock=FinishedProductionStock.objects.filter(officer=request.ops_user,material=record.material,pack_size_kg=10).aggregate(t=Sum('packs'))['t'] or 0
-            balance_note=(f" Clean bags in hand: {holding.bags if holding else 0} bags"
-                          f" · Powder in hand: {powder.kg if powder and powder.kg is not None else 0} kg"
-                          f" · Finished 10kg packs not yet sent: {stock}.")
-            messages.success(request,f'{title} saved · #{record.pk}.{balance_note}')
-            return redirect('operations:production_home')
-        except ValidationError as exc: form.add_error(None,exc)
-        except IntegrityError:
-            if not model.objects.filter(request_key=form.cleaned_data['request_key']).exists(): raise
-            form.add_error(None,'This submission was already recorded. Check the records before trying again.')
-    return render(request,'operations/production_form.html',{'current_user':request.ops_user,'form':form,'title':title,'holdings':ProductionHolding.objects.filter(officer=request.ops_user),'powder':PowderHolding.objects.filter(officer=request.ops_user),'is_milling':form_class is MillingForm})
 
 def _custody_production_form(request, form_class, title, create_fn, action):
     """Web milling/packaging through the same custody code as the API/app:

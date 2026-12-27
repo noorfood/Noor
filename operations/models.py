@@ -1,4 +1,6 @@
-"""New stock ledger. Legacy stock has not been imported or reconciled."""
+"""Dead development ledger, kept only so historical rows and the
+migration history stay readable. Nothing writes to these models:
+the live lane is bag_stock. Do not add writers here."""
 import uuid
 from django.db import models
 from django.db.models import Q

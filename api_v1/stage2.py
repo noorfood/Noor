@@ -273,21 +273,21 @@ def check_cleaning_return(job, data):
 def check_team_result(distribution, data):
     if distribution is None:
         return
-    Result = _model("sales.SalesResult")
-    prior_sold = Result.objects.filter(
-        distribution_id=distribution.pk).aggregate(
-        n=Sum("qty_sold"))["n"] or 0
-    prior_returned = Result.objects.filter(
-        distribution_id=distribution.pk).aggregate(
-        n=Sum("qty_returned"))["n"] or 0
-    team_held = distribution.qty_given - prior_sold - prior_returned
+    # Member goods in hand for this distribution (corrected results
+    # excluded; loose pieces count as tenths of a pack).
+    from .team_sales import distribution_remaining
+    team_held = distribution_remaining(distribution)
     sold = int(_qty(data, "qty_sold"))
     returned = int(_qty(data, "qty_returned"))
-    if sold < 0 or returned < 0 or sold + returned <= 0:
+    pieces_sold = int(_qty(data, "qty_pieces_sold"))
+    pieces_returned = int(_qty(data, "qty_pieces_returned"))
+    equiv = (Decimal(sold + returned)
+             + Decimal(pieces_sold + pieces_returned) / 10)
+    if sold < 0 or returned < 0 or equiv <= 0:
         raise E.ApiError(422, "validation_failed",
                          "Enter packs sold or returned.",
                          {"qty_sold": ["Enter sold or returned packs."]})
-    check_held(team_held, sold + returned, "packs with the team member")
+    check_held(team_held, equiv, "packs with the team member")
 
 
 # ------------------------------------------------------- post-create ----
@@ -407,7 +407,7 @@ def _opening_out(row):
             if row.created_at else None}
 
 
-def _current_opening_value(staff, balance_type, material, size):
+def _current_opening_value(staff, balance_type, material, size, role=None):
     if balance_type == "raw_bags":
         return Decimal(bag_position(material, "raw_store"))
     if balance_type == "cleaning_bags":
@@ -441,7 +441,7 @@ def _current_opening_value(staff, balance_type, material, size):
         return Decimal(staff_packs(staff.pk, material, size))
     if balance_type == "money":
         from .custody import money_in_hand
-        return money_in_hand(staff, A.role_of(staff))
+        return money_in_hand(staff, role or A.role_of(staff))
     return Decimal("0")
 
 

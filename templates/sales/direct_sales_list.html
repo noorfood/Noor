@@ -2,25 +2,21 @@
 {% block title %}Factory-Gate Direct Sales — Noor Foods{% endblock %}{% block nav_direct_sales %}active{% endblock %}{% block breadcrumb %}Factory-Gate Direct Sales{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">DIRECT SALES</div><h1>Direct sales ledger</h1></div>{% if current_user.role == 'manager' %}<a class="button button-primary" href="{% url 'sales:record_direct_sale' %}">Record direct sale</a>{% endif %}</div>
-{% if pending_count > 0 and current_user.role == 'md' %}
-<div class="notice">{{ pending_count }} sales pending confirmation.</div>
-{% endif %}
 <section class="panel"><div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Customer</th><th>Product</th><th class="number">Value (₦)</th><th class="number">Total paid (₦)</th><th class="number">Outstanding</th><th>Status</th>{% if current_user.role == 'md' %}<th>Action</th>{% endif %}</tr></thead>
+<thead><tr><th>Date</th><th>Customer</th><th>Product</th><th class="number">Value (₦)</th><th class="number">Total paid (₦)</th><th class="number">Outstanding (₦)</th><th>Status</th></tr></thead>
 <tbody>
 {% for s in sales %}
 <tr>
 <td><strong>{{ s.date }}</strong></td>
 <td>{% if s.balance > 0 %}<strong><a href="{% url 'sales:outstanding_customer' s.pk %}">{{ s.buyer_name }}</a></strong>{% else %}<strong>{{ s.buyer_name }}</strong>{% endif %}<span>GM: {{ s.recorded_by.full_name }}{% if s.payment_type == 'partial' %} · Partial payment{% endif %}</span></td>
-<td><span class="status-pill">{{ s.get_material_type_display|upper }}</span> <strong>{{ s.qty_sold }}</strong> {% if s.product_size == '1kg' %}pieces{% else %}sacks{% endif %}</td>
+<td><span class="status-pill">{{ s.get_material_type_display }}</span> <strong>{{ s.qty_sold }}</strong> packs ({% if s.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %})</td>
 <td class="number">{{ s.total_sale_value|floatformat:0 }}</td>
 <td class="number">{{ s.total_received|floatformat:0 }}</td>
 <td class="number">{{ s.outstanding|floatformat:0 }}</td>
-<td>{% if s.status == 'pending_md' %}<span class="status-pill">Pending MD</span>{% elif s.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif s.status == 'rejected' %}<span class="status-pill">Rejected</span>{% endif %}</td>
-{% if current_user.role == 'md' %}<td>{% if s.status == 'pending_md' %}<a class="button button-primary" href="{% url 'sales:md_confirm_direct_sale' s.pk %}">Review</a>{% else %}Closed{% endif %}</td>{% endif %}
+<td>{% if s.status == 'pending_md' or s.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif s.status == 'rejected' %}<span class="status-pill">Rejected</span>{% endif %}</td>
 </tr>
 {% empty %}
-<tr><td colspan="{% if current_user.role == 'md' %}8{% else %}7{% endif %}" class="empty-state">No factory-gate direct sales have been recorded.</td></tr>
+<tr><td colspan="7" class="empty-state">No factory-gate direct sales have been recorded.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endblock %}

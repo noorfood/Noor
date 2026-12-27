@@ -11,7 +11,7 @@
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES AND MONEY</span><h2>Sales and money</h2></div></div>
 <div class="quick-links">
-<a href="{% url 'sales:list_direct_sales' %}"><span>Direct sales — all factory-gate sales, with payment type and balance{% if pending_sales %} ({{ pending_sales }} waiting for MD confirmation){% endif %}</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'sales:list_direct_sales' %}"><span>Direct sales — all factory-gate sales, with payment type and balance</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'reports:sales' %}"><span>Sales report — sales by period</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:list_sm_payments' %}"><span>Sales payments — money sent in by Sales Managers</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:sm_report' %}"><span>Sales manager report — one manager's stock, sales and money to send</span><span aria-hidden="true">→</span></a>

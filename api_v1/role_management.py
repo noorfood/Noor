@@ -6,7 +6,8 @@ stock and cash (the MD counts when the GM is being changed) and the
 MD has approved that count. Shortages stay recorded under the
 outgoing holder. Approved balances and pending recipient work move
 to the new holder; historical records keep the original actor.
-Temporary cover acts under their own name while the holder is blocked.
+Temporary cover acts under their own name while the holder is blocked;
+a permanent holder may cover another role and keeps their own role.
 """
 import json
 import uuid
@@ -156,18 +157,37 @@ def holder_role(user):
     return api_role
 
 
-def effective_role(user):
-    """Role the user may act in now, honouring temporary cover."""
+def effective_roles(user):
+    """Every role the user may act in now.
+
+    A permanent holder may cover another role (owner 2026-12-27) and
+    keeps access to their own role while also acting for the covered
+    role under their own name. The absent holder of a covered role is
+    blocked from that role. Order: own permanent role first, then the
+    covered role (unassigned cover therefore lists only covered role).
+    """
     if user is None or A.user_status(user) != "active":
-        return None
+        return []
+    roles = []
+    own = holder_role(user)
+    if own and not current_assignment(own, cover=True):
+        roles.append(own)
     cover = RoleAssignment.objects.filter(
         user_id=user.pk, is_current=True, is_cover=True).first()
-    if cover:
-        return cover.role
-    role = holder_role(user)
-    if role and current_assignment(role, cover=True):
-        return None  # absent holder blocked while cover is active
-    return role
+    if cover and cover.role not in roles:
+        roles.append(cover.role)
+    return roles
+
+
+def effective_role(user):
+    """Primary acting role (own permanent role, else covered role).
+
+    Endpoint dispatch selects the covered role when an endpoint is
+    only open to that role, so a holder covering another role can use
+    both roles' endpoints. See effective_roles().
+    """
+    roles = effective_roles(user)
+    return roles[0] if roles else None
 
 
 def sync_existing_assignments(changed_by=None):
@@ -290,7 +310,10 @@ def expected_balances(user, role):
     from .custody import custody_payload, money_in_hand
     lines = []
     if user is not None:
-        payload = custody_payload(user)
+        try:
+            payload = custody_payload(user, role_override=role)
+        except TypeError:
+            payload = custody_payload(user)
         for b in payload["balances"]:
             key = b["key"]
             if role == "md" and key not in ("money_in_hand",):
@@ -342,7 +365,8 @@ def _set_balance(staff, line, quantity, entered_by, note):
     quantity = dec(quantity, Decimal("0"))
     # Derived balances (bran/money) use OpeningBalance delta; compute
     # against the target staff member's current derived value.
-    current = _current_opening_value(staff, balance_type, material, size)
+    current = _current_opening_value(staff, balance_type, material, size,
+                                     role=line.get("role"))
     OpeningBalance.objects.create(
         staff_id=staff.pk, balance_type=balance_type, material=material,
         pack_size_kg=size, quantity=quantity, delta=quantity - current,
@@ -423,12 +447,15 @@ def _notify(user, actor, title, body, reference):
     if user is None:
         return
     try:
-        from .notifications import notify
-        notify("staff_changed", actor=actor, sender=actor, receiver=user,
-               extra_users=(user,), reference=reference,
-               dedupe_suffix=f"{reference}:{timezone.now().isoformat()}",
-               payload={"action": "role_change", "title": title,
-                        "body": body})
+        from .notifications import notify_event
+        _rid = reference.rsplit(":", 1)[-1]
+        notify_event("staff_changed", actor=actor, sender=actor,
+                     receiver=user, extra_users=(user,),
+                     reference=reference, title=title, body=body,
+                     dedupe_suffix=f"{reference}:{timezone.now().isoformat()}",
+                     payload={"resource": "staff", "record_id": user.pk,
+                              "action": "role_change",
+                              "role_change_id": int(_rid) if _rid.isdigit() else None})
     except Exception:
         pass
 
@@ -447,10 +474,13 @@ def assignment_out(row):
         "changed_by_id": row.changed_by_id,
         "changed_by_name": row.changed_by_name,
         "request_id": row.request_id, "reason": row.reason,
+        "status": "active" if row.is_current else "ended",
+        "status_label": "Active" if row.is_current else "Ended",
+        "viewer_status": "active" if row.is_current else "ended",
     }
 
 
-def request_out(req):
+def request_out(req, user=None, role=None):
     lines = []
     for line in req.count_lines.all():
         lines.append({
@@ -460,7 +490,10 @@ def request_out(req):
             "outgoing": person(line.outgoing_user_id),
             "balance_key": line.balance_key,
             "balance_type": line.balance_type, "label": line.label,
-            "material": line.material, "unit": line.unit,
+            "material": line.material,
+            "material_label": line.material.title() if line.material else None,
+            "unit": line.unit,
+            "unit_label": "₦" if line.unit == "naira" else line.unit,
             "pack_size_kg": num(line.pack_size_kg),
             "expected_quantity": num(line.expected_quantity),
             "counted_quantity": (num(line.counted_quantity)
@@ -473,15 +506,28 @@ def request_out(req):
                          and line.difference < 0 else 0),
             "note": line.note,
         })
+    from .serializers import plain_label
+    _viewer = req.status
+    _label = plain_label(req.status)
+    if req.status == "pending_md_review" and role == "md":
+        _viewer, _label = "waiting", "Waiting"
+    elif req.status in ("pending_count", "recount_requested") and role == "gm":
+        _viewer, _label = "waiting", "Waiting"
+    elif req.status in ("pending_md_review", "pending_count",
+                        "recount_requested"):
+        _viewer, _label = "pending", "Pending"
     return {
-        "id": req.pk, "action": req.action, "role": req.role,
+        "id": req.pk, "action": req.action,
+        "action_label": plain_label(req.action),
+        "status": req.status, "viewer_status": _viewer,
+        "status_label": _label, "role": req.role,
         "role_title": ROLE_TITLES.get(req.role, req.role),
         "second_role": req.second_role or None,
         "second_role_title": ROLE_TITLES.get(req.second_role),
         "outgoing": person(req.outgoing_user_id),
         "incoming": person(req.incoming_user_id),
         "second_outgoing": person(req.second_outgoing_user_id),
-        "status": req.status, "requested_by": person(req.requested_by_id),
+        "requested_by": person(req.requested_by_id),
         "count_by": person(req.count_by_id),
         "counted_at": req.counted_at.isoformat() if req.counted_at else None,
         "decided_by": person(req.decided_by_id),
@@ -678,13 +724,13 @@ def create_request(data, actor):
                                     "updated_at"])
     _audit(actor, "role_change_requested",
            f"{action} {role} request {req.pk} status {req.status}", req.pk)
-    return ok(request_out(req), 201)
+    return ok(request_out(req, actor, "md"), 201)
 
 
 def submit_count(req, data, actor, actor_role):
     if req.status not in ("pending_count", "recount_requested"):
         return err(409, "invalid_transition",
-                   f"This request is {req.status}, not waiting for count.")
+                   "This request is not waiting for a count.")
     required_counter = _counter_role(req)
     if actor_role != required_counter:
         who = "MD" if required_counter == "md" else "GM"
@@ -754,7 +800,7 @@ def submit_count(req, data, actor, actor_role):
     _audit(actor, "role_change_counted",
            f"Counted role change {req.pk}; "
            f"{len(differences)} difference(s)", req.pk)
-    return ok(request_out(req))
+    return ok(request_out(req, actor, actor_role))
 
 
 def _lines_as_dicts(req, role=None):
@@ -766,7 +812,10 @@ def _lines_as_dicts(req, role=None):
             "role": line.role, "outgoing_user_id": line.outgoing_user_id,
             "balance_key": line.balance_key,
             "balance_type": line.balance_type, "label": line.label,
-            "material": line.material, "unit": line.unit,
+            "material": line.material,
+            "material_label": line.material.title() if line.material else None,
+            "unit": line.unit,
+            "unit_label": "₦" if line.unit == "naira" else line.unit,
             "pack_size_kg": line.pack_size_kg,
             "expected_quantity": line.expected_quantity,
             "counted_quantity": line.counted_quantity,
@@ -896,11 +945,11 @@ def decide_request(req, data, actor, decision):
                                 "updated_at"])
         _audit(actor, "role_change_recount",
                f"MD sent role change {req.pk} back for recount", req.pk)
-        return ok(request_out(req))
+        return ok(request_out(req, actor, "md"))
     if decision == "reject":
         if req.status in ("applied", "rejected"):
             return err(409, "invalid_transition",
-                       f"This request is already {req.status}.")
+                       "This request was already decided.")
         req.status = "rejected"
         req.decision_note = str(data.get("note")
                                 or data.get("decision_note") or "")[:2000]
@@ -909,7 +958,7 @@ def decide_request(req, data, actor, decision):
         req.save(update_fields=["status", "decision_note",
                                 "decided_by_id", "decided_at",
                                 "updated_at"])
-        return ok(request_out(req))
+        return ok(request_out(req, actor, "md"))
     # approve
     if req.status != "pending_md_review":
         return err(409, "count_required",
@@ -938,7 +987,23 @@ def decide_request(req, data, actor, decision):
         _notify(user_by_id(uid), actor, "Role changed",
                 "Your factory role has changed. Sign in again.",
                 f"api:role-change:{req.pk}")
-    return ok(request_out(req))
+    return ok(request_out(req, actor, "md"))
+
+
+
+def _pending_ids(user_id):
+    out = {}
+    for label, statuses in PENDING_MODELS:
+        model = apps.get_model(label)
+        out[label] = list(model.objects.filter(
+            recipient_id=user_id, status__in=statuses)
+            .values_list("pk", flat=True))
+    return out
+
+
+def _balance_key(line):
+    return "|".join(str(line.get(k) or "") for k in
+                    ("balance_type", "material", "pack_size_kg"))
 
 
 # ---------------------------------------------------------------- cover ----
@@ -955,6 +1020,13 @@ def start_cover(data, actor):
                    "Choose an existing active staff member to cover. "
                    "Cover never creates a new account.",
                    {"cover_staff_id": ["Choose existing staff."]})
+    # Account-creation payloads are refused: cover is existing staff only.
+    if any(data.get(k) for k in ("username", "full_name", "password",
+                                 "new_staff", "create_staff")):
+        return err(422, "validation_failed",
+                   "Choose an existing staff member to cover. "
+                   "Cover never creates a new account.",
+                   {"cover_staff_id": ["Choose existing staff."]})
     sync_existing_assignments(actor)
     holder, conflicts = current_holder(role)
     if conflicts:
@@ -966,9 +1038,8 @@ def start_cover(data, actor):
     if cover_user.pk == holder.pk:
         return err(409, "already_holder",
                    "The holder cannot cover their own role.")
-    if holder_role(cover_user) is not None:
-        return err(409, "staff_has_role",
-                   "Cover staff must not already hold a permanent role.")
+    # Owner 2026-12-27: a permanent role holder CAN cover another role
+    # and keeps their own role access while covering.
     if RoleAssignment.objects.filter(user_id=cover_user.pk,
                                      is_current=True,
                                      is_cover=True).exists():
@@ -978,21 +1049,41 @@ def start_cover(data, actor):
         return err(409, "cover_active",
                    "This role already has a temporary cover.")
     lines = expected_balances(holder, role)
+    # Snapshot cover person's own balances for the same personal lines
+    # and pending work addressed to the holder, so ending cover can
+    # return only the covered role's balances/work.
+    own_lines = {}
+    for line in lines:
+        if line["balance_type"] in SHARED_TYPES:
+            continue
+        from .stage2 import _current_opening_value
+        own_lines[_balance_key(line)] = str(_current_opening_value(
+            cover_user, line["balance_type"], line.get("material") or "",
+            dec(line.get("pack_size_kg"), Decimal("10")),
+            role=holder_role(cover_user) or role))
+    snapshot = {"own_role": holder_role(cover_user),
+                "own_balances": own_lines,
+                "pending_ids": _pending_ids(holder.pk)}
     with transaction.atomic():
         assignment = _start_assignment(
             role, cover_user, actor,
             str(data.get("reason") or "Temporary cover")[:2000],
             cover=True, covers_user_id=holder.pk)
+        assignment.cover_snapshot = snapshot
+        assignment.save(update_fields=["cover_snapshot", "updated_at"])
         # Personal custody moves to the cover so they can work; shared
         # location stock stays. Records are made under cover's name.
+        # Covered amount is ADDED to cover person's own balance for the
+        # same line, never overwriting their permanent-role balance.
         for line in lines:
             if line["balance_type"] in SHARED_TYPES:
                 continue
             counted = dec(line["expected_quantity"], Decimal("0"))
+            own = dec(own_lines.get(_balance_key(line)), Decimal("0"))
             line = dict(line, counted_quantity=counted)
             _set_balance(holder, line, Decimal("0"), actor,
                          f"Temporary cover {assignment.pk}")
-            _set_balance(cover_user, line, counted, actor,
+            _set_balance(cover_user, line, own + counted, actor,
                          f"Temporary cover {assignment.pk}")
         transfer_pending_work(holder.pk, cover_user.pk)
         revoke_access(holder.pk)
@@ -1000,7 +1091,11 @@ def start_cover(data, actor):
     _audit(actor, "role_cover_started",
            f"{cover_user.full_name} covers {role} for "
            f"{holder.full_name}", assignment.pk)
-    return ok(assignment_out(assignment), 201)
+    out = assignment_out(assignment)
+    out["roles"] = effective_roles(cover_user)
+    out["permanent_role"] = holder_role(cover_user)
+    out["cover_role"] = role
+    return ok(out, 201)
 
 
 def end_cover(assignment_id, actor):
@@ -1012,19 +1107,56 @@ def end_cover(assignment_id, actor):
     cover_user = user_by_id(row.user_id)
     holder = user_by_id(row.covers_user_id)
     lines = expected_balances(cover_user, row.role) if cover_user else []
+    snapshot = row.cover_snapshot or {}
+    own_balances = snapshot.get("own_balances") or {}
     with transaction.atomic():
         for line in lines:
             if line["balance_type"] in SHARED_TYPES:
                 continue
-            counted = dec(line["expected_quantity"], Decimal("0"))
-            line = dict(line, counted_quantity=counted)
-            _set_balance(cover_user, line, Decimal("0"), actor,
+            current = dec(line["expected_quantity"], Decimal("0"))
+            own = dec(own_balances.get(_balance_key(line)), Decimal("0"))
+            # Covered remainder = current above cover person's own
+            # pre-cover balance; their own balance stays with them.
+            # Total is preserved if merged balance was spent down.
+            keep = min(current, own)
+            give_back = max(current - own, Decimal("0"))
+            line = dict(line, counted_quantity=give_back)
+            _set_balance(cover_user, line, keep, actor,
                          f"Temporary cover {row.pk} ended")
             if holder is not None:
-                _set_balance(holder, line, counted, actor,
+                _set_balance(holder, line, give_back, actor,
                              f"Temporary cover {row.pk} ended")
         if holder is not None and cover_user is not None:
-            transfer_pending_work(cover_user.pk, holder.pk)
+            pending_ids = snapshot.get("pending_ids") or {}
+            if pending_ids:
+                # Return only work moved from the holder (still pending)
+                # plus new pending work that can only belong to the
+                # covered role; cover person's own-role pending stays.
+                own_role = snapshot.get("own_role")
+                role_by_model = {
+                    "bag_stock.ProductionTransfer": {"production"},
+                    "bag_stock.FinishedHandover": {"finished_store"},
+                    "bag_stock.SalesGoodsHandover":
+                        {"sales_manager", "gm", "md"},
+                    "commerce.MoneyHandover": {"gm", "md"},
+                }
+                for label, statuses in PENDING_MODELS:
+                    model = apps.get_model(label)
+                    ids = pending_ids.get(label) or []
+                    if ids:
+                        model.objects.filter(
+                            pk__in=ids, recipient_id=cover_user.pk,
+                            status__in=statuses).update(
+                            recipient_id=holder.pk)
+                    possible = role_by_model.get(label, set())
+                    if row.role in possible and own_role not in possible:
+                        model.objects.filter(
+                            recipient_id=cover_user.pk,
+                            status__in=statuses,
+                            created_at__gte=row.started_at).update(
+                            recipient_id=holder.pk)
+            else:
+                transfer_pending_work(cover_user.pk, holder.pk)
         row.is_current = False
         row.ended_at = timezone.now()
         row.save(update_fields=["is_current", "ended_at", "updated_at"])
@@ -1034,7 +1166,12 @@ def end_cover(assignment_id, actor):
             revoke_access(cover_user.pk)
     _audit(actor, "role_cover_ended",
            f"Cover ended for {row.role}", row.pk)
-    return ok(assignment_out(row))
+    out = assignment_out(row)
+    if cover_user is not None:
+        out["roles"] = effective_roles(cover_user)
+        out["permanent_role"] = holder_role(cover_user)
+    out["cover_role"] = None
+    return ok(out)
 
 
 # -------------------------------------------------------------- handler ----
@@ -1068,7 +1205,7 @@ def handle_role_management(request, ep, user, role, params, data):
         if role not in ("md", "gm"):
             return err(403, "forbidden_role",
                        "Role changes are for the MD and GM.")
-        return ok([request_out(r)
+        return ok([request_out(r, user, role)
                    for r in RoleChangeRequest.objects.all()[:200]])
     if path == "/api/v1/role-changes/{id}/" and method == "GET":
         if role not in ("md", "gm"):
@@ -1078,7 +1215,7 @@ def handle_role_management(request, ep, user, role, params, data):
             if str(pid).isdigit() else None
         if req is None:
             return err(404, "not_found", "Role change not found.")
-        return ok(request_out(req))
+        return ok(request_out(req, user, role))
     if path.startswith("/api/v1/role-changes/{id}/"):
         req = RoleChangeRequest.objects.filter(pk=pid).first() \
             if str(pid).isdigit() else None

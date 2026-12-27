@@ -1,6 +1,6 @@
 {% extends 'rebuild/base.html' %}{% block title %}Correction{% endblock %}{% block breadcrumb %}Corrections{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">CORRECTION · {{ c.get_status_display|upper }}{% if c.status == 'applied' %} · EDITED{% endif %}</div>
+<div class="page-heading"><div><div class="eyebrow">CORRECTION · {% if c.status == 'pending' %}{% if current_user.role == 'md' %}WAITING{% else %}PENDING{% endif %}{% else %}{{ c.get_status_display|upper }}{% endif %}{% if c.status == 'applied' %} · EDITED{% endif %}</div>
 <h1>{{ c.resource }} #{{ c.record_id }}</h1></div>
 <a class="button button-quiet" href="{% url 'operations:corrections' %}">All corrections</a></div>
 <section class="panel" style="padding:24px">

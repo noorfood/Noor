@@ -2,32 +2,32 @@
 {% block title %}Management Command Center — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Management Command Center{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGEMENT</div><h1>Management command center</h1></div></div>
-<div class="notice">Counts and balances below are from legacy records. In-store balances are all-time balances, not period totals.</div>
+<div class="notice">Counts and balances below are from older records. In-store balances are all-time balances, not period totals.</div>
 {% if pending_company_issuances or pending_sm_payments or pending_raw_costs %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">NEEDS ATTENTION</span><h2>Pending items</h2></div></div><div class="record-list">
-{% if pending_raw_costs %}<a class="record-row record-link" href="{% url 'procurement:list' %}"><div><strong>Raw material costs awaiting review</strong><span>Cost entries pending</span></div><div class="record-value"><strong>{{ pending_raw_costs|length }}</strong></div></a>{% endif %}
-{% if pending_company_issuances %}<a class="record-row record-link" href="{% url 'finished_store:list' %}"><div><strong>Company handovers awaiting acknowledgement</strong><span>Finished goods issuances pending</span></div><div class="record-value"><strong>{{ pending_company_issuances|length }}</strong></div></a>{% endif %}
-{% if pending_sm_payments %}<a class="record-row record-link" href="{% url 'sales:dashboard' %}"><div><strong>Sales manager payments awaiting confirmation</strong><span>Payments pending GM confirmation</span></div><div class="record-value"><strong>{{ pending_sm_payments|length }}</strong></div></a>{% endif %}
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">NEEDS ATTENTION</span><h2>Waiting items</h2></div></div><div class="record-list">
+{% if pending_raw_costs %}<a class="record-row record-link" href="{% url 'procurement:list' %}"><div><strong>Raw material costs waiting for review</strong><span>Cost entries waiting</span></div><div class="record-value"><strong>{{ pending_raw_costs|length }}</strong></div></a>{% endif %}
+{% if pending_company_issuances %}<a class="record-row record-link" href="{% url 'finished_store:list' %}"><div><strong>Company handovers waiting to be accepted</strong><span>Finished goods handovers waiting</span></div><div class="record-value"><strong>{{ pending_company_issuances|length }}</strong></div></a>{% endif %}
+{% if pending_sm_payments %}<a class="record-row record-link" href="{% url 'sales:dashboard' %}"><div><strong>Sales manager payments waiting for confirmation</strong><span>Payments waiting for GM confirmation</span></div><div class="record-value"><strong>{{ pending_sm_payments|length }}</strong></div></a>{% endif %}
 </div></section>
 {% endif %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MAIZE</span><h2>Maize</h2></div></div><div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Produced</span></div><span class="metric-value">{{ md_metrics.maize.produced }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Produced</span></div><span class="metric-value">{{ md_metrics.maize.produced }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">In store</span></div><span class="metric-value">{{ md_metrics.maize.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.maize.inventory_value|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Issued</span></div><span class="metric-value">{{ md_metrics.maize.issued }}</span><span class="metric-label">Sacks</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sold</span></div><span class="metric-value">{{ md_metrics.maize.sold }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Issued</span></div><span class="metric-value">{{ md_metrics.maize.issued }}</span><span class="metric-label">Packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sold</span></div><span class="metric-value">{{ md_metrics.maize.sold }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Money received</span></div><span class="metric-value">₦{{ md_metrics.maize.money_received|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ md_metrics.maize.outstanding|floatformat:0 }}</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">WHEAT</span><h2>Wheat</h2></div></div><div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Produced</span></div><span class="metric-value">{{ md_metrics.wheat.produced }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Produced</span></div><span class="metric-value">{{ md_metrics.wheat.produced }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">In store</span></div><span class="metric-value">{{ md_metrics.wheat.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.wheat.inventory_value|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Issued</span></div><span class="metric-value">{{ md_metrics.wheat.issued }}</span><span class="metric-label">Sacks</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sold</span></div><span class="metric-value">{{ md_metrics.wheat.sold }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Issued</span></div><span class="metric-value">{{ md_metrics.wheat.issued }}</span><span class="metric-label">Packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sold</span></div><span class="metric-value">{{ md_metrics.wheat.sold }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Money received</span></div><span class="metric-value">₦{{ md_metrics.wheat.money_received|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ md_metrics.wheat.outstanding|floatformat:0 }}</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES MANAGERS</span><h2>Sales manager accountability</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Money outstanding (₦)</th><th class="number">Collections pending</th></tr></thead>
+<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Money outstanding (₦)</th><th class="number">Collections waiting</th></tr></thead>
 <tbody>
 {% for row in sm_summaries %}
 <tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding|floatformat:0 }}</td><td class="number">{{ row.wheat_holding|floatformat:0 }}</td><td class="number">{{ row.money_outstanding|floatformat:0 }}</td><td class="number">{{ row.pending_count }}</td></tr>
@@ -44,10 +44,10 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Production outstanding, total</span></div><span class="metric-value">{{ outstanding_production }}</span><span class="metric-label">Bags</span></div>
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PRODUCTION</span><h2>Flagged batches</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Officer</th><th>Material</th><th class="number">Bags milled</th><th class="number">Loss %</th><th>Flag</th><th>Reason</th></tr></thead>
+<thead><tr><th>Date</th><th>Officer</th><th>Material</th><th class="number">Bags milled</th><th class="number">Loss %</th><th>Loss level</th><th>Reason</th></tr></thead>
 <tbody>
 {% for b in recent_flagged %}
-<tr><td>{{ b.date }}</td><td>{{ b.production_officer.full_name }}</td><td><span class="status-pill">{{ b.material_type|upper }}</span></td><td class="number">{{ b.bags_milled_new }}</td><td class="number">{{ b.loss_pct }}</td><td><span class="status-pill">{{ b.flag_level }}</span></td><td>{{ b.flag_reason|truncatechars:100 }}</td></tr>
+<tr><td>{{ b.date }}</td><td>{{ b.production_officer.full_name }}</td><td><span class="status-pill">{{ b.get_material_type_display }}</span></td><td class="number">{{ b.bags_milled_new }}</td><td class="number">{{ b.loss_pct }}</td><td><span class="status-pill">{{ b.get_flag_level_display }}</span></td><td>{{ b.flag_reason|truncatechars:100 }}</td></tr>
 {% empty %}
 <tr><td colspan="7" class="empty-state">No flagged batches.</td></tr>
 {% endfor %}
@@ -56,14 +56,14 @@
 <thead><tr><th>Name</th><th>Role</th>{% if current_user.role == 'md' %}<th>Action</th>{% endif %}</tr></thead>
 <tbody>
 {% for s in staff_roster %}
-<tr><td><strong>{{ s.full_name }}</strong></td><td>{{ s.get_role_display|default:s.role }}</td>{% if current_user.role == 'md' %}<td><a class="button button-secondary" href="{% url 'accounts:md_impersonate' s.pk %}">View as staff</a></td>{% endif %}</tr>
+<tr><td><strong>{{ s.full_name }}</strong></td><td>{{ s.get_role_display }}</td>{% if current_user.role == 'md' %}<td><a class="button button-secondary" href="{% url 'accounts:md_impersonate' s.pk %}">View as staff</a></td>{% endif %}</tr>
 {% empty %}
 <tr><td colspan="{% if current_user.role == 'md' %}3{% else %}2{% endif %}" class="empty-state">No staff recorded.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">ACTIVITY</span><h2>Recent activity</h2></div></div><div class="record-list">
 {% for log in audit_feed %}
-<div class="record-row"><div><strong>{{ log.action }} · {{ log.user_name }}</strong><span>{{ log.description }}</span></div><div class="record-value"><strong>{{ log.timestamp|date:"M d" }}</strong><span>{{ log.timestamp|date:"H:i" }} · {{ log.user_role }}</span></div></div>
+<div class="record-row"><div><strong>{{ log.user_name }}</strong><span>{{ log.description }}</span></div><div class="record-value"><strong>{{ log.timestamp|date:"M d" }}</strong><span>{{ log.timestamp|date:"H:i" }} · {% if log.user_role == 'md' %}MD{% elif log.user_role == 'manager' %}GM{% elif log.user_role == 'sales_manager' %}Sales Manager{% elif log.user_role == 'production_officer' %}Production{% elif log.user_role == 'store_officer' %}Store Officer{% else %}{{ log.user_role|title }}{% endif %}</span></div></div>
 {% empty %}
 <div class="simple-empty">No recent activity.</div>
 {% endfor %}
@@ -72,13 +72,13 @@
 <thead><tr><th>Date</th><th>Person</th><th>Material</th><th class="number">Quantity sold</th><th class="number">Total value (₦)</th></tr></thead>
 <tbody>
 {% for s in company_sales %}
-<tr><td>{{ s.date|date:"M d" }}</td><td>{{ s.display_person }}</td><td><span class="status-pill">{{ s.material_type|upper }}</span></td><td class="number">{{ s.qty_sold }}</td><td class="number">{{ s.total_value|floatformat:0 }}</td></tr>
+<tr><td>{{ s.date|date:"M d" }}</td><td>{{ s.display_person }}</td><td><span class="status-pill">{{ s.get_material_type_display }}</span></td><td class="number">{{ s.qty_sold }}</td><td class="number">{{ s.total_value|floatformat:0 }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No company sales recorded.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">BRAN SALES</span><h2>Recent bran sales</h2></div><a class="text-link" href="{% url 'reports:bran_sales' %}">View full report</a></div><div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Buyer</th><th class="number">Sacks</th><th class="number">Total (₦)</th></tr></thead>
+<thead><tr><th>Date</th><th>Buyer</th><th class="number">Bags</th><th class="number">Total (₦)</th></tr></thead>
 <tbody>
 {% for b in bran_sales %}
 <tr><td>{{ b.date|date:"M d" }}</td><td>{{ b.buyer_name }}</td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.total_amount|floatformat:0 }}</td></tr>
@@ -86,13 +86,13 @@
 <tr><td colspan="4" class="empty-state">No bran sales recorded.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETAIL</span><h2>Retail balances</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Material</th><th class="number">Pieces</th></tr></thead>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">1 KG PACKS</span><h2>1 kg pack balances</h2></div></div><div class="table-scroll"><table>
+<thead><tr><th>Material</th><th class="number">Packs</th></tr></thead>
 <tbody>
 {% for rb in retail_balances %}
-<tr><td><strong>{{ rb.material|upper }}</strong></td><td class="number">{{ rb.pieces }}</td></tr>
+<tr><td><strong>{{ rb.material|title }}</strong></td><td class="number">{{ rb.pieces }}</td></tr>
 {% empty %}
-<tr><td colspan="2" class="empty-state">No retail balances recorded.</td></tr>
+<tr><td colspan="2" class="empty-state">No 1 kg pack balances recorded.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% if current_user.role == 'md' or current_user.role == 'manager' %}

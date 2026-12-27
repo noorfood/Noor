@@ -29,6 +29,7 @@ class CleaningReturnForm(BaseForm):
     job=forms.ModelChoiceField(label='Cleaning record',queryset=CleaningJob.objects.none(),empty_label='Select cleaning record')
     clean_bags=bags('Clean bags received',allow_zero=True)
     return_type=forms.ChoiceField(label='Return type',choices=[('','Select return type'),('partial','Partial return'),('final','Final return')])
+    reason=forms.CharField(label='Reason (optional)',required=False,max_length=500,widget=forms.Textarea(attrs={'rows':2}))
     clean_weight_kg=weight('Clean weight received (kg)')
     loss_weight_kg=weight('Measured loss (kg)',allow_zero=True)
     def __init__(self,*a,**kw):
@@ -65,7 +66,7 @@ class MillingForm(BaseForm):
     bags=forms.IntegerField(label='Bags used',min_value=1,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric','placeholder':'Bags used'}))
     input_weight_kg=weight('Input weight (kg)')
     powder_kg=forms.DecimalField(label='Total flour produced (kg)',min_value=Decimal('0.01'),max_digits=12,decimal_places=2,widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
-    powder_bags=forms.IntegerField(label='Powder bags produced',required=False,min_value=1,max_value=2147483647,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric'}))
+    powder_bags=forms.IntegerField(label='Flour bags produced',required=False,min_value=1,max_value=2147483647,widget=forms.NumberInput(attrs={'min':1,'step':1,'inputmode':'numeric'}))
 
 class PackagingForm(BaseForm):
     material=forms.ChoiceField(label='Material',choices=[('','Select material'),*MATERIAL_CHOICES])
@@ -93,18 +94,18 @@ class FinishedReceiptForm(forms.Form):
     reason=forms.CharField(label='Reason',required=False,max_length=300)
 
 class FinishedReviewForm(forms.Form):
-    reason=forms.CharField(label='Reason',max_length=300)
+    reason=forms.CharField(label='Reason (optional)',required=False,max_length=300)
 
 class FinishedReturnForm(forms.Form):
     request_key=forms.UUIDField(widget=forms.HiddenInput,initial=uuid.uuid4)
     packs=bags('Packs returned')
 
 class FinishedResolveForm(forms.Form):
-    note=forms.CharField(label='Resolution note',max_length=300)
+    note=forms.CharField(label='Resolution note (optional)',required=False,max_length=300)
 
 class FinishedReviewNoteForm(forms.Form):
     request_key=forms.UUIDField(widget=forms.HiddenInput,initial=uuid.uuid4)
-    note=forms.CharField(label='Review note',max_length=1000,widget=forms.Textarea(attrs={'rows':3}))
+    note=forms.CharField(label='Review note (optional)',required=False,max_length=1000,widget=forms.Textarea(attrs={'rows':3}))
 
 class FinishedStoreCountForm(forms.Form):
     request_key=forms.UUIDField(widget=forms.HiddenInput,initial=uuid.uuid4)

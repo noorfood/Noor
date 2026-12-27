@@ -1,11 +1,11 @@
 {% extends 'rebuild/base.html' %}
-{% block title %}Issue Sacks to Store — Noor Foods{% endblock %}{% block nav_production %}active{% endblock %}{% block breadcrumb %}Issue Sacks to Store{% endblock %}
+{% block title %}Send packs to store — Noor Foods{% endblock %}{% block nav_production %}active{% endblock %}{% block breadcrumb %}Send packs to store{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Issue sacks to store</h1></div><div><a class="button button-secondary" href="{% url 'production:dashboard' %}">Back to dashboard</a></div></div>
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">SACKS IN HAND</span><h2>Available sacks</h2></div></div>
+<div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Send packs to store</h1></div><div><a class="button button-secondary" href="{% url 'production:dashboard' %}">Back to dashboard</a></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">PACKS IN HAND</span><h2>Available packs</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize sacks in hand</span></div><span class="metric-value">{{ hand_maize|default:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat sacks in hand</span></div><span class="metric-value">{{ hand_wheat|default:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize packs in hand</span></div><span class="metric-value">{{ hand_maize|default:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat packs in hand</span></div><span class="metric-value">{{ hand_wheat|default:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Selected material in hand</span></div><span class="metric-value">{{ current_hand }}</span><span class="metric-label">{{ material_type|upper }}</span></div>
 </div></section>
 <section class="panel form-panel"><div class="form-heading"><h2>Issue details</h2></div>
@@ -15,7 +15,7 @@
 <option value="maize" {% if material_type == "maize" %}selected{% endif %}>Maize</option>
 <option value="wheat" {% if material_type == "wheat" %}selected{% endif %}>Wheat</option>
 </select></div>
-<div class="field"><label for="id_qty">Number of 10 kg sacks</label><input type="number" id="id_qty" name="qty_to_issue" min="1" required></div>
+<div class="field"><label for="id_qty">Number of 10 kg packs</label><input type="number" id="id_qty" name="qty_to_issue" min="1" required></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3"></textarea></div>
-</div><div class="form-actions"><button class="button button-primary" type="submit">Issue sacks</button><a class="button button-quiet" href="{% url 'production:dashboard' %}">Cancel</a></div></form></section>
+</div><div class="form-actions"><button class="button button-primary" type="submit">Send packs</button><a class="button button-quiet" href="{% url 'production:dashboard' %}">Cancel</a></div></form></section>
 {% endblock %}

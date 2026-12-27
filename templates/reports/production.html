@@ -12,7 +12,7 @@
 <option value="maize" {% if f_material == 'maize' %}selected{% endif %}>Maize</option>
 <option value="wheat" {% if f_material == 'wheat' %}selected{% endif %}>Wheat</option>
 </select></div>
-<div class="field"><label for="id_flag">Flag level</label><select id="id_flag" name="flag">
+<div class="field"><label for="id_flag">Loss level</label><select id="id_flag" name="flag">
 <option value="">All flags</option>
 <option value="normal" {% if f_flag == 'normal' %}selected{% endif %}>Normal</option>
 <option value="warning" {% if f_flag == 'warning' %}selected{% endif %}>Warning</option>
@@ -21,23 +21,23 @@
 </div><div class="form-actions"><button type="submit" class="button button-primary">Apply filters</button><a href="?" class="button button-secondary">Reset</a></div></form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MILLING</span><h2>Milling</h2></div></div><div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Grain used</span></div><span class="metric-value">{{ milling_totals.total_raw_kg|floatformat:1|default:"0" }} kg</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Powder produced</span></div><span class="metric-value">{{ milling_totals.total_powder_kg|floatformat:1|default:"0" }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Flour produced</span></div><span class="metric-value">{{ milling_totals.total_powder_kg|floatformat:1|default:"0" }} kg</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Grinding waste</span></div><span class="metric-value">{{ milling_totals.total_loss_kg|floatformat:1|default:"0" }} kg</span></div>
 </div><div class="table-scroll"><table>
 <thead><tr><th>Work</th><th>Material</th><th>Shift</th><th class="number">Bags</th><th class="number">Grain used (kg)</th><th class="number">Output (kg)</th><th class="number">Waste</th><th>Status</th></tr></thead>
 <tbody>
 {% for b in milling %}
-<tr><td><strong>Batch #{{ b.id|default:forloop.counter }}</strong><span>{{ b.date }} · {{ b.production_officer.full_name }}</span></td><td><span class="status-pill">{{ b.material_type|upper }}</span></td><td>{{ b.shift|upper }}</td><td class="number">{{ b.bags_milled_new }}</td><td class="number">{{ b.total_raw_kg|floatformat:1 }}</td><td class="number">{{ b.bulk_powder_kg|floatformat:1 }}</td><td class="number">{{ b.loss_kg|floatformat:1 }} kg · {{ b.loss_pct }}%</td><td><span class="status-pill">{{ b.flag_level|upper }}</span></td></tr>
+<tr><td><strong>Batch #{{ b.id|default:forloop.counter }}</strong><span>{{ b.date }} · {{ b.production_officer.full_name }}</span></td><td><span class="status-pill">{{ b.get_material_type_display }}</span></td><td>{{ b.get_shift_display }}</td><td class="number">{{ b.bags_milled_new }}</td><td class="number">{{ b.total_raw_kg|floatformat:1 }}</td><td class="number">{{ b.bulk_powder_kg|floatformat:1 }}</td><td class="number">{{ b.loss_kg|floatformat:1 }} kg · {{ b.loss_pct }}%</td><td><span class="status-pill">{{ b.get_flag_level_display }}</span></td></tr>
 {% empty %}
 <tr><td colspan="8" class="empty-state">No milling records match the current filter.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PACKAGING</span><h2>Packaging</h2></div></div><div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Powder used</span></div><span class="metric-value">{{ packaging_totals.total_powder_used|floatformat:1|default:"0" }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Flour in packs (calculated)</span></div><span class="metric-value">{{ packaging_totals.total_powder_used|floatformat:1|default:"0" }} kg</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Packed output</span></div><span class="metric-value">{{ packaging_totals.total_output_kg|floatformat:1|default:"0" }} kg</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Packaging waste</span></div><span class="metric-value">{{ packaging_totals.total_loss_kg|floatformat:1|default:"0" }} kg</span></div>
 </div><div class="table-scroll"><table>
-<thead><tr><th>Work</th><th class="number">Powder used (kg)</th><th class="number">Finished bags (10 kg)</th><th class="number">Output (kg)</th><th class="number">Waste</th></tr></thead>
+<thead><tr><th>Work</th><th class="number">Flour in packs (calculated) (kg)</th><th class="number">Finished bags (10 kg)</th><th class="number">Output (kg)</th><th class="number">Waste</th></tr></thead>
 <tbody>
 {% for p in packaging %}
 <tr><td><strong>Pack #{{ p.id|default:forloop.counter }}</strong><span>{{ p.date }} · {{ p.production_officer.full_name }}</span></td><td class="number">{{ p.powder_used_kg|floatformat:1 }}</td><td class="number">{{ p.qty_10kg }}</td><td class="number">{{ p.total_output_kg|floatformat:1 }}</td><td class="number">{{ p.loss_kg|floatformat:1 }} kg · {{ p.loss_pct }}%</td></tr>

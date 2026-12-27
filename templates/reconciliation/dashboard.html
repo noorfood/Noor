@@ -4,10 +4,10 @@
 <div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Expected</span></div><span class="metric-value">₦{{ total_expected|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Actual received</span></div><span class="metric-value">₦{{ total_actual|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Difference</span></div><span class="metric-value">₦{{ total_diff|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Open flags</span></div><span class="metric-value">{{ flags|length }}</span></div></div>
-{% if flags %}<section class="panel" style="margin-top:20px"><div class="panel-header"><h2>Open flags</h2><a class="button button-secondary" href="{% url 'reconciliation:flags' %}">View flags</a></div><p class="simple-empty">{{ flags|length }} open flags awaiting review.</p></section>{% endif %}
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money differences to check</span></div><span class="metric-value">{{ flags|length }}</span></div></div>
+{% if flags %}<section class="panel" style="margin-top:20px"><div class="panel-header"><h2>Money differences to check</h2><a class="button button-secondary" href="{% url 'reconciliation:flags' %}">View differences</a></div><p class="simple-empty">{{ flags|length }} open flags awaiting review.</p></section>{% endif %}
 <section class="panel" style="margin-top:20px"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Recent receipts</h2></div><a class="button button-secondary" href="{% url 'reconciliation:list' %}">View list</a></div>
-<div class="table-scroll"><table><thead><tr><th>Date</th><th>Sales person</th><th>Channel</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th>Date</th><th>Sales person</th><th>Team member type</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th></tr></thead><tbody>
 {% for r in receipts %}<tr><td>{{ r.date }}</td><td><strong>{{ r.sales_person.name }}</strong></td><td>{{ r.sales_person.get_channel_display }}</td><td class="number">{{ r.cash_received|floatformat:0 }}</td><td class="number">{{ r.transfer_received|floatformat:0 }}</td><td class="number">{{ r.total_received|floatformat:0 }}</td></tr>
 {% empty %}<tr><td colspan="6" class="empty-state">No receipts recorded.</td></tr>{% endfor %}
 </tbody></table></div></section>

@@ -4,8 +4,8 @@
 <div class="page-heading"><div><div class="eyebrow">BRAN SALE</div><h1>Record bran sale</h1></div></div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bran on hand</span></div><span class="metric-value">{{ balance_maize }} sacks</span><span class="metric-label">Received from milling minus sold</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bran on hand</span></div><span class="metric-value">{{ balance_wheat }} sacks</span><span class="metric-label">Received from milling minus sold</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bran on hand</span></div><span class="metric-value">{{ balance_maize }} bags</span><span class="metric-label">Received from milling minus sold</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bran on hand</span></div><span class="metric-value">{{ balance_wheat }} bags</span><span class="metric-label">Received from milling minus sold</span></div>
 </div>
 {% if current_user.role == 'store_officer' %}<div class="notice">Bran arrives from milling — <a href="{% url 'sales:record_bran_receipt' %}">record a bran receipt</a> first so the balance is right, then sell from it.</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Bran sale details</h2></div>
@@ -14,7 +14,7 @@
 <div class="field"><label for="id_date">Date of sale</label><input type="date" id="id_date" name="date" value="{{ today }}" required></div>
 <div class="field"><label for="id_buyer">Buyer name</label><input type="text" id="id_buyer" name="buyer_name" required></div>
 <div class="field"><label for="id_material">Material source</label><select id="id_material" name="material_type" required>{% for val, label in material_choices %}<option value="{{ val }}">{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label for="id_qty">Quantity (sacks/bags)</label><input type="number" id="id_qty" name="qty" min="1" required></div>
+<div class="field"><label for="id_qty">Quantity (bags)</label><input type="number" id="id_qty" name="qty" min="1" required></div>
 <div class="field"><label for="id_amount">Total amount paid (₦)</label><input type="number" id="id_amount" name="amount_paid" step="0.01" min="0.01" required></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="2"></textarea></div>
 </div>

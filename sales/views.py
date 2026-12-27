@@ -432,14 +432,14 @@ def add_salesperson(request):
         phone = request.POST.get('phone', '').strip()
         notes = request.POST.get('notes', '').strip()
         if not name or not channel:
-            error = 'Name and channel are required.'
+            error = 'Name and team member type are required.'
         else:
             sp = SalesPerson.objects.create(
                 name=name, channel=channel, phone=phone,
                 notes=notes, created_by=user
             )
             log_action(request, user, 'sales', 'ADD_SALESPERSON',
-                       f'Added {channel}: {name}', 'SalesPerson', sp.pk)
+                       f'Added team member: {name}', 'SalesPerson', sp.pk)
             messages.success(request, f'{sp.get_channel_display()} "{name}" added successfully.')
             return redirect('sales:salespersons')
     return render(request, 'sales/add_salesperson.html', {'current_user': user, 'error': error})
@@ -496,7 +496,7 @@ def acknowledge_collection(request, collection_id):
 
             log_action(request, user, 'sales', 'ACCEPT_COLLECTION',
                        f'SM accepted collection #{collection.pk}: '
-                       f'{collection.qty_sacks} × {collection.material_type} sacks | '
+                       f'{collection.qty_sacks} × {collection.material_type} packs | '
                        f'₦{collection.total_value:,.0f}',
                        'SalesManagerCollection', collection.pk)
             maize_now = get_sm_goods_holding(user, 'maize')
@@ -504,9 +504,9 @@ def acknowledge_collection(request, collection_id):
             messages.success(
                 request,
                 f'Collection #{collection.pk} accepted. '
-                f'{collection.qty_sacks} {collection.material_type.upper()} sacks are now in your hands. '
+                f'{collection.qty_sacks} {collection.material_type.title()} packs are now in your hands. '
                 f'Total value: ₦{collection.total_value:,.0f} '
-                f'You now hold: maize {maize_now} sacks · wheat {wheat_now} sacks.'
+                f'You now hold: maize {maize_now} packs · wheat {wheat_now} packs.'
             )
 
         elif action == 'reject':
@@ -579,7 +579,7 @@ def record_distribution(request):
             if qty <= 0:
                 error = 'Quantity must be greater than zero.'
             elif qty > current_holding:
-                error = f'Insufficient stock. You only have {current_holding} {material_type} sacks in hand.'
+                error = f'Not enough stock. You only have {current_holding} {material_type} packs in hand.'
             else:
                 sp = get_object_or_404(SalesPerson, pk=sp_id)
 
@@ -612,13 +612,13 @@ def record_distribution(request):
                     notes=notes,
                 )
                 log_action(request, user, 'sales', 'RECORD_DISTRIBUTION',
-                           f'Gave {qty} × {material_type} sacks to {sp.name} ({sp.channel})',
+                           f'Gave {qty} × {material_type} packs to {sp.name}',
                            'SalesDistributionRecord', dist.pk)
                 remaining = get_sm_goods_holding(user, material_type)
                 messages.success(
                     request,
-                    f'Recorded: {qty} {material_type.upper()} sacks given to {sp.name}. '
-                    f'You now hold {remaining} {material_type} sacks.'
+                    f'Recorded: {qty} {material_type.title()} packs given to {sp.name}. '
+                    f'You now hold {remaining} {material_type} packs.'
                 )
                 return redirect('sales:sp_performance')
 
@@ -662,8 +662,8 @@ def record_sales_result(request):
         ).aggregate(t=Sum('qty_given'))['t'] or 0
         sold_m = SalesResult.objects.filter(
             sales_person=sp, recorded_by=user, material_type='maize', is_corrected=False
-        ).aggregate(s=Sum('qty_sold'), p=Sum('qty_pieces_sold'))
-        sp.maize_holding = float(given_m) - (float(sold_m['s'] or 0) + (float(sold_m['p'] or 0) / 10))
+        ).aggregate(s=Sum('qty_sold'), p=Sum('qty_pieces_sold'), r=Sum('qty_returned'), rp=Sum('qty_pieces_returned'))
+        sp.maize_holding = float(given_m) - (float(sold_m['s'] or 0) + (float(sold_m['p'] or 0) / 10) + float(sold_m['r'] or 0) + (float(sold_m['rp'] or 0) / 10))
         sp.maize_holding = max(0.0, sp.maize_holding)
 
         # Wheat Holding
@@ -672,12 +672,12 @@ def record_sales_result(request):
         ).aggregate(t=Sum('qty_given'))['t'] or 0
         sold_w = SalesResult.objects.filter(
             sales_person=sp, recorded_by=user, material_type='wheat', is_corrected=False
-        ).aggregate(s=Sum('qty_sold'), p=Sum('qty_pieces_sold'))
-        sp.wheat_holding = float(given_w) - (float(sold_w['s'] or 0) + (float(sold_w['p'] or 0) / 10))
+        ).aggregate(s=Sum('qty_sold'), p=Sum('qty_pieces_sold'), r=Sum('qty_returned'), rp=Sum('qty_pieces_returned'))
+        sp.wheat_holding = float(given_w) - (float(sold_w['s'] or 0) + (float(sold_w['p'] or 0) / 10) + float(sold_w['r'] or 0) + (float(sold_w['rp'] or 0) / 10))
         sp.wheat_holding = max(0.0, sp.wheat_holding)
 
-        sp.maize_comm = CommissionConfig.get_active_pct(sp.channel, 'maize', '10kg', datetime.date.fromisoformat(today)) or 0
-        sp.wheat_comm = CommissionConfig.get_active_pct(sp.channel, 'wheat', '10kg', datetime.date.fromisoformat(today)) or 0
+        sp.maize_comm = CommissionConfig.get_active_pct('sales_team', 'maize', '10kg', datetime.date.fromisoformat(today)) or 0
+        sp.wheat_comm = CommissionConfig.get_active_pct('sales_team', 'wheat', '10kg', datetime.date.fromisoformat(today)) or 0
         
         salespersons.append(sp)
 
@@ -697,7 +697,7 @@ def record_sales_result(request):
             notes = request.POST.get('notes', '').strip()
 
             if qty_sold <= 0 and qty_pieces_sold <= 0:
-                error = 'Quantity sold (sacks or pieces) must be greater than zero.'
+                error = 'Quantity sold (packs) must be greater than zero.'
             else:
                 sp = get_object_or_404(SalesPerson, pk=sales_person_id)
 
@@ -722,12 +722,12 @@ def record_sales_result(request):
                 equiv_total = equiv_selling + equiv_returning
 
                 if total_given == 0:
-                    error = (f'{sp.name} has no goods distributed for {material_type.upper()}. '
-                             f'You must distribute goods to this person first.')
+                    error = (f'{sp.name} has no goods given for {material_type.title()}. '
+                             f'Give goods to this person first.')
                 elif equiv_total > sp_holding + 0.01:
-                    error = (f'{sp.name} only has {sp_holding:.1f} {material_type.upper()} sacks in hand. '
-                             f'You are trying to account for {equiv_total:.1f} sacks. '
-                             f'Distribute more goods first.')
+                    error = (f'{sp.name} only has {sp_holding:.1f} {material_type.title()} packs in hand. '
+                             f'You are trying to account for {equiv_total:.1f} packs. '
+                             f'Give more goods first.')
                 # ── END ENFORCEMENT ──
 
                 if not error:
@@ -737,15 +737,15 @@ def record_sales_result(request):
                     )
 
                     if unit_price is None:
-                        error = (f'No price configured for sales_manager / {material_type} / 10kg '
-                                 f'on {date_val}. Please ask MD to set a price.')
+                        error = (f'No sales manager price set for {material_type.title()} 10 kg packs '
+                                 f'on {date_val}. Please ask the MD to set a price.')
                     else:
                         unit_price_piece = unit_price / 10
 
                         # Get commission %
                         # We use the 10kg % as the primary commission for the record.
                         comm_pct = CommissionConfig.get_active_pct(
-                            sp.channel, material_type, '10kg', date_val
+                            'sales_team', material_type, '10kg', date_val
                         )
 
                         result = SalesResult.objects.create(
@@ -765,7 +765,7 @@ def record_sales_result(request):
                             is_locked=True,
                         )
                         log_action(request, user, 'sales', 'RECORD_SALES_RESULT',
-                                   f'{sp.name} sold {qty_sold} sacks & {qty_pieces_sold} pieces | '
+                                   f'{sp.name} sold {qty_sold} packs (10 kg) & {qty_pieces_sold} packs (1 kg) | '
                                    f'Net ₦{result.net_due_to_company:,.0f}',
                                    'SalesResult', result.pk)
                         sp_remaining = SalesDistributionRecord.objects.filter(
@@ -778,10 +778,10 @@ def record_sales_result(request):
                                              - float(sp_sold['s'] or 0) - (float(sp_sold['p'] or 0) / 10))
                         messages.success(
                             request,
-                            f'Recorded: {sp.name} sold {qty_sold} sacks and {qty_pieces_sold} pieces. '
+                            f'Recorded: {sp.name} sold {qty_sold} packs (10 kg) and {qty_pieces_sold} packs (1 kg). '
                             f'Commission: ₦{result.commission_amount:,.0f} | '
                             f'Net due to company: ₦{result.net_due_to_company:,.0f} | '
-                            f'{sp.name} now holds {sp_holding_now:.1f} {material_type} sacks.'
+                            f'{sp.name} now holds {sp_holding_now:.1f} {material_type} packs.'
                         )
                         return redirect('sales:sp_performance')
 
@@ -1169,7 +1169,7 @@ def record_sm_payment(request):
                            'SalesManagerPayment', pmt.pk)
                 messages.success(
                     request,
-                    f'Payment recorded (\u20a6{total:,.0f}). It is now pending GM confirmation. '
+                    f'Payment recorded (\u20a6{total:,.0f}). Pending — waiting for the GM to confirm. '
                     f'Money still to send to the company: \u20a6{get_sm_money_outstanding(user):,.0f}.'
                 )
                 return redirect('sales:list_collections')
@@ -1411,7 +1411,7 @@ def record_bran_sale(request):
             error = 'All fields are required.'
         elif qty > get_bran_balance(material_type):
             error = (f'Not enough bran. Current {material_type} bran on hand: '
-                     f'{get_bran_balance(material_type)} sacks. Record a bran '
+                     f'{get_bran_balance(material_type)} bags. Record a bran '
                      f'receipt first when bran arrives from milling.')
         else:
             bs = BrandSale.objects.create(
@@ -1428,11 +1428,11 @@ def record_bran_sale(request):
                 is_locked=True
             )
             log_action(request, user, 'sales', 'RECORD_BRAN_SALE',
-                       f'Bran Sale: {qty} sacks {material_type} to {buyer_name}',
+                       f'Bran sale: {qty} bags {material_type} to {buyer_name}',
                        'BrandSale', bs.pk)
             remaining = get_bran_balance(material_type)
             messages.success(request, f'Recorded bran sale to {buyer_name}. '
-                             f'{material_type.title()} bran on hand now: {remaining} sacks.')
+                             f'{material_type.title()} bran on hand now: {remaining} bags.')
             return redirect('reports:bran_sales')
 
     return render(request, 'sales/record_bran_sale.html', {
@@ -1475,11 +1475,11 @@ def record_bran_receipt(request):
                 is_locked=True,
             )
             log_action(request, user, 'sales', 'RECORD_BRAN_RECEIPT',
-                       f'Bran received: {qty} sacks {material_type} from milling',
+                       f'Bran received: {qty} bags {material_type} from milling',
                        'BranReceipt', receipt.pk)
             remaining = get_bran_balance(material_type)
-            messages.success(request, f'Recorded {qty} sacks of {material_type} bran received. '
-                             f'{material_type.title()} bran on hand now: {remaining} sacks.')
+            messages.success(request, f'Recorded {qty} bags of {material_type} bran received. '
+                             f'{material_type.title()} bran on hand now: {remaining} bags.')
             return redirect('reports:bran_sales')
 
     return render(request, 'sales/record_bran_receipt.html', {
@@ -1551,7 +1551,8 @@ def record_payment(request, sale_id):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# COMPANY DIRECT SALES (GM records sale & payment → MD confirms)
+# COMPANY DIRECT SALES (GM records sale & payment; sale confirmed
+# directly, MD confirms money the GM sends)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @role_required('manager', 'md')
@@ -1566,7 +1567,7 @@ def record_direct_sale(request):
     price_map = {}
     today_date = datetime.date.today().isoformat()
     for mat_val, mat_label in MATERIAL_CHOICES:
-        for size_val, size_label in [('10kg', '10kg Sack'), ('1kg', '1kg Piece')]:
+        for size_val, size_label in [('10kg', '10 kg pack'), ('1kg', '1 kg pack')]:
             pr = PriceConfig.get_active_price('company', mat_val, size_val, today_date)
             price_map[f"{mat_val}_{size_val}"] = float(pr) if pr else 0
 
@@ -1587,9 +1588,9 @@ def record_direct_sale(request):
 
             unit_price = PriceConfig.get_active_price('company', material_type, product_size, date_val)
             if unit_price is None:
-                error = f"No active price configuration found for Company Channel: {material_type.title()} ({product_size}) on {date_val}."
+                error = f"No MD direct-sale price set for {material_type.title()} ({'1 kg' if product_size == '1kg' else '10 kg'} pack) on {date_val}."
             elif not material_type or qty_sold <= 0:
-                error = 'Material type, product size, and quantity are required.'
+                error = 'Product, pack size, and quantity are required.'
             elif not buyer_name or not customer_location:
                 error = 'Customer name and location are required.'
             elif not valid_phone(customer_phone):
@@ -1630,16 +1631,16 @@ def record_direct_sale(request):
                                 action='open_sack',
                                 pieces_changed=sacks_to_open * 10,
                                 recorded_by=user,
-                                notes=f"Auto-opened {sacks_to_open} sacks from my hand to fulfill direct retail sale."
+                                notes=f"Auto-opened {sacks_to_open} packs from my hand for direct retail sale."
                             )
-                            messages.info(request, f"Automatically opened {sacks_to_open} sack(s) from your 'In Hand' stock to cover the 1kg pieces.")
+                            messages.info(request, f"Automatically opened {sacks_to_open} pack(s) from your stock in hand to cover the 1 kg packs.")
                         else:
-                            error = f"You don't have enough {material_type} in hand to fulfill {qty_sold} pieces. Please request {math.ceil((needed_pieces - (sacks_in_hand * 10)) / 10)} more sacks from the store."
+                            error = f"You don't have enough {material_type} in hand for {qty_sold} packs (1 kg). Please request {math.ceil((needed_pieces - (sacks_in_hand * 10)) / 10)} more packs from the store."
 
                 elif not error and product_size == '10kg':
                     current_holding = get_company_goods_holding(user, material_type, '10kg')
                     if qty_sold > current_holding:
-                        error = f"You don't have enough {material_type} 10kg sacks in your hand. You have {int(current_holding)} sacks available."
+                        error = f"You don't have enough {material_type} 10 kg packs in your hand. You have {int(current_holding)} packs available."
 
                 if not error:
                     sale = DirectSalePayment.objects.create(
@@ -1676,16 +1677,14 @@ def record_direct_sale(request):
                         )
 
                     log_action(request, user, 'sales', 'RECORD_DIRECT_SALE',
-                               f'Recorded direct sale of {qty_sold}x {material_type} ({product_size}) for ₦{sale.total_sale_value:,.0f}',
+                               f'Recorded direct sale of {qty_sold} x {material_type} packs for ₦{sale.total_sale_value:,.0f}',
                                'DirectSalePayment', sale.pk)
                     
-                    success_msg = f'Direct Sale #{sale.pk} recorded successfully.'
+                    success_msg = f'Direct sale #{sale.pk} recorded and confirmed.'
                     if sale.balance > 0:
                         success_msg += f' Balance remaining: ₦{sale.balance:,.0f}. Added to Outstanding Balances.'
-                    if user.role == 'manager':
-                        success_msg += ' Awaiting MD confirmation.'
                     holding_now = get_company_goods_holding(user, material_type, product_size)
-                    success_msg += f' Company {material_type} {product_size} stock in hand now: {holding_now} sacks.'
+                    success_msg += f' Company {material_type} stock in hand now: {holding_now} packs.'
                     messages.success(request, success_msg)
                     return redirect('sales:list_direct_sales')
         except Exception as e:
@@ -1720,7 +1719,7 @@ def list_direct_sales(request):
         'recorded_by').prefetch_related(
         'follow_up_payments').order_by('-date', '-created_at')
     
-    pending_count = sales.filter(status='pending_md').count() if user.role == 'md' else 0
+    pending_count = 0
 
     return render(request, 'sales/direct_sales_list.html', {
         'current_user': user,
@@ -1778,7 +1777,7 @@ def outstanding_customer(request, pk):
         if user.role != 'manager':
             return redirect('sales:outstanding_balances')
         if sale.status != 'confirmed':
-            error = 'Payments can be recorded once the MD confirms this sale.'
+            error = 'No payment can be recorded against a rejected sale.'
             return render(request, 'sales/outstanding_customer.html', {
                 'current_user': user, 'sale': sale, 'history': history,
                 'error': error,
@@ -1874,7 +1873,7 @@ def record_gm_remittance(request):
                            'GMRemittance', remittance.pk)
                 messages.success(
                     request,
-                    f'Remittance of ₦{total:,.0f} recorded. It is now pending MD confirmation.'
+                    f'Money sent recorded: ₦{total:,.0f}. Pending — waiting for the MD to confirm receipt.'
                 )
                 return redirect('sales:list_gm_remittances')
         except Exception as e:
@@ -1994,7 +1993,7 @@ def request_sales_correction_view(request):
             log_action(request, user, 'sales', 'REQUEST_SALES_CORRECTION',
                        f'Requested correction of SalesResult #{correction.sales_result_id}: {correction.reason}',
                        'SalesCorrectionRequest', correction.pk)
-            messages.success(request, f'Correction request #{correction.pk} submitted for MD decision.')
+            messages.success(request, f'Correction request #{correction.pk} submitted. Pending MD decision.')
             return redirect('sales:list_sales_corrections')
         except Exception as e:
             error = str(e)
@@ -2022,7 +2021,7 @@ def sales_correction_detail(request, pk):
             log_action(request, user, 'sales', 'DECIDE_SALES_CORRECTION',
                        f'MD {decided.status} correction request #{decided.pk} for SalesResult #{decided.sales_result_id}: {decided.decision_note}',
                        'SalesCorrectionRequest', decided.pk)
-            messages.success(request, f'Correction request #{decided.pk} {decided.status}.')
+            messages.success(request, f'Correction request #{decided.pk} {decided.get_status_display().lower()}.')
             return redirect('sales:list_sales_corrections')
         except Exception as e:
             error = str(e)

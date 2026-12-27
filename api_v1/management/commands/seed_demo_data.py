@@ -19,7 +19,6 @@ DEMO_RECORDS = [
     ("customers", "CUS-DEMO-1", {"name": "Demo Customer One", "phone": "08000000001"}),
     ("cleaners", "CLN-DEMO-1", {"name": "Demo Cleaner One", "phone": "08000000002"}),
     ("suppliers", "SUP-DEMO-1", {"name": "Demo Supplier One", "phone": "08000000003"}),
-    ("machines", "MAC-DEMO-1", {"name": "Demo Mill 1"}),
     ("products", "PRD-DEMO-1", {"name": "10kg pack", "size": "10kg", "pieces": 10}),
     ("pack-sizes", "PCK-DEMO-1", {"size": "10kg"}),
     ("credit-limits", "CRL-DEMO-1", {"default_limit": "500000.00"}),

@@ -14,29 +14,29 @@
 </select></div>
 </div><div class="form-actions"><button type="submit" class="button button-primary">Apply filters</button><a href="?" class="button button-secondary">Reset</a></div></form></section>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bran on hand</span></div><span class="metric-value">{{ balance_maize }} sacks</span><span class="metric-label">Received minus sold</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bran on hand</span></div><span class="metric-value">{{ balance_wheat }} sacks</span><span class="metric-label">Received minus sold</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sacks sold</span></div><span class="metric-value">{{ summary.total_sacks|default:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bran on hand</span></div><span class="metric-value">{{ balance_maize }} bags</span><span class="metric-label">Received minus sold</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bran on hand</span></div><span class="metric-value">{{ balance_wheat }} bags</span><span class="metric-label">Received minus sold</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bags sold</span></div><span class="metric-value">{{ summary.total_sacks|default:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Total value</span></div><span class="metric-value">₦{{ summary.total_value|floatformat:0|default:"0" }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Cash received</span></div><span class="metric-value">₦{{ summary.total_cash|floatformat:0|default:"0" }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Transfer received</span></div><span class="metric-value">₦{{ summary.total_transfer|floatformat:0|default:"0" }}</span></div>
 </div>
 {% if bran_receipts %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">BRAN RECEIVED</span><h2>Bran received from milling</h2></div><span>{{ received_total }} sacks</span></div><div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Material</th><th class="number">Sacks</th><th>Received by</th><th>Notes</th></tr></thead>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">BRAN RECEIVED</span><h2>Bran received from milling</h2></div><span>{{ received_total }} bags</span></div><div class="table-scroll"><table>
+<thead><tr><th>Date</th><th>Material</th><th class="number">Bags</th><th>Received by</th><th>Notes</th></tr></thead>
 <tbody>
 {% for r in bran_receipts %}
-<tr><td>{{ r.date|date:"M d, Y" }}</td><td><span class="status-pill">{{ r.material_type|upper }}</span></td><td class="number">{{ r.qty_sacks }}</td><td>{{ r.received_by.full_name }}</td><td>{{ r.notes|default:"—" }}</td></tr>
+<tr><td>{{ r.date|date:"M d, Y" }}</td><td><span class="status-pill">{{ r.get_material_type_display }}</span></td><td class="number">{{ r.qty_sacks }}</td><td>{{ r.received_by.full_name }}</td><td>{{ r.notes|default:"—" }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No bran receipts match the current filter.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">BRAN SALES</span><h2>Sales records</h2></div><span>{{ bran_sales|length }} records</span></div><div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Buyer</th><th>Material</th><th class="number">Sacks</th><th class="number">Price per sack (₦)</th><th class="number">Total (₦)</th><th>Recorded by</th><th>Notes</th></tr></thead>
+<thead><tr><th>Date</th><th>Buyer</th><th>Material</th><th class="number">Bags</th><th class="number">Price per bag (₦)</th><th class="number">Total (₦)</th><th>Recorded by</th><th>Notes</th></tr></thead>
 <tbody>
 {% for b in bran_sales %}
-<tr><td>{{ b.date|date:"M d, Y" }}</td><td><strong>{{ b.buyer_name }}</strong></td><td><span class="status-pill">{{ b.material_type|upper }}</span></td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.price_per_sack|floatformat:0 }}</td><td class="number">{{ b.total_amount|floatformat:0 }}</td><td>{{ b.recorded_by.full_name }}</td><td>{{ b.notes|default:"—" }}</td></tr>
+<tr><td>{{ b.date|date:"M d, Y" }}</td><td><strong>{{ b.buyer_name }}</strong></td><td><span class="status-pill">{{ b.get_material_type_display }}</span></td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.price_per_sack|floatformat:0 }}</td><td class="number">{{ b.total_amount|floatformat:0 }}</td><td>{{ b.recorded_by.full_name }}</td><td>{{ b.notes|default:"—" }}</td></tr>
 {% empty %}
 <tr><td colspan="8" class="empty-state">No bran sales match the current filter.</td></tr>
 {% endfor %}

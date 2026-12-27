@@ -8,12 +8,12 @@
 <div class="record-row"><span>Phone</span><strong>{{ sale.customer_phone|default:"—" }}</strong></div>
 <div class="record-row"><span>Location</span><strong>{{ sale.customer_location|default:"—" }}</strong></div>
 <div class="record-row"><span>Date goods were collected</span><strong>{{ sale.date }}</strong></div>
-<div class="record-row"><span>Product</span><strong>{{ sale.get_material_type_display|upper }} — {{ sale.qty_sold }} {% if sale.product_size == '1kg' %}pieces{% else %}sacks{% endif %} ({{ sale.product_size }})</strong></div>
+<div class="record-row"><span>Product</span><strong>{{ sale.get_material_type_display }} — {{ sale.qty_sold }} packs ({% if sale.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %})</strong></div>
 <div class="record-row"><span>Total amount</span><strong>₦{{ sale.total_sale_value|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Amount paid so far</span><strong>₦{{ sale.total_received|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Balance remaining</span><strong>₦{{ sale.balance|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Payment type</span><strong>{{ sale.get_payment_type_display }}</strong></div>
-<div class="record-row"><span>Status</span><strong>{{ sale.get_status_display }}</strong></div>
+<div class="record-row"><span>Status</span><strong>{% if sale.status == 'rejected' %}Rejected{% else %}Confirmed{% endif %}</strong></div>
 <div class="record-row"><span>Recorded by</span><strong>{{ sale.recorded_by.full_name }}</strong></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">HISTORY</span><h2>Payments</h2></div></div>
@@ -46,6 +46,6 @@
 {% elif sale.balance == 0 %}
 <div class="notice">This sale is fully paid. It stays in sales history and no longer appears on the Outstanding page.</div>
 {% elif sale.status != 'confirmed' %}
-<div class="notice">This sale is {{ sale.get_status_display|lower }}. Payments can be recorded once the MD confirms it.</div>
+<div class="notice">This sale was rejected, so no payment can be recorded against it.</div>
 {% endif %}
 {% endblock %}

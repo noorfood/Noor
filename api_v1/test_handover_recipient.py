@@ -180,7 +180,8 @@ class HandoverRecipientTests(TestCase):
             created_by=self.md)
         body = {"material_type": "maize", "product_size": "10kg",
                 "qty_sold": 1, "unit_price": "7500", "date": "2026-12-10",
-                "buyer_name": "Walk-in"}
+                "amount_paid": "7500", "payment_method": "cash",
+                "payment_status": "full", "buyer_name": "Walk-in"}
         self.assertEqual(self.post("md1", "/api/v1/direct-sales/",
                                    body).status_code, 403)
         r = self.post("gm1", "/api/v1/direct-sales/", body)

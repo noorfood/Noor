@@ -6,9 +6,9 @@
 {% for s in staff %}<tr>
 <td><strong>{{ s.full_name }}</strong>{% if s.pk == current_user.pk %} <span>(You)</span>{% endif %}</td>
 <td>{{ s.username }}</td>
-<td><span class="status-pill">{{ s.get_role_display_short|default:s.role|title }}</span></td>
+<td><span class="status-pill">{{ s.get_role_display }}</span></td>
 <td>{% if s.role == 'store_officer' %}{% if s.store_type == 'raw' %}Raw Materials{% elif s.store_type == 'finished' %}Finished Goods{% else %}—{% endif %}{% else %}—{% endif %}</td>
-<td><span class="status-pill">{{ s.status|title }}</span></td>
+<td><span class="status-pill">{{ s.get_status_display }}</span></td>
 <td>{{ s.created_by.full_name|default:"System" }}</td>
 <td>
 <a class="button button-secondary" href="{% url 'operations:view_as' s.pk %}">View dashboard</a>

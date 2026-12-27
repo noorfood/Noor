@@ -2,15 +2,15 @@
 {% block content %}<div class="page-heading"><div><div class="eyebrow">AUDIT</div><h1>Audit log</h1></div></div>
 
 <section class="panel form-panel"><div class="form-heading"><h2>Filter</h2></div><form method="get"><div class="form-grid">
-<div class="field"><label for="id_module">Module</label><input type="text" id="id_module" name="module" value="{{ f_module }}"></div>
+<div class="field"><label for="id_module">Area</label><input type="text" id="id_module" name="module" value="{{ f_module }}"></div>
 <div class="field"><label for="id_user">User</label><input type="text" id="id_user" name="user" value="{{ f_user }}"></div>
 <div class="field"><label for="id_action">Action</label><input type="text" id="id_action" name="action" value="{{ f_action }}"></div>
 <div class="field"><label for="id_from">Date from</label><input type="date" id="id_from" name="date_from" value="{{ f_date_from }}"></div>
 <div class="field"><label for="id_to">Date to</label><input type="date" id="id_to" name="date_to" value="{{ f_date_to }}"></div>
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button><a class="button button-quiet" href="{% url 'audit:log' %}">Reset</a></div></form></section>
 <section class="panel" style="margin-top:20px"><div class="panel-header"><h2>Entries</h2></div>
-<div class="table-scroll"><table><thead><tr><th>Time</th><th>User</th><th>Role</th><th>Module</th><th>Action</th><th>Record</th><th>Description</th></tr></thead><tbody>
-{% for log in logs %}<tr><td>{{ log.timestamp|date:"Y-m-d H:i:s" }}</td><td><strong>{{ log.user_name }}</strong></td><td>{{ log.user_role|upper }}</td><td>{{ log.module }}</td><td><span class="status-pill">{{ log.action }}</span></td><td>{{ log.object_type }} #{{ log.object_id }}</td><td>{{ log.description|truncatechars:90 }}</td></tr>
-{% empty %}<tr><td colspan="7" class="empty-state">No audit entries for the selected filter.</td></tr>{% endfor %}
+<div class="table-scroll"><table><thead><tr><th>Time</th><th>User</th><th>Role</th><th>What happened</th></tr></thead><tbody>
+{% for log in logs %}<tr><td>{{ log.timestamp|date:"Y-m-d H:i:s" }}</td><td><strong>{{ log.user_name }}</strong></td><td>{% if log.user_role == 'md' %}MD{% elif log.user_role == 'manager' %}GM{% elif log.user_role == 'sales_manager' %}Sales Manager{% elif log.user_role == 'production_officer' %}Production{% elif log.user_role == 'store_officer' %}Store Officer{% else %}{{ log.user_role|title }}{% endif %}</td><td>{{ log.description|truncatechars:140 }}</td></tr>
+{% empty %}<tr><td colspan="4" class="empty-state">No audit entries for the selected filter.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% endblock %}

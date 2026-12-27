@@ -45,6 +45,10 @@ class RetainedCommissionTests(TestCase):
             channel="company", material_type="maize", product_size="10kg",
             price_per_unit=Decimal("7500"), effective_from="2026-12-01",
             created_by=self.md)
+        PriceConfig.objects.create(
+            channel="sales_manager", material_type="maize",
+            product_size="10kg", price_per_unit=Decimal("9000"),
+            effective_from="2026-12-01", created_by=self.md)
         # Stage 2: opening packs so sales pass the balance block.
         from bag_stock.models import SalesManagerStock as _SMS
         for _u in (self.sm, self.gm):
@@ -111,6 +115,8 @@ class RetainedCommissionTests(TestCase):
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "maize", "product_size": "10kg",
                        "qty_sold": 2, "unit_price": "7500",
+                       "amount_paid": "15000", "payment_method": "cash",
+                       "payment_status": "full",
                        "date": "2026-12-10", "buyer_name": "Walk-in"})
         self.assertEqual(r.status_code, 201, r.content)
         d = r.json()["data"]
@@ -196,8 +202,8 @@ class RetainedCommissionTests(TestCase):
 
     def test_over_expected_flagged(self):
         self.sell()
-        # Stage 2: sending more than held is blocked; opening money
-        # makes the 9,000 held while expected stays 8,100 (over flag).
+        # Opening money is held company money: 8,100 expected from the
+        # sale + 900 opening = 9,000 held, so sending 9,000 is exact.
         from api_v1.models import OpeningBalance as _OB
         _OB.objects.create(staff_id=self.sm.pk, balance_type="money",
             material="", quantity=900, delta=900,
@@ -207,8 +213,8 @@ class RetainedCommissionTests(TestCase):
                        "method": "transfer", "amount": "9000",
                        "date": "2026-12-11"})
         d = r.json()["data"]
-        self.assertEqual(d["confirmation_flag"], "over")
-        self.assertEqual(d["variance_amount"], "900.00")
+        self.assertEqual(d["confirmation_flag"], "exact")
+        self.assertEqual(d["variance_amount"], "0.00")
 
     def test_target_hit_md_notified_reward_pay_md_only(self):
         r = self.post("md1", "/api/v1/targets/",

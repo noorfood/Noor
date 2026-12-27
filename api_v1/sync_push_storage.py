@@ -102,7 +102,7 @@ def _validate_sync_item(item):
         fields["idempotency_key"] = ["Maximum 200 characters."]
     method = item.get("method")
     if not isinstance(method, str) or method.upper() not in _SYNC_METHODS:
-        fields["method"] = ["Use POST, PUT, PATCH or DELETE for queued writes."]
+        fields["method"] = ["This record cannot be sent that way."]
     else:
         method = method.upper()
     path = item.get("endpoint") or item.get("path")

@@ -53,6 +53,11 @@ class WiringBase(TestCase):
         for _m in ("maize", "wheat"):
             _FSS.objects.update_or_create(material=_m, pack_size_kg=10,
                                           defaults={"packs": 10000})
+        from api_v1.models import OpeningBalance as _OB
+        for _u in (self.sm, self.gm):
+            _OB.objects.create(staff_id=_u.pk, balance_type="money",
+                               material="", quantity=100000,
+                               delta=100000, entered_by_id=self.md.pk)
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -104,7 +109,8 @@ class ServiceWiringTests(WiringBase):
         services.decide_transfer(transfer_id=transfer.pk, actor=self.prod,
                                  accept=False, reason="Count differs")
         self.assertIn("handover_disputed", kinds_for(self.raw))
-        self.assertIn("handover_disputed", kinds_for(self.md))
+        self.assertIn("handover_disputed", kinds_for(self.gm))
+        self.assertNotIn("handover_disputed", kinds_for(self.md))
 
     def test_cleaning_count_difference_needs_review(self):
         from bag_stock.models import BagPosition
@@ -120,7 +126,9 @@ class ServiceWiringTests(WiringBase):
             key=str(uuid.uuid4()), job_id=job.pk, date=self.today,
             clean_bags=8, clean_weight_kg=None, loss_weight_kg=None,
             is_final=True, actor=self.raw)
-        self.assertIn("cleaning_count_difference", kinds_for(self.gm))
+        # Final shortfall: MD only.
+        self.assertIn("cleaning_count_difference", kinds_for(self.md))
+        self.assertNotIn("cleaning_count_difference", kinds_for(self.gm))
         self.assertNotIn("needs_review", kinds_for(self.md))  # no duplicate generic
         self.assertNotIn("needs_review", kinds_for(self.gm))
 
@@ -196,8 +204,11 @@ class ApiWiringTests(WiringBase):
         from finished_store.models import Warehouse, WarehouseDelivery
         warehouse = Warehouse.objects.create(name="Fictional Warehouse")
         delivery = WarehouseDelivery.objects.create(
-            warehouse=warehouse, delivery_name="Fictional run",
+            warehouse=warehouse, warehouse_name="Fictional Depot",
+            state="Kano", delivery_name="Fictional run",
             supply_to="Fictional Receiver", supply_to_phone="0800",
+            driver_name="Driver", driver_phone="0801",
+            material_type="maize",
             quantity=10, date=self.today, recorded_by=self.finished)
         gm = self.login("wire_gm")
         r = self.post(f"/api/v1/warehouse-deliveries/{delivery.pk}/verify/",
@@ -210,7 +221,9 @@ class ApiWiringTests(WiringBase):
         warehouse = Warehouse.objects.create(name="Fictional Warehouse 2")
         fin = self.login("wire_fin")
         r = self.post("/api/v1/warehouse-deliveries/", fin, {
-            "warehouse": warehouse.pk, "delivery_name": "Fictional run",
+            "warehouse_name": "Fictional Warehouse 2", "state": "Kano",
+            "driver_name": "Driver", "driver_phone": "0801",
+            "delivery_name": "Fictional run",
             "supply_to": "Fictional Receiver", "supply_to_phone": "0800",
             "quantity": 10, "material_type": "maize",
             "product_size": "10kg", "date": self.today.isoformat()})
@@ -266,10 +279,12 @@ class ApiWiringTests(WiringBase):
         self.assertFalse(dev.is_active)
 
     def test_notifications_list_unread_count_and_preferences(self):
+        # Attention kinds only: suppressed FYI kinds (team_event etc.)
+        # are never shown or counted as unread (no phantom badge).
         Notification.objects.create(user_id=self.sm.pk, title="One",
-                                    kind="team_event")
+                                    kind="handover_waiting")
         Notification.objects.create(user_id=self.sm.pk, title="Two",
-                                    kind="team_event")
+                                    kind="handover_waiting")
         sm = self.login("wire_sm")
         r = self.client.get("/api/v1/notifications/", **self.hdr(sm))
         self.assertEqual(r.status_code, 200, r.content)

@@ -6,8 +6,8 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">REQUEST</span><h2>Request</h2></div></div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <div class="record-list">
-<div class="record-row"><span>Status</span><strong>{{ correction.status }}</strong></div>
-<div class="record-row"><span>Sales result</span><strong>#{{ correction.sales_result_id }} · {{ correction.sales_result.sales_person.name }} · {{ correction.sales_result.date }} · {{ correction.sales_result.material_type }} · {{ correction.sales_result.qty_sold }} sacks</strong></div>
+<div class="record-row"><span>Status</span><strong>{% if correction.status == 'pending' %}{% if current_user.role == 'md' %}Waiting{% else %}Pending{% endif %}{% else %}{{ correction.get_status_display }}{% endif %}</strong></div>
+<div class="record-row"><span>Sales result</span><strong>#{{ correction.sales_result_id }} · {{ correction.sales_result.sales_person.name }} · {{ correction.sales_result.date }} · {{ correction.sales_result.get_material_type_display }} · {{ correction.sales_result.qty_sold }} packs</strong></div>
 <div class="record-row"><span>Requested by</span><strong>{{ correction.requested_by.full_name }}</strong></div>
 <div class="record-row"><span>Reason</span><strong>{{ correction.reason }}</strong></div>
 {% if correction.decided_by %}<div class="record-row"><span>Decided by</span><strong>{{ correction.decided_by.full_name }}</strong></div><div class="record-row"><span>Decision note</span><strong>{{ correction.decision_note }}</strong></div>{% endif %}
@@ -15,7 +15,7 @@
 {% if current_user.role == 'md' and correction.status == 'pending' %}
 <section class="panel form-panel"><div class="form-heading"><h2>Decision</h2></div>
 <form method="post">{% csrf_token %}
-<div class="form-grid"><div class="field field-wide"><label for="id_note">Decision note</label><textarea name="decision_note" id="id_note" rows="3" required></textarea></div></div>
+<div class="form-grid"><div class="field field-wide"><label for="id_note">Decision note <span class="optional">Optional</span></label><textarea name="decision_note" id="id_note" rows="3"></textarea></div></div>
 <div class="form-actions"><button class="button button-primary" type="submit" name="decision" value="approved">Approve</button><button class="button button-secondary" type="submit" name="decision" value="rejected">Reject</button></div>
 </form></section>
 {% endif %}

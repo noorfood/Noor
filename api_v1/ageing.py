@@ -6,20 +6,22 @@ by cron / Render Cron (see ``manage.py notify_ageing`` and
 defensively (a broken or missing source never stops the others), and asks
 the notification core (``api_v1.notifications.notify_event``) to remind:
 
-* older than ``threshold_hours`` (default 48h): ``ageing_reminder`` to the
-  person who must act (the receiver), or to that job's role when no single
-  receiver is named, plus the GM;
-* older than ``escalation_hours`` (default 96h): ``ageing_escalation`` to
-  the receiver/role plus GM and MD. Escalation replaces the plain reminder
-  for that item on that day (never both).
+* older than ``threshold_hours`` (default 48h): ``ageing_reminder``
+  (warning) to the person who must act (the receiver, never the
+  sender/creator) plus the GM;
+* older than ``escalation_hours`` (default 96h): ``ageing_escalation``
+  (critical) to the receiver plus the MD only. Escalation replaces the
+  plain reminder for that item (never both at once).
+  Reviewer queues (expense/direct/correction = MD, bran/warehouse = GM,
+  flagged milling = its warning/critical tier) age only to
+  that reviewer tier.
 
 It also sends, once per day, ``daily_cash_reminder`` to the GM, and, once
 per week on the configured weekday, ``backup_due`` to the MD.
 
-Dedupe: every call carries ``dedupe_suffix`` = the local date bucket
-(``YYYY-MM-DD``; ISO week ``YYYY-Www`` for backup), so running this twice
-on the same day -- or a cron retry -- creates no duplicate notifications.
-The next day a still-waiting item is reminded again, once.
+Dedupe: ageing calls carry ``dedupe_suffix`` = the stage
+(``warning``/``critical``), so each item is reminded once per stage --
+never daily. Daily cash / weekly backup keep their date/week buckets.
 
 No money amounts or people's names are put in references; a reference is
 only ``<source>:<record reference or id>``.
@@ -41,27 +43,45 @@ VALID_ROLES = {"raw_store", "production", "finished_store",
 # Statuses are the real values on each model today; extra values
 # (e.g. WarehouseDelivery "not_verified") are listed defensively so a
 # future status is picked up without a code change here.
+# (label, app_label, model_name, waiting statuses, fallback role,
+#  resource, reviewer role or None, status field)
 SOURCES = [
     ("api_record", "api_v1", "ApiRecord",
-     ("pending", "waiting", "needs_review", "partially_received"), None),
+     ("pending", "waiting", "needs_review", "partially_received"), None,
+     None, None, "status"),
     ("finished_handover", "bag_stock", "FinishedHandover",
-     ("pending", "partial", "disputed"), "finished_store"),
+     ("pending", "partial", "disputed"), "finished_store",
+     "finished-handovers", None, "status"),
     ("sales_goods_handover", "bag_stock", "SalesGoodsHandover",
-     ("pending", "disputed"), "sales_manager"),
+     ("pending", "disputed"), "sales_manager",
+     "sales-handovers", None, "status"),
     ("production_transfer", "bag_stock", "ProductionTransfer",
-     ("pending",), "production"),
+     ("pending",), "production", "production-handovers", None, "status"),
     ("cleaning_job", "bag_stock", "CleaningJob",
-     ("in_progress", "needs_review"), "raw_store"),
+     ("in_progress", "needs_review"), "raw_store",
+     "cleaning-jobs", None, "status"),
     ("money_handover", "commerce", "MoneyHandover",
-     ("pending",), GM),
+     ("pending",), GM, "money-handovers", None, "status"),
     ("warehouse_delivery", "finished_store", "WarehouseDelivery",
-     ("pending", "not_verified"), "finished_store"),
+     ("pending", "not_verified"), GM,
+     "warehouse-deliveries", GM, "status"),
+    ("expense", "pricing", "OperationalExpense", ("pending",), MD,
+     "expenses", MD, "status"),
+    ("direct_sale", "sales", "DirectSalePayment", ("pending_md",), MD,
+     "direct-sales", MD, "status"),
+    ("bran_collection", "api_v1", "BranCollection", ("pending_gm",), GM,
+     "bran-collections", GM, "status"),
+    ("correction", "api_v1", "RecordCorrection", ("pending",), MD,
+     "record-corrections", MD, "status"),
+    ("milling", "bag_stock", "MillingRecord", ("needs_review",), GM,
+     "milling-records", "flag", "review_status"),
 ]
 
 _RECEIVER_ID_ATTRS = ("recipient_id", "receiver_id", "assigned_to_id",
                       "assignee_id")
 _SENDER_ID_ATTRS = ("sent_by_id", "sender_id", "issued_by_id",
-                    "recorded_by_id", "created_by_id")
+                    "recorded_by_id", "created_by_id", "requested_by_id",
+                    "officer_id")
 _PAYLOAD_RECEIVER_KEYS = ("recipient_id", "receiver_id", "assigned_to_id")
 _PAYLOAD_SENDER_KEYS = ("sender_id", "sent_by_id", "recorded_by_id")
 
@@ -168,13 +188,14 @@ def _notification_count():
         return None
 
 
-def _waiting_items(label, app_label, model_name, statuses, cutoff):
+def _waiting_items(label, app_label, model_name, statuses, cutoff,
+                   status_field="status"):
     """Yield waiting objects older than ``cutoff`` from one source."""
     model = apps.get_model(app_label, model_name)
     fields = {f.name for f in model._meta.concrete_fields}
     qs = model.objects.all()
-    if "status" in fields:
-        qs = qs.filter(status__in=statuses)
+    if status_field in fields:
+        qs = qs.filter(**{status_field + "__in": statuses})
     if "created_at" in fields:
         # Strictly older than the threshold: created before the cutoff.
         qs = qs.filter(created_at__lt=cutoff)
@@ -241,7 +262,7 @@ def run_ageing_reminders(now=None, threshold_hours=48, escalation_hours=96,
     user_cache = {}
 
     def send(event, *, actor=None, sender=None, receiver=None, reference,
-             extra_roles=(), dedupe_suffix, only_roles=None):
+             extra_roles=(), dedupe_suffix, only_roles=None, payload=None):
         # The MATRIX names ageing recipients ["actor", "gm"] /
         # ["actor", "gm", "md"]: the person who must act is passed as
         # actor (and as receiver, for meaning). extra_roles repeats
@@ -259,18 +280,19 @@ def run_ageing_reminders(now=None, threshold_hours=48, escalation_hours=96,
                              sender=sender, receiver=receiver,
                              reference=reference, extra_users=[],
                              extra_roles=list(extra_roles),
-                             dedupe_suffix=dedupe_suffix)
+                             dedupe_suffix=dedupe_suffix, payload=payload)
             except ImportError:
                 _notify_event()(
                     event, actor=actor, sender=sender, receiver=receiver,
                     reference=reference, extra_users=[],
                     extra_roles=list(only_roles) + list(extra_roles),
-                    dedupe_suffix=dedupe_suffix)
+                    dedupe_suffix=dedupe_suffix, payload=payload)
         else:
             _notify_event()(
                 event, actor=actor, sender=sender, receiver=receiver,
                 reference=reference, extra_users=[],
-                extra_roles=list(extra_roles), dedupe_suffix=dedupe_suffix)
+                extra_roles=list(extra_roles), dedupe_suffix=dedupe_suffix,
+                payload=payload)
         after = _notification_count()
         if before is None or after is None:
             created_known = False
@@ -279,13 +301,14 @@ def run_ageing_reminders(now=None, threshold_hours=48, escalation_hours=96,
             # row-count difference (single daily cron; no concurrency).
             counts["notifications_created"] += max(after - before, 0)
 
-    for label, app_label, model_name, statuses, default_role in SOURCES:
+    for (label, app_label, model_name, statuses, default_role,
+         resource, reviewer, status_field) in SOURCES:
         source_counts = {"scanned": 0, "reminders": 0, "escalations": 0,
                          "errors": 0}
         counts["by_source"][label] = source_counts
         try:
             items = _waiting_items(label, app_label, model_name, statuses,
-                                   reminder_cutoff)
+                                   reminder_cutoff, status_field)
         except Exception as exc:  # missing app/model/table: skip source
             source_counts["errors"] += 1
             counts["errors"].append(f"{label}: {type(exc).__name__}: {exc}")
@@ -297,28 +320,63 @@ def run_ageing_reminders(now=None, threshold_hours=48, escalation_hours=96,
                     continue
                 source_counts["scanned"] += 1
                 counts["scanned"] += 1
-                receiver = _resolve_user(_receiver_id(obj), user_cache)
-                sender = _resolve_user(_sender_id(obj), user_cache)
-                extra_roles = []
-                if receiver is None:
-                    extra_roles.append(
-                        _fallback_role(label, obj, default_role))
-                if created < escalation_cutoff:
-                    event = "ageing_escalation"
-                    for role in (GM, MD):
-                        if role not in extra_roles:
-                            extra_roles.append(role)
+                sender_id = _sender_id(obj)
+                receiver_id = _receiver_id(obj)
+                # Never remind the sender/creator.
+                if receiver_id is not None and \
+                        str(receiver_id) == str(sender_id):
+                    receiver_id = None
+                receiver = _resolve_user(receiver_id, user_cache)
+                sender = _resolve_user(sender_id, user_cache)
+                critical = created < escalation_cutoff
+                stage = "critical" if critical else "warning"
+                event = "ageing_escalation" if critical else "ageing_reminder"
+                if critical:
                     source_counts["escalations"] += 1
                     counts["escalations"] += 1
                 else:
-                    event = "ageing_reminder"
-                    if GM not in extra_roles:
-                        extra_roles.append(GM)
                     source_counts["reminders"] += 1
                     counts["reminders"] += 1
+                # Exact record for the tap-through.
+                res = resource
+                record_id = obj.pk
+                if label == "api_record":
+                    res = getattr(obj, "kind", None) or "records"
+                    if res == "stock-adjustments":
+                        reviewer = MD
+                    payload_rec = _payload(obj).get("record_id")
+                    if payload_rec:
+                        record_id = payload_rec
+                reference = f"api:{res}:{record_id}"[:80]
+                payload = {"resource": res, "record_id": record_id,
+                           "action": f"ageing_{stage}", "stage": stage}
+                # Reviewer queues age only to their tier; flagged
+                # production records only to their flag tier.
+                tier_role = reviewer
+                if reviewer == "flag":
+                    note = str(getattr(obj, "review_note", "") or "")
+                    tier_role = MD if note.lower().startswith(
+                        ("[critical]", "critical")) else GM
+                if tier_role:
+                    send(event, actor=None, sender=sender, receiver=None,
+                         reference=reference, only_roles=[tier_role],
+                         dedupe_suffix=stage, payload=payload)
+                    continue
+                extra_roles = []
+                if receiver is None:
+                    fallback = _fallback_role(label, obj, default_role)
+                    # Fallback role holder may be the sender: the core
+                    # excludes the sender, leaving the tier role below.
+                    if fallback:
+                        extra_roles.append(fallback)
+                # Warning tier GM only; critical tier MD only.
+                tier = MD if critical else GM
+                if tier not in extra_roles:
+                    extra_roles.append(tier)
                 send(event, actor=receiver, sender=sender,
-                     receiver=receiver, reference=_reference(label, obj),
-                     extra_roles=extra_roles, dedupe_suffix=date_bucket)
+                     receiver=receiver, reference=reference,
+                     extra_roles=extra_roles, dedupe_suffix=stage,
+                     payload=payload)
             except Exception as exc:  # one bad item never stops the run
                 source_counts["errors"] += 1
                 counts["errors"].append(

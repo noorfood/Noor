@@ -48,8 +48,17 @@ def target_progress(target):
     agg = qs.aggregate(packs=Sum("packs"), gross=Sum("total"),
                        commission=Sum("commission_amount"),
                        expected=Sum("expected_company_amount"))
-    packs = int(agg["packs"] or 0)
-    gross = _dec(agg["gross"])
+    # Team sales count toward the SM target too (2026-12-27).
+    TeamResult = apps.get_model("sales.SalesResult")
+    team = TeamResult.objects.filter(
+        recorded_by_id=target.sales_manager_id,
+        material_type=target.material_type, is_corrected=False,
+        date__gte=start, date__lte=end).aggregate(
+        packs=Sum("qty_sold"), gross=Sum("gross_value"),
+        commission=Sum("commission_amount"),
+        expected=Sum("net_due_to_company"))
+    packs = int(agg["packs"] or 0) + int(team["packs"] or 0)
+    gross = _dec(agg["gross"]) + _dec(team["gross"])
     target_packs = int(target.target_qty or 0)
     target_amount = _dec(target.target_amount) if target.target_amount else None
     hit_packs = bool(target_packs and packs >= target_packs)
@@ -70,8 +79,10 @@ def target_progress(target):
     return {
         "period_start": start.isoformat(), "period_end": end.isoformat(),
         "packs_sold": packs, "gross_amount": _money(gross),
-        "commission_retained": _money(agg["commission"]),
-        "expected_company_amount": _money(agg["expected"]),
+        "commission_retained": _money(
+            _dec(agg["commission"]) + _dec(team["commission"])),
+        "expected_company_amount": _money(
+            _dec(agg["expected"]) + _dec(team["expected"])),
         "target_packs": target_packs,
         "target_amount": _money(target_amount) if target_amount else None,
         "progress_pct": pct, "target_hit": hit,
@@ -85,6 +96,11 @@ def target_out(target, role=None):
     out.update(prog)
     out["reward_amount"] = _money(target.reward_amount)
     out["reward_status"] = target.reward_status
+    from .serializers import plain_label
+    out["reward_status_label"] = plain_label(target.reward_status)
+    out["status_label"] = out["reward_status_label"]
+    out["material_label"] = plain_label(
+        getattr(target, "material_type", ""))
     out["reward_pending"] = bool(
         prog["target_hit"] and _dec(target.reward_amount) > 0
         and target.reward_status == "pending")
@@ -133,24 +149,41 @@ def retained_summary(sm_id, period_start=None, period_end=None):
     agg = qs.aggregate(packs=Sum("packs"), gross=Sum("total"),
                        commission=Sum("commission_amount"),
                        expected=Sum("expected_company_amount"))
-    sent_qs = MoneyHandover.objects.filter(
-        sender_id=sm_id, route="sales_to_gm").exclude(status="review")
+    TeamResult = apps.get_model("sales.SalesResult")
+    team_qs = TeamResult.objects.filter(
+        recorded_by_id=sm_id, is_corrected=False)
     if period_start:
-        sent_qs = sent_qs.filter(date__gte=period_start)
+        team_qs = team_qs.filter(date__gte=period_start)
     if period_end:
-        sent_qs = sent_qs.filter(date__lte=period_end)
+        team_qs = team_qs.filter(date__lte=period_end)
+    team = team_qs.aggregate(
+        packs=Sum("qty_sold"), gross=Sum("gross_value"),
+        commission=Sum("commission_amount"),
+        expected=Sum("net_due_to_company"))
+    # Money in hand falls only when the GM accepts (records a receipt
+    # against) a handover -- a pending send still sits with the seller.
+    Receipt = apps.get_model("commerce.MoneyHandoverReceipt")
+    sent_qs = Receipt.objects.filter(
+        handover__sender_id=sm_id, handover__route="sales_to_gm")
+    if period_start:
+        sent_qs = sent_qs.filter(handover__date__gte=period_start)
+    if period_end:
+        sent_qs = sent_qs.filter(handover__date__lte=period_end)
     sent = _dec(sent_qs.aggregate(n=Sum("amount"))["n"])
-    expected = _dec(agg["expected"])
+    expected = _dec(agg["expected"]) + _dec(team["expected"])
     return {
         "sales_manager_id": int(sm_id),
         "period_start": str(period_start) if period_start else None,
         "period_end": str(period_end) if period_end else None,
-        "packs_sold": int(agg["packs"] or 0),
-        "gross_amount": _money(agg["gross"]),
-        "commission_retained_total": _money(agg["commission"]),
-        "commission_retained": _money(agg["commission"]),
+        "packs_sold": int(agg["packs"] or 0) + int(team["packs"] or 0),
+        "gross_amount": _money(_dec(agg["gross"]) + _dec(team["gross"])),
+        "commission_retained_total": _money(
+            _dec(agg["commission"]) + _dec(team["commission"])),
+        "commission_retained": _money(
+            _dec(agg["commission"]) + _dec(team["commission"])),
         "expected_company_amount": _money(expected),
         "sent_to_gm": _money(sent),
+        "accepted_by_gm": _money(sent),
         "money_in_hand": _money(expected - sent),
         "amount_payable_now": "0.00",
         "commission_model": "retained_at_sale",

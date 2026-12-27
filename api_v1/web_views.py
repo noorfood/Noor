@@ -12,7 +12,24 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from .models import ApiRecord, CommissionStatementRecord, Device, RefreshTokenRecord
+from .models import ApiRecord, Device, RefreshTokenRecord
+
+
+def _notify(event, **kw):
+    try:
+        from django.db import transaction
+        from .notifications import notify_event
+        with transaction.atomic():
+            return notify_event(event, **kw)
+    except Exception:
+        return None
+
+
+def _user_by_id(uid):
+    if not uid:
+        return None
+    User = apps.get_model("accounts", "User")
+    return User.objects.filter(pk=uid).first()
 
 
 def _current_user(request):
@@ -55,8 +72,18 @@ def decisions_home(request):
     context = {
         "role": role,
         "target_rewards_pending": rewards,
-        "expenses_pending": Expense.objects.filter(status="pending").order_by("-date")[:50],
-        "direct_pending": Direct.objects.filter(status="pending_md").order_by("-date")[:50],
+        # MD decides expenses/direct sales; GM sees his own records.
+        # GM verifies warehouse deliveries; MD keeps oversight.
+        "expenses_pending": (Expense.objects.filter(status="pending")
+                             if role == "md" else
+                             Expense.objects.filter(status="pending",
+                                                    recorded_by_id=user.pk)
+                             ).order_by("-date")[:50],
+        "direct_pending": (Direct.objects.filter(status="pending_md")
+                           if role == "md" else
+                           Direct.objects.filter(status="pending_md",
+                                                 recorded_by_id=user.pk)
+                           ).order_by("-date")[:50],
         "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],
         "stock_adjustments": ApiRecord.objects.filter(
             kind="stock-adjustments",
@@ -93,19 +120,37 @@ def _handle_post(request, user, role):
             target.save(update_fields=["reward_status", "reward_paid_by",
                                        "reward_paid_at", "target_hit_at",
                                        "reward_note"])
+            seller = _user_by_id(target.sales_manager_id)
+            _notify("target_reward_paid", actor=user, sender=user,
+                    receiver=seller,
+                    extra_users=(seller,) if seller else (),
+                    reference=f"pricing:sales_target:{target.pk}",
+                    dedupe_suffix="reward_paid",
+                    payload={"resource": "targets", "record_id": target.pk})
             messages.success(request, "Target reward marked paid.")
         else:
             messages.error(request, "That reward is not payable yet.")
     elif action in ("expense_approve", "expense_reject"):
+        if role != "md":
+            messages.error(request, "Only the MD decides expenses.")
+            return
         Expense = apps.get_model("pricing", "OperationalExpense")
         obj = Expense.objects.filter(pk=pk, status="pending").first()
-        if obj and obj.recorded_by_id == user.pk:
-            messages.error(request, "You recorded this expense; the other of MD/GM must decide it.")
-        elif obj:
+        if obj:
             obj.status = "approved" if action == "expense_approve" else "rejected"
             obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
             obj.decision_note = note; obj.save()
-            messages.success(request, f"Expense {obj.pk} {obj.status}.")
+            sender = _user_by_id(obj.recorded_by_id)
+            _notify("expense_decided", actor=user, sender=sender,
+                    receiver=sender,
+                    extra_users=(sender,) if sender else (),
+                    reference=f"api:expenses:{obj.pk}",
+                    dedupe_suffix=f"decision:{obj.status}",
+                    payload={"resource": "expenses", "record_id": obj.pk,
+                             "decision": obj.status})
+            messages.success(request, f"Expense {obj.status}.")
+        else:
+            messages.error(request, "That expense is not waiting.")
     elif action in ("direct_confirm", "direct_reject") and role == "md":
         Direct = apps.get_model("sales", "DirectSalePayment")
         obj = Direct.objects.filter(pk=pk, status="pending_md").first()
@@ -113,21 +158,50 @@ def _handle_post(request, user, role):
             obj.status = "confirmed" if action == "direct_confirm" else "rejected"
             obj.confirmed_by_id = user.pk; obj.confirmed_at = timezone.now()
             obj.md_notes = note; obj.save()
-            messages.success(request, f"Direct sale {obj.pk} {obj.status}.")
+            sender = _user_by_id(obj.recorded_by_id)
+            _notify("direct_sale_decided", actor=user, sender=sender,
+                    receiver=sender,
+                    extra_users=(sender,) if sender else (),
+                    reference=f"api:direct-sales:{obj.pk}",
+                    dedupe_suffix=f"decision:{obj.status}",
+                    payload={"resource": "direct-sales", "record_id": obj.pk,
+                             "decision": obj.status})
+            messages.success(request, f"Direct sale {obj.status}.")
     elif action == "warehouse_reject" and role == "gm":
+        if not note.strip():
+            messages.error(request, "Write the reason for rejecting.")
+            return
         Delivery = apps.get_model("finished_store", "WarehouseDelivery")
         obj = Delivery.objects.filter(pk=pk, status="pending").first()
         if obj:
             obj.status = "rejected"; obj.confirmed_at = timezone.now()
             obj.confirm_note = note; obj.confirmed_by_name = user.full_name
             obj.save()
-            messages.success(request, f"Warehouse delivery {obj.pk} rejected.")
+            sender = _user_by_id(obj.recorded_by_id)
+            _notify("warehouse_not_verified", actor=user, sender=sender,
+                    receiver=sender,
+                    extra_users=(sender,) if sender else (),
+                    reference=f"api:warehouse-deliveries:{obj.pk}",
+                    dedupe_suffix="rejected",
+                    payload={"resource": "warehouse-deliveries",
+                             "record_id": obj.pk, "action": "reject"})
+            messages.success(request, "Warehouse delivery rejected.")
+        else:
+            messages.error(request, "That delivery is not waiting.")
     elif action in ("adjustment_approve", "adjustment_reject") and role == "md":
         rec = ApiRecord.objects.filter(kind="stock-adjustments", pk=pk).first()
         if rec and rec.status in ("recorded", "pending", "needs_review"):
             rec.status = "approved" if action == "adjustment_approve" else "rejected"
             rec.save(update_fields=["status", "updated_at"])
-            messages.success(request, f"Stock adjustment {rec.pk} {rec.status}.")
+            owner = _user_by_id(rec.owner_id)
+            _notify("stock_adjustment_decided", actor=user, sender=owner,
+                    receiver=owner,
+                    extra_users=(owner,) if owner else (),
+                    reference=f"api:stock-adjustments:{rec.pk}",
+                    dedupe_suffix=f"decision:{rec.status}",
+                    payload={"resource": "stock-adjustments",
+                             "record_id": rec.pk, "decision": rec.status})
+            messages.success(request, f"Stock adjustment {rec.status}.")
     elif action == "device_revoke":
         dev = Device.objects.filter(pk=pk, user_id=user.pk).first()
         if dev:

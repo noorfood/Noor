@@ -52,10 +52,23 @@ def user_model():
         return get_user_model()
 
 
+def roles_of(user):
+    """All roles user may act in: own permanent + covered role."""
+    try:
+        from .role_management import effective_roles
+        if hasattr(user, "role"):
+            return effective_roles(user)
+    except Exception:
+        pass
+    r = role_of(user)
+    return [r] if r else []
+
+
 def role_of(user):
     # Permanent-role assignments / temporary cover win over the legacy
-    # role field. A holder whose role is being covered cannot act;
-    # the cover acts in the role under their own name.
+    # role field. A holder whose role is being covered cannot act in
+    # that role; the cover acts in it under their own name and keeps
+    # their own permanent role too (owner 2026-12-27).
     try:
         from .role_management import effective_role
         if hasattr(user, "role"):
@@ -85,11 +98,24 @@ def user_status(user):
 
 
 def public_user(user):
+    roles = roles_of(user)
+    own = None
+    cover_role = None
+    try:
+        from .role_management import holder_role, RoleAssignment
+        own = holder_role(user)
+        _cov = RoleAssignment.objects.filter(
+            user_id=user.pk, is_current=True, is_cover=True).first()
+        cover_role = _cov.role if _cov else None
+    except Exception:
+        pass
     return {"id": user.pk, "username": getattr(user, "username", ""),
             "full_name": getattr(user, "full_name", "") or getattr(user, "get_full_name", lambda: "")(),
-            "role": role_of(user), "status": user_status(user),
+            "role": roles[0] if roles else None, "roles": roles,
+            "permanent_role": own, "cover_role": cover_role,
+            "status": user_status(user),
             "must_change_password": bool(getattr(user, "must_change_password", False)),
-            "permissions": [role_of(user)] if role_of(user) else []}
+            "permissions": roles}
 
 
 def find_user(username):
@@ -136,10 +162,43 @@ def issue_tokens(user, device_id=""):
     RefreshTokenRecord.objects.create(
         jti_hash=hashlib.sha256(jti.encode()).hexdigest(), user_id=user.pk,
         device_id=device_id, expires_at=timezone.now() + timedelta(seconds=REFRESH_TTL))
+    device = None
+    device_fresh = False
     if device_id:
-        Device.objects.update_or_create(user_id=user.pk, device_id=device_id)
+        device, created = Device.objects.get_or_create(
+            user_id=user.pk, device_id=device_id)
+        # Re-login after logout: the device was deactivated but its push
+        # token kept; reactivate it so catch-up push can reach it. (The
+        # app still PATCHes devices/me with its current token after
+        # login, which re-sends again for a changed token.)
+        device_fresh = created or not device.is_active
+        if not device.is_active:
+            device.is_active = True
+            device.save(update_fields=["is_active", "last_seen_at"])
+    # Offline catch-up on login/refresh: re-send push for recent unread
+    # attention rows (all of them to a fresh/reactivated device, else
+    # only not-yet-sent, so refresh does not spam). Best-effort only;
+    # the in-app list (?since=&unread=1) is the source of truth.
+    catch_up = None
+    unread = 0
+    try:
+        from .notifications import resend_unread_push, unread_count
+        unread = unread_count(user.pk)
+        if device is not None and device.push_token:
+            catch_up = resend_unread_push(
+                user.pk, device=device, include_sent=device_fresh)
+            unread = catch_up["unread_count"]
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception(
+            "catch-up push on login failed")
+    user_out = public_user(user)
+    user_out["notifications_unread"] = unread
+    user_out["unread_count"] = unread
     return {"access": access, "refresh": refresh, "token_type": "Bearer",
-            "access_expires_in": ACCESS_TTL, "user": public_user(user)}
+            "access_expires_in": ACCESS_TTL, "user": user_out,
+            "notifications_unread": unread, "unread_count": unread,
+            "catch_up": catch_up}
 
 
 def rotate_refresh(token, device_id=""):

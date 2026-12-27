@@ -119,9 +119,11 @@ class LastMdTests(TestCase):
 
 
 class CleaningFlagAndDeadConfigTests(TestCase):
-    def test_cleaning_count_difference_reaches_md(self):
+    def test_cleaning_count_difference_tiered(self):
         from api_v1.notifications import MATRIX
-        self.assertIn("md", MATRIX["cleaning_count_difference"]["recipients"])
+        # Warning tier GM by default; critical/final/over selects MD.
+        self.assertEqual(MATRIX["cleaning_count_difference"]["recipients"],
+                         ["gm"])
 
     def test_dead_loss_constants_retired(self):
         for name in ("NOOR_DEFAULT_EXPECTED_LOSS_PCT",

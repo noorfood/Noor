@@ -2,12 +2,12 @@
 {% block title %}Record Payment — Sale #{{ sale.pk }}{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Record Payment — Sale #{{ sale.pk }}{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PAYMENT</div><h1>Record payment — Sale #{{ sale.pk }}</h1></div></div>
-<p>Payment from {{ sale.display_person }} ({{ sale.get_channel_display }}).</p>
+<p>Payment from {{ sale.display_person }} ({% if sale.channel == 'company' %}Company direct sale{% elif sale.channel == 'sales_manager' %}Sales manager{% elif sale.channel == 'promoter' %}Sales promoter{% elif sale.channel == 'driver' %}Vehicle driver{% else %}{{ sale.get_channel_display }}{% endif %}).</p>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Net payable</span></div><span class="metric-value">₦{{ sale.net_payable|floatformat:0 }}</span><span class="metric-label">After commission</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Already received</span></div><span class="metric-value">₦{{ sale.total_paid|floatformat:0 }}</span><span class="metric-label">Confirmed payments</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding now</span></div><span class="metric-value">₦{{ sale.amount_outstanding|floatformat:0 }}</span>{% if sale.amount_outstanding <= 0 %}<span class="metric-label">Fully settled</span>{% else %}<span class="metric-label">Pending balance</span>{% endif %}</div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sale status</span></div><span class="metric-value">{{ sale.get_status_display|upper }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sale status</span></div><span class="metric-value">{% if sale.status == 'pending' %}Goods not yet given{% elif sale.status == 'issued' %}Goods given{% elif sale.status == 'paid' %}Fully paid{% elif sale.status == 'partial' %}Part paid{% else %}{{ sale.get_status_display }}{% endif %}</span></div>
 </div>
 {% if sale.amount_outstanding <= 0 %}
 <div class="notice notice-success">Sale is fully settled. No outstanding balance remains for this sale.

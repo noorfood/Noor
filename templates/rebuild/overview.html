@@ -5,9 +5,6 @@
 {% include 'operations/custody_cards.html' %}
 <section aria-labelledby="attention-title"><div class="section-heading"><h2 id="attention-title">Needs attention</h2><span>Current</span></div>
 <div class="metric-grid">
-{% if current_user.role == 'md' and pending_sales %}
-<a class="metric-card" href="{% url 'sales:list_direct_sales' %}"><div class="metric-top"><span class="metric-icon icon-blue" aria-hidden="true">↗</span><span class="metric-arrow" aria-hidden="true">↗</span></div><strong class="metric-value">{{ pending_sales }}</strong><span class="metric-label">Direct sales to confirm</span></a>
-{% endif %}
 {% if current_user.role == 'manager' and pending_payments %}
 <a class="metric-card" href="{% url 'sales:list_sm_payments' %}"><div class="metric-top"><span class="metric-icon icon-yellow" aria-hidden="true">₦</span><span class="metric-arrow" aria-hidden="true">↗</span></div><strong class="metric-value">{{ pending_payments }}</strong><span class="metric-label">Sales payments to confirm</span></a>
 {% endif %}
@@ -17,7 +14,7 @@
 {% if outstanding_count %}
 <a class="metric-card" href="{% url 'sales:outstanding_balances' %}"><div class="metric-top"><span class="metric-icon icon-yellow" aria-hidden="true">◷</span><span class="metric-arrow" aria-hidden="true">↗</span></div><strong class="metric-value">₦{{ outstanding_total|floatformat:0 }}</strong><span class="metric-label">{{ outstanding_count }} customer{{ outstanding_count|pluralize }} still owing</span></a>
 {% endif %}
-{% if not pending_sales and not pending_payments and not my_money_reviews and not outstanding_count %}
+{% if not pending_payments and not my_money_reviews and not outstanding_count %}
 <p class="simple-empty">Nothing needs your attention right now.</p>
 {% endif %}
 </div></section>

@@ -31,7 +31,9 @@ class WarehouseDeliveryTests(TestCase):
 
     def _delivery_post(self, **over):
         data = {
-            'warehouse': str(self.kano.pk), 'delivery_name': 'March supply run',
+            'warehouse': str(self.kano.pk), 'warehouse_name': 'Kano Warehouse',
+            'state': 'Kano State', 'delivery_name': 'March supply run',
+            'driver_name': 'Driver One', 'driver_phone': '08031234568',
             'supply_to': 'Musa', 'supply_to_phone': '08031234567',
             'quantity': '5', 'material_type': 'maize', 'notes': '',
         }
@@ -96,7 +98,9 @@ class WarehouseDeliveryTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'viewing as MD')
         resp = self.client_md.post(reverse('finished_store:record_delivery'), {
-            'warehouse': str(self.kano.pk), 'delivery_name': 'MD attempt',
+            'warehouse': str(self.kano.pk), 'warehouse_name': 'Kano Warehouse',
+            'state': 'Kano State', 'delivery_name': 'MD attempt',
+            'driver_name': 'Driver One', 'driver_phone': '08031234568',
             'supply_to': 'Musa', 'supply_to_phone': '08031234567',
             'quantity': '1', 'material_type': 'maize', 'notes': ''})
         self.assertEqual(resp.status_code, 403)
@@ -104,29 +108,25 @@ class WarehouseDeliveryTests(TestCase):
 
     def test_report_filters_by_warehouse(self):
         self._delivery_post()
-        sokoto, _ = Warehouse.objects.get_or_create(name='Sokoto Warehouse', defaults={'state': 'Sokoto State'})
-        self._delivery_post(delivery_name='Sokoto run', warehouse=str(sokoto.pk))
+        self._delivery_post(delivery_name='Sokoto run', warehouse='',
+                            warehouse_name='Sokoto Warehouse', state='Sokoto State')
         url = reverse('finished_store:deliveries_report')
         self.assertContains(self.client_gm.get(url), 'March supply run')
         self.assertContains(self.client_gm.get(url), 'Sokoto run')
-        resp = self.client_gm.get(url, {'warehouse': str(sokoto.pk)})
+        resp = self.client_gm.get(url, {'warehouse': 'Sokoto Warehouse'})
         self.assertContains(resp, 'Sokoto run')
         self.assertNotContains(resp, 'March supply run')
 
-    def test_warehouse_list_is_manageable(self):
-        # Add a new warehouse, reject a duplicate, deactivate it.
-        resp = self.client_fg.post(reverse('finished_store:warehouses'),
-                                   {'action': 'add', 'name': 'Kaduna Warehouse', 'state': 'Kaduna State'})
+    def test_warehouse_name_is_typed_no_list_needed(self):
+        # No warehouse picker/list: the name and state are typed on
+        # the delivery and no Warehouse record is created for it.
+        resp = self._delivery_post(warehouse='', warehouse_name='Kaduna Warehouse',
+                                   state='Kaduna State', delivery_name='Kaduna run')
         self.assertEqual(resp.status_code, 302)
-        self.assertTrue(Warehouse.objects.filter(name='Kaduna Warehouse').exists())
-        resp = self.client_fg.post(reverse('finished_store:warehouses'),
-                                   {'action': 'add', 'name': 'kaduna warehouse', 'state': ''})
-        self.assertContains(resp, 'already exists')
-        kaduna = Warehouse.objects.get(name='Kaduna Warehouse')
-        self.client_fg.post(reverse('finished_store:warehouses'),
-                            {'action': 'toggle', 'warehouse_id': str(kaduna.pk)})
-        kaduna.refresh_from_db()
-        self.assertFalse(kaduna.is_active)
-        # An inactive warehouse is not offered on the delivery form.
-        resp = self.client_fg.get(reverse('finished_store:record_delivery'))
-        self.assertNotContains(resp, 'Kaduna Warehouse')
+        delivery = WarehouseDelivery.objects.get(delivery_name='Kaduna run')
+        self.assertEqual(delivery.display_warehouse_name, 'Kaduna Warehouse')
+        self.assertEqual(delivery.state, 'Kaduna State')
+        self.assertFalse(Warehouse.objects.filter(name='Kaduna Warehouse').exists())
+        # Old warehouse-list links land on the deliveries report.
+        resp = self.client_fg.get(reverse('finished_store:warehouses'))
+        self.assertEqual(resp.status_code, 302)

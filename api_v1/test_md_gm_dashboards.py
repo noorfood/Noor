@@ -77,6 +77,9 @@ class MdGmDashboardTests(TestCase):
             r = self.post("gm1", "/api/v1/direct-sales/",
                           {"material_type": mat, "product_size": "10kg",
                            "qty_sold": qty, "unit_price": price,
+                           "amount_paid": str(int(price) * qty),
+                           "payment_method": "cash",
+                           "payment_status": "full",
                            "date": "2026-12-10", "buyer_name": "Walk-in"})
             self.assertEqual(r.status_code, 201, r.content)
         SalesManagerStock.objects.filter(officer=self.sm, material="maize").update(packs=10)
@@ -175,7 +178,7 @@ class MdGmDashboardTests(TestCase):
             issued_by=self.raw)
         # Partial receipt: stays In Progress, clean store credited.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job.pk}/returns/",
-                      {"clean_bags": 4, "date": "2026-12-10"})
+                      {"clean_bags": 4, "return_type": "partial", "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         job.refresh_from_db()
         self.assertEqual(job.status, "in_progress")

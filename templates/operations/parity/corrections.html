@@ -14,7 +14,7 @@
 <div class="record-list">
 {% for c in corrections %}<a class="record-row record-link" href="{% url 'operations:correction_detail' c.pk %}">
 <div><strong>{{ c.resource }} #{{ c.record_id }}</strong><span>{{ c.requested_change|truncatechars:90 }}</span></div>
-<div class="record-value"><span class="status-pill">{{ c.get_status_display }}</span>{% if c.status == 'applied' %}<span>Edited</span>{% endif %}</div></a>
+<div class="record-value"><span class="status-pill">{% if c.status == 'pending' %}{% if current_user.role == 'md' %}Waiting{% else %}Pending{% endif %}{% else %}{{ c.get_status_display }}{% endif %}</span>{% if c.status == 'applied' %}<span>Edited</span>{% endif %}</div></a>
 {% empty %}<div class="simple-empty">No correction requests yet.</div>{% endfor %}
 </div></section>
 {% endblock %}

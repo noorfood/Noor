@@ -2,17 +2,17 @@
 {% block content %}<div class="page-heading"><div><div class="eyebrow">PRICES &amp; COSTS</div><h1>Constant material costs</h1></div></div>
 <div class="operation-actions"><a class="button button-secondary" href="{% url 'pricing:list' %}">Pricing</a><a class="button button-secondary" href="{% url 'pricing:commissions' %}">Commissions</a><a class="button button-secondary" href="{% url 'pricing:targets' %}">Targets</a><a class="button button-secondary" href="{% url 'pricing:expenses' %}">Expenses</a><a class="button button-secondary" href="{% url 'pricing:packaging_costs' %}">Costs</a></div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">COSTS</span><h2>Packaging costs</h2></div><a class="button button-primary" href="{% url 'pricing:new_packaging_cost' %}">Update packaging costs</a></div>
-<div class="table-scroll"><table><thead><tr><th class="number">Cost per sack (₦)</th><th class="number">Nylon cost per piece (₦)</th><th>Effective from</th><th>Set by</th><th>Recorded</th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th class="number">Cost per pack (₦)</th><th class="number">Nylon cost per pack (₦)</th><th>Effective from</th><th>Set by</th><th>Recorded</th></tr></thead><tbody>
 {% for c in costs %}<tr><td class="number">{{ c.cost_per_sack|floatformat:2 }}</td><td class="number">{{ c.nylon_cost_per_piece|floatformat:2 }}</td><td>{{ c.effective_from|date:"M d, Y" }}</td><td>{{ c.created_by.full_name }}</td><td>{{ c.created_at|date:"M d, Y" }}</td></tr>
 {% empty %}<tr><td colspan="5" class="empty-state">No packaging costs recorded.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <section class="panel" style="margin-top:20px"><div class="panel-header"><div><span class="panel-kicker">COSTS</span><h2>Cleaning costs</h2></div><a class="button button-primary" href="{% url 'pricing:new_cleaning_cost' %}">Update cleaning fee</a></div>
 <div class="table-scroll"><table><thead><tr><th>Material</th><th class="number">Cleaning cost per bag (₦)</th><th>Effective from</th><th>Set by</th><th>Recorded</th></tr></thead><tbody>
-{% for c in cleaning_costs %}<tr><td><strong>{{ c.get_material_type_display|upper }}</strong></td><td class="number">{{ c.cleaning_cost_per_bag|floatformat:2 }}</td><td>{{ c.effective_from|date:"M d, Y" }}</td><td>{{ c.created_by.full_name }}</td><td>{{ c.created_at|date:"M d, Y" }}</td></tr>
+{% for c in cleaning_costs %}<tr><td><strong>{{ c.get_material_type_display }}</strong></td><td class="number">{{ c.cleaning_cost_per_bag|floatformat:2 }}</td><td>{{ c.effective_from|date:"M d, Y" }}</td><td>{{ c.created_by.full_name }}</td><td>{{ c.created_at|date:"M d, Y" }}</td></tr>
 {% empty %}<tr><td colspan="5" class="empty-state">No cleaning costs recorded.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <section class="panel" style="margin-top:20px"><div class="panel-header"><div><span class="panel-kicker">COSTS</span><h2>Labour costs</h2></div><a class="button button-primary" href="{% url 'pricing:new_labour_cost' %}">Update labour cost</a></div>
-<div class="table-scroll"><table><thead><tr><th class="number">Labour cost per sack (₦)</th><th>Effective from</th><th>Notes</th><th>Set by</th><th>Recorded</th></tr></thead><tbody>
+<div class="table-scroll"><table><thead><tr><th class="number">Labour cost per pack (₦)</th><th>Effective from</th><th>Notes</th><th>Set by</th><th>Recorded</th></tr></thead><tbody>
 {% for c in labour_costs %}<tr><td class="number">{{ c.labour_cost_per_sack|floatformat:2 }}</td><td>{{ c.effective_from|date:"M d, Y" }}</td><td>{{ c.notes|default:"—" }}</td><td>{{ c.created_by.full_name }}</td><td>{{ c.created_at|date:"M d, Y" }}</td></tr>
 {% empty %}<tr><td colspan="5" class="empty-state">No labour costs recorded.</td></tr>{% endfor %}
 </tbody></table></div></section>

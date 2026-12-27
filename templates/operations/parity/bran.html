@@ -17,8 +17,8 @@
 {% endif %}
 <section class="panel list-panel"><div class="panel-header"><h2>{% if current_user.role == 'manager' %}Waiting your confirmation{% else %}Collections{% endif %}</h2></div>
 <div class="record-list">
-{% for c in collections %}<div class="record-row"><div><strong>{{ c.customer_name }} · {{ c.bags }} bags {{ c.material }}</strong>
-<span>{{ c.customer_phone }} · {{ c.get_status_display }}{% if c.amount_paid %} · Paid ₦{{ c.amount_paid }} ({{ c.payment_status }}){% endif %}{% if c.over_balance %} · Above bran balance — MD alerted{% endif %}</span></div>
+{% for c in collections %}<div class="record-row"><div><strong>{{ c.customer_name }} · {{ c.bags }} bags {{ c.material|title }}</strong>
+<span>{{ c.customer_phone }} · {% if c.status == 'pending_gm' %}{% if current_user.role == 'manager' %}Waiting for your confirmation{% else %}Pending{% endif %}{% else %}{{ c.get_status_display }}{% endif %}{% if c.amount_paid %} · Paid ₦{{ c.amount_paid }} ({% if c.payment_status == 'full' %}paid in full{% else %}part paid{% endif %}){% endif %}{% if c.over_balance %} · Above bran balance — MD alerted{% endif %}</span></div>
 {% if current_user.role == 'manager' and c.status == 'pending_gm' %}
 <form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">{% csrf_token %}
 <input type="hidden" name="action" value="confirm"><input type="hidden" name="collection_id" value="{{ c.pk }}">

@@ -9,7 +9,7 @@
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button>{% include 'partials/date_toggles.html' %}</div></form></section>
 {% if f_from or f_to %}<div class="notice">Performance period: {{ f_from|default:"Beginning" }} to {{ f_to|default:"Today" }}.</div>{% endif %}
 <section class="panel"><div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Team member</th><th class="number">Maize given</th><th class="number">Maize sold</th><th class="number">Wheat given</th><th class="number">Wheat sold</th><th class="number">Pieces sold</th><th class="number">Unsold</th><th class="number">Commission</th><th class="number">Net</th><th class="number">Outstanding</th></tr></thead>
+<thead><tr><th>S/N</th><th>Team member</th><th class="number">Maize given</th><th class="number">Maize sold</th><th class="number">Wheat given</th><th class="number">Wheat sold</th><th class="number">Packs sold</th><th class="number">Unsold</th><th class="number">Commission (₦)</th><th class="number">Net</th><th class="number">Outstanding</th></tr></thead>
 <tbody>
 {% for row in sp_rows %}
 <tr><td>{{ forloop.counter }}</td><td><strong>{{ row.sp.name }}</strong><span>{{ row.sp.get_channel_display }}</span></td><td class="number">{{ row.maize_given }}</td><td class="number">{{ row.maize_sold|floatformat:1 }}</td><td class="number">{{ row.wheat_given }}</td><td class="number">{{ row.wheat_sold|floatformat:1 }}</td><td class="number">{{ row.total_pieces_sold }}</td><td class="number">{{ row.unsold|floatformat:1 }}</td><td class="number">₦{{ row.total_commission|floatformat:0 }}</td><td class="number">₦{{ row.total_net|floatformat:0 }}</td><td class="number">₦{{ row.total_outstanding|floatformat:0 }}</td></tr>

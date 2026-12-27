@@ -214,7 +214,7 @@ def direct_sale_decision(user, role, data, pid, approve):
         obj.md_notes = str(data.get("note") or data.get("md_notes"))
     obj.save(update_fields=["status", "confirmed_by", "confirmed_at", "md_notes"])
     sender = A.user_model().objects.filter(pk=obj.recorded_by_id).first()
-    _notify("direct_sale_recorded", actor=user, sender=sender, receiver=sender,
+    _notify("direct_sale_decided", actor=user, sender=sender, receiver=sender,
             extra_users=(sender,) if sender else (),
             reference=f"api:direct-sales:{obj.pk}",
             dedupe_suffix=f"decision:{obj.status}",
@@ -251,33 +251,56 @@ def expense_decision(user, role, data, pid, approve):
 
 
 def sales_dispute_resolve(request, user, role, data, pid):
+    """Resolve a disputed sales handover by direction, never by label
+    alone: accepted/received moves custody to the receiver exactly
+    once; returned leaves custody with the sender (who then confirms
+    the return). Anything else stays disputed."""
     model = _model("bag_stock.SalesGoodsHandover")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Sales handover not found.")
-    bad = _signing(data, user, request)
-    if bad:
-        return bad
     if obj.status != "disputed":
         return err(409, "invalid_transition",
                    "Only a disputed sales handover can be resolved.",
                    {"current_status": [obj.status]})
-    outcome = str(data.get("outcome") or data.get("decision") or "resolved").lower()
-    obj.status = "returned" if outcome in ("returned", "return") else \
-        "received" if outcome in ("received", "accept", "accepted") else "resolved"
+    if not obj.recipient_id:
+        return err(422, "validation_failed",
+                   "Choose the receiver before resolving this handover.",
+                   {"recipient": ["Choose the receiver."]})
+    outcome = str(data.get("outcome") or data.get("decision") or "").lower()
+    if outcome in ("received", "accept", "accepted", "confirm"):
+        obj.status = "received"
+    elif outcome in ("returned", "return", "reject", "rejected"):
+        if not str(data.get("reason") or data.get("note") or "").strip():
+            return err(422, "reason_required",
+                       "Write the reason for returning.",
+                       {"reason": ["Reason is required."]})
+        obj.status = "returned"
+    else:
+        return err(422, "validation_failed",
+                   "Choose whether the receiver accepted the goods or "
+                   "they are being returned. The handover stays disputed "
+                   "until then.",
+                   {"outcome": ["Choose accepted or returned."]})
     obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
     if data.get("note") or data.get("reason"):
         obj.reason = str(data.get("note") or data.get("reason"))[:300]
     obj.save(update_fields=["status", "decided_by", "decided_at", "reason"])
+    if obj.status == "received":
+        from .custody import accept_sales_handover
+        accept_sales_handover(obj)
     parties = [A.user_model().objects.filter(pk=x).first()
                for x in (obj.sent_by_id, obj.recipient_id)]
     parties = tuple(p for p in parties if p)
-    _notify("handover_accepted", actor=user, sender=parties[0] if parties else None,
+    _notify("handover_accepted" if obj.status == "received"
+            else "handover_returned",
+            actor=user, sender=parties[0] if parties else None,
             receiver=parties[-1] if parties else None, extra_users=parties,
-            reference=f"api:sales-handovers:{obj.pk}", dedupe_suffix="resolved",
-            payload={"resource": "sales-handovers", "action": "resolve"})
-    return ok(serialize(obj, role))
-
+            reference=f"api:sales-handovers:{obj.pk}",
+            dedupe_suffix=f"resolved:{obj.status}",
+            payload={"resource": "sales-handovers", "record_id": obj.pk,
+                     "action": "resolve", "outcome": obj.status})
+    return ok(serialize(obj, role, user=user))
 
 def money_confirm(user, role, data, pid):
     model = _model("commerce.MoneyHandover")
@@ -358,10 +381,10 @@ def staff_edit(user, role, data, pid):
                                                  "production_officer", "store_officer"):
         return err(422, "validation_failed", "Unknown role.", {"role": ["Unknown role."]})
     if data.get("store_type") not in (None, "", "raw", "finished"):
-        return err(422, "validation_failed", "Unknown store type.", {"store_type": ["Use raw or finished."]})
+        return err(422, "validation_failed", "Unknown store type.", {"store_type": ["Choose raw store or finished store."]})
     if data.get("sales_user_type") not in (None, "", "promoter", "driver"):
         return err(422, "validation_failed", "Unknown sales user type.",
-                   {"sales_user_type": ["Use promoter or driver."]})
+                   {"sales_user_type": ["Choose promoter or driver."]})
     if getattr(u, "is_last_active_md", False) and data.get("role") and data["role"] != "md":
         return err(409, "last_md", "This is the last active MD account. Create another MD first.")
     # Role/store changes go through counted role management, never a
@@ -470,32 +493,94 @@ _RECEIPT_MODELS = [
     "production.BranReceipt", "production.BrandSale",
     "commerce.MoneyCorrectionRequest", "sales.SalesDistributionRecord",
     "sales.SalesResult", "pricing.OperationalExpense",
+    "api_v1.BranCollection", "api_v1.RecordCorrection",
 ]
 
 
-def _receipt_out(obj, reference, status, quantity, date, verified, full=True):
+# Owning role(s) that may see a full receipt besides the parties and
+# MD/GM oversight. Production is never an owning role for bran.
+_RECEIPT_OWNING_ROLES = {
+    "ReportedSale": ("sales_manager",),
+    "MoneyHandover": ("sales_manager", "gm"),
+    "DirectSalePayment": ("gm",),
+    "ProductionTransfer": ("raw_store", "production"),
+    "FinishedHandover": ("production", "finished_store"),
+    "SalesGoodsHandover": ("finished_store", "sales_manager", "gm"),
+    "CleaningJob": ("raw_store",),
+    "RawMaterialReceipt": ("raw_store",),
+    "WarehouseDelivery": ("finished_store", "gm"),
+    "MillingRecord": ("production",),
+    "PackagingRecord": ("production",),
+    "BranReceipt": ("raw_store",),
+    "BrandSale": ("raw_store", "gm"),
+    "BranCollection": ("raw_store", "gm"),
+    "MoneyCorrectionRequest": ("sales_manager", "gm"),
+    "SalesDistributionRecord": ("sales_manager",),
+    "SalesResult": ("sales_manager",),
+    "OperationalExpense": ("gm",),
+    "RecordCorrection": (),
+}
+_RECEIPT_KIND_ROLES = {
+    "bran-collections": ("raw_store", "gm"),
+    "team-sales": ("sales_manager",),
+    "stock-adjustments": ("finished_store",),
+    "customers": ("raw_store", "sales_manager", "gm"),
+    "cleaners": ("raw_store",), "suppliers": ("raw_store",),
+    "products": (), "pack-sizes": (),
+}
+_BRAN_CLASSES = ("BranReceipt", "BrandSale", "BranCollection")
+
+
+def _receipt_full_allowed(obj, user, role):
+    """Full fields only for a party, the owning role, or MD/GM
+    oversight. Everyone else (and the public) gets the public-safe
+    reference/status/quantity/date/verified only."""
+    if user is None or role is None:
+        return False
+    cls = obj.__class__.__name__
+    if role == "production" and (cls in _BRAN_CLASSES or
+                                 getattr(obj, "kind", "") == "bran-collections"):
+        return False
+    if role in ("md", "gm"):
+        return True
+    parties = {getattr(obj, a, None) for a in
+               ("recorded_by_id", "sent_by_id", "sender_id", "recipient_id",
+                "receiver_id", "officer_id", "issued_by_id",
+                "received_by_id", "requested_by_id", "owner_id",
+                "created_by_id", "confirmed_by_id")}
+    if user.pk in parties:
+        return True
+    if cls == "ApiRecord":
+        return role in _RECEIPT_KIND_ROLES.get(obj.kind, ())
+    return role in _RECEIPT_OWNING_ROLES.get(cls, ())
+
+
+def _receipt_out(obj, reference, status, quantity, date, verified,
+                 full=True, user=None, role=None):
     from .qr import payload_for_obj
-    from .serializers import serialize
-    out = {"reference": reference, "status": status, "quantity": quantity,
+    from .serializers import plain_label, serialize
+    out = {"reference": reference, "status": status,
+           "status_label": plain_label(status), "quantity": quantity,
            "date": date.isoformat() if hasattr(date, "isoformat") else date,
            "verified": verified}
-    if not full:
-        # Public (unauthenticated) lookup: never leak record fields or a
+    if not full or not _receipt_full_allowed(obj, user, role):
+        # Public / non-party lookup: never leak record fields or a
         # genuine signed qr_payload for a guessed/typed reference.
         return out
     out["qr_payload"] = payload_for_obj(obj)
     out["record_id"] = getattr(obj, "pk", None)
     try:
-        out["fields"] = serialize(obj)
+        out["fields"] = serialize(obj, role, user=user)
     except Exception:
         out["fields"] = {}
     return out
 
 
-def receipt_lookup(code, full=True):
+def receipt_lookup(code, full=True, user=None, role=None):
     """Signed QR payload first, then generic records, then synthesized
     <XXX>-<id> bound references (typed by hand). Returns "invalid" for a
-    Noor-looking QR payload whose signature fails."""
+    Noor-looking QR payload whose signature fails. Full fields are
+    party/owning-role scoped; otherwise public-safe only."""
     from .qr import parse_payload
     subject = parse_payload(code)
     if subject == "invalid":
@@ -508,21 +593,24 @@ def receipt_lookup(code, full=True):
             p = rec.payload or {}
             return _receipt_out(rec, rec.reference, rec.status,
                                 p.get("quantity") or p.get("qty"),
-                                p.get("date") or rec.created_at.date(), True, full=full)
+                                p.get("date") or rec.created_at.date(), True,
+                                full=full, user=user, role=role)
         if subject.startswith("m:"):
             label, _, pk = subject[2:].rpartition(":")
             model = _model(label)
             obj = model.objects.filter(pk=pk).first() if model else None
             if obj is None:
                 return None
-            return _bound_receipt(obj, verified=True, full=full)
+            return _bound_receipt(obj, verified=True, full=full,
+                                  user=user, role=role)
         return "invalid"
     rec = ApiRecord.objects.filter(reference=code).first()
     if rec:
         p = rec.payload or {}
         return _receipt_out(rec, rec.reference, rec.status,
                             p.get("quantity") or p.get("qty"),
-                            p.get("date") or rec.created_at.date(), False, full=full)
+                            p.get("date") or rec.created_at.date(), False,
+                            full=full, user=user, role=role)
     m = re.fullmatch(r"([A-Z]{3})-(\d+)", str(code or "").strip().upper())
     if not m:
         return None
@@ -534,11 +622,12 @@ def receipt_lookup(code, full=True):
         obj = model.objects.filter(pk=pk).first()
         if obj is None:
             continue
-        return _bound_receipt(obj, verified=False, full=full)
+        return _bound_receipt(obj, verified=False, full=full,
+                              user=user, role=role)
     return None
 
 
-def _bound_receipt(obj, verified, full=True):
+def _bound_receipt(obj, verified, full=True, user=None, role=None):
     qty = None
     for f in ("packs", "bags", "quantity", "num_bags", "qty_sold", "qty_given",
               "issued_bags", "qty_sacks"):
@@ -550,9 +639,10 @@ def _bound_receipt(obj, verified, full=True):
     reference = (getattr(obj, "reference", None)
                  or getattr(obj, "reference_no", None)
                  or f"{obj.__class__.__name__[:3].upper()}-{obj.pk}")
-    return _receipt_out(obj, reference, getattr(obj, "status", "recorded"),
-                        qty, d, verified, full=full)
-
+    status = getattr(obj, "status", None) or getattr(
+        obj, "review_status", "recorded")
+    return _receipt_out(obj, reference, status, qty, d, verified,
+                        full=full, user=user, role=role)
 
 def build_export_csv(report, params):
     """Real report CSVs (G13). Returns (csv_text, row_count)."""
@@ -597,11 +687,14 @@ def build_export_csv(report, params):
                              s.powder_used_kg or "", s.packs, s.review_status]); n += 1
         return out.getvalue(), n
     if report == "deliveries":
-        writer.writerow(["id", "date", "warehouse_id", "delivery_name", "supply_to",
-                         "material", "quantity", "status"])
+        writer.writerow(["id", "date", "warehouse_name",
+                         "state", "delivery_name", "supply_to",
+                         "driver_name", "material", "quantity", "status"])
         n = 0
         for s in ranged(_model("finished_store.WarehouseDelivery").objects.all()).order_by("date", "id")[:5000]:
-            writer.writerow([s.pk, s.date, s.warehouse_id, s.delivery_name, s.supply_to,
+            writer.writerow([s.pk, s.date,
+                             s.display_warehouse_name, s.state,
+                             s.delivery_name, s.supply_to, s.driver_name,
                              s.material_type, s.quantity, s.status]); n += 1
         return out.getvalue(), n
     if report == "money":
@@ -627,33 +720,68 @@ def review_record(user, role, data, pid, label):
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Record not found.")
+    if "Packaging" in label:
+        # Packaging tier removed: always normal, nothing to review.
+        if obj.review_status != "normal":
+            obj.review_status = "normal"
+            obj.save(update_fields=["review_status"])
+        return ok(serialize(obj, role, user=user))
     decision = str(data.get("decision") or data.get("review_status") or "").lower()
     mapping = {"approve": "approved", "approved": "approved", "reject": "rejected",
                "rejected": "rejected", "needs_review": "needs_review",
                "review": "needs_review"}
     if decision not in mapping:
-        return err(422, "validation_failed", "decision must be approve, reject or needs_review.",
-                   {"decision": ["Use approve, reject or needs_review."]})
+        return err(422, "validation_failed", "Choose what to do with this record.",
+                   {"decision": ["Choose approve, reject or needs review."]})
     if obj.review_status in ("approved", "rejected"):
-        return err(409, "invalid_transition", f"Record is already {obj.review_status}.",
+        return err(409, "invalid_transition", "This record was already reviewed.",
                    {"current_status": [obj.review_status]})
-    obj.review_status = mapping[decision]; obj.reviewed_by_id = user.pk
-    obj.reviewed_at = timezone.now(); obj.review_note = str(data.get("note") or "")[:300]
+    # Tier gate: warning is the GM's, critical is the MD's, never both.
+    from .serializers import _plain_note, _tier_of
+    tier = _tier_of(obj.review_note, obj.review_status)
+    if tier == "warning" and role != "gm":
+        return err(403, "forbidden_role",
+                   "This warning is for the GM to review.")
+    if tier == "critical" and role != "md":
+        return err(403, "forbidden_role",
+                   "This critical record is for the MD to review.")
+    if tier == "needs_review" and role not in ("gm", "md"):
+        return err(403, "forbidden_role", "Only the GM or MD reviews this.")
+    new_status = mapping[decision]
+    note = str(data.get("note") or "")[:300]
+    obj.review_status = new_status; obj.reviewed_by_id = user.pk
+    obj.reviewed_at = timezone.now()
+    if new_status == "needs_review" and tier in ("warning", "critical"):
+        # Preserve the flag tier while it stays in review.
+        obj.review_note = (f"{tier.title()}: "
+                           f"{note or _plain_note(obj.review_note)}")[:300]
+    else:
+        obj.review_note = note
     obj.save(update_fields=["review_status", "reviewed_by", "reviewed_at", "review_note"])
     officer = A.user_model().objects.filter(pk=obj.officer_id).first()
-    _notify("production_recorded", actor=user, sender=officer, receiver=officer,
+    resource = ("milling-records" if "Milling" in label
+                else "packaging-records")
+    _notify("production_review_decided", actor=user, sender=officer,
+            receiver=officer,
             extra_users=(officer,) if officer else (),
-            reference=f"api:review:{label}:{obj.pk}",
+            reference=f"api:{resource}:{obj.pk}",
             dedupe_suffix=f"review:{obj.review_status}",
-            payload={"resource": label, "decision": obj.review_status})
-    return ok(serialize(obj, role))
-
+            payload={"resource": resource, "record_id": obj.pk,
+                     "decision": obj.review_status, "flag_level": tier})
+    return ok(serialize(obj, role, user=user))
 
 def review_status(role, pid, label):
     model = _model(label)
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Record not found.")
+    if "Packaging" in label:
+        return ok({"id": obj.pk, "review_status": "normal",
+                   "flag_level": "normal", "flagged_for_gm": False,
+                   "flagged_for_md": False,
+                   "reviewed_by": obj.reviewed_by_id,
+                   "reviewed_at": obj.reviewed_at.isoformat() if obj.reviewed_at else None,
+                   "review_note": "", "record": serialize(obj, role)})
     return ok({"id": obj.pk, "review_status": obj.review_status,
                "reviewed_by": obj.reviewed_by_id,
                "reviewed_at": obj.reviewed_at.isoformat() if obj.reviewed_at else None,
@@ -724,8 +852,8 @@ def handle_v2(request, ep, user, role, params, data):
             return expense_decision(user, role, data, pid, True)
         if decision in ("reject", "rejected"):
             return expense_decision(user, role, data, pid, False)
-        return err(422, "validation_failed", "decision must be approve or reject.",
-                   {"decision": ["Use approve or reject."]})
+        return err(422, "validation_failed", "Choose approve or reject.",
+                   {"decision": ["Choose approve or reject."]})
     if path == "/api/v1/devices/" or path in ("/api/v1/devices/{id}/revoke/",
                                               "/api/v1/devices/{id}/"):
         return devices(request, ep, user, role, data, pid)
@@ -744,24 +872,36 @@ def handle_v2(request, ep, user, role, params, data):
     if path == "/api/v1/money-handovers/{id}/confirm/":
         return money_confirm(user, role, data, pid)
     if path == "/api/v1/direct-sales/price/" and method == "GET":
-        # MD-set company/direct price, locked for the GM form.
+        # MD-set company/direct price, locked for the GM form. Same
+        # robust lookup as the direct-sale save (views._direct_sale_
+        # price): alias/case/size variants and a future start date
+        # still return the price the form displays.
         from datetime import date as _date
-        material = str(request.GET.get("material") or
-                       request.GET.get("material_type") or "").lower()
-        size = str(request.GET.get("product_size") or "10kg").lower()
-        if size in ("10", "10.0"):
-            size = "10kg"
-        elif size in ("1", "1.0"):
-            size = "1kg"
+        from pricing.models import (normalize_price_material,
+                                    normalize_price_size)
+        material = normalize_price_material(
+            request.GET.get("material")
+            or request.GET.get("material_type") or "")
+        size = normalize_price_size(
+            request.GET.get("product_size")
+            or request.GET.get("pack_size")
+            or request.GET.get("pack_size_kg") or "10kg")
+        try:
+            on = _date.fromisoformat(
+                str(request.GET.get("date") or "")[:10])
+        except ValueError:
+            on = _date.today()
         PriceConfig = _model("pricing.PriceConfig")
         prices = {}
         mats = [material] if material in ("wheat", "maize") else ["wheat", "maize"]
         for mat in mats:
             price = PriceConfig.get_active_price(
-                "company", mat, size, _date.today())
+                "company", mat, size, on, allow_future=True)
             prices[mat] = (format(price.quantize(Decimal("0.01")), "f")
                            if price is not None else None)
         return ok({"channel": "company", "product_size": size,
+                   "material": material if material in mats else None,
+                   "date": on.isoformat(),
                    "prices": prices, "price_locked": True,
                    "unit_price": prices.get(material) if material else None})
     if path == "/api/v1/staff/{id}/" and method in ("PATCH", "PUT", "POST"):
@@ -795,20 +935,22 @@ def handle_v2(request, ep, user, role, params, data):
     if path == "/api/v1/cleaning-jobs/{id}/close/":
         return ("cleaning_close", pid)
     if method == "PATCH" and ep["resource"] in ("customers", "cleaners", "suppliers",
-                                                 "machines", "products", "pack-sizes"):
+                                                 "products", "pack-sizes"):
         return generic_update(user, role, data, pid, ep["resource"])
     if path == "/api/v1/customers/{id}/" and method == "GET":
         rec = ApiRecord.objects.filter(kind="customers", pk=pid).first() if str(pid).isdigit() else None
         if rec is None:
             return err(404, "not_found", "Customer not found.")
         out = serialize(rec, role)
-        bal = [c for c in AG.customer_balances()["customers"] if c["customer_id"] == rec.pk]
-        out["outstanding_balance"] = bal[0]["outstanding_balance"] if bal else "0.00"
+        bal = [c for c in AG.customer_balances(role, user)["customers"] if c["customer_id"] == rec.pk]
+        if bal and "outstanding_balance" in bal[0]:
+            out["outstanding_balance"] = bal[0]["outstanding_balance"]
         return ok(out)
     if path == "/api/v1/team-members/{id}/" and method == "PATCH":
         return bound_update(user, role, data, pid, "sales.SalesPerson",
                             ("name", "channel", "phone", "status", "notes"))
     if path == "/api/v1/warehouses/{id}/" and method == "PATCH":
-        return bound_update(user, role, data, pid, "finished_store.Warehouse",
-                            ("name", "state", "is_active"))
+        return err(422, "warehouse_typed_name",
+                   "Type the warehouse name on each delivery. "
+                   "There is no warehouse list to edit.")
     return None

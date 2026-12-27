@@ -343,9 +343,14 @@ class SalesDistributionRecord(models.Model):
         ordering = ['-date', '-created_at']
 
     def save(self, *args, **kwargs):
-        # Auto-calculate financial projections
-        self.commission_amount = (float(self.unit_price) * self.qty_given) * (float(self.commission_pct) / 100)
-        self.expected_return = (float(self.unit_price) * self.qty_given) - self.commission_amount
+        # Auto-calculate financial projections (Decimal throughout;
+        # commission % is normalised, never a float).
+        from decimal import Decimal, ROUND_HALF_UP
+        cent = Decimal('0.01')
+        self.commission_pct = Decimal(str(self.commission_pct or 0)).quantize(cent, rounding=ROUND_HALF_UP)
+        gross = (Decimal(str(self.unit_price or 0)) * int(self.qty_given or 0)).quantize(cent, rounding=ROUND_HALF_UP)
+        self.commission_amount = (gross * self.commission_pct / Decimal('100')).quantize(cent, rounding=ROUND_HALF_UP)
+        self.expected_return = gross - self.commission_amount
         super().save(*args, **kwargs)
 
     @property
@@ -423,8 +428,12 @@ class SalesResult(models.Model):
         ordering = ['-date', '-created_at']
 
     def save(self, *args, **kwargs):
-        self.gross_value = (float(self.unit_price) * self.qty_sold) + (float(self.unit_price_piece) * self.qty_pieces_sold)
-        self.commission_amount = self.gross_value * float(self.commission_pct) / 100
+        from decimal import Decimal, ROUND_HALF_UP
+        cent = Decimal('0.01')
+        self.commission_pct = Decimal(str(self.commission_pct or 0)).quantize(cent, rounding=ROUND_HALF_UP)
+        self.gross_value = ((Decimal(str(self.unit_price or 0)) * int(self.qty_sold or 0))
+                            + (Decimal(str(self.unit_price_piece or 0)) * int(self.qty_pieces_sold or 0))).quantize(cent, rounding=ROUND_HALF_UP)
+        self.commission_amount = (self.gross_value * self.commission_pct / Decimal('100')).quantize(cent, rounding=ROUND_HALF_UP)
         self.net_due_to_company = self.gross_value - self.commission_amount
 
         super().save(*args, **kwargs)

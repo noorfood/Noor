@@ -203,7 +203,7 @@ class SenderReceiverTests(SimpleTestCase, ApiErrorMixin):
     def test_sender_cannot_accept_own(self):
         err = self.assertApiError(403, "sender_cannot_accept",
                                   validate_sender_receiver, 1, 2, 1, "accept")
-        self.assertEqual(err.fields["receiver_id"], ["2"])
+        self.assertIn("recipient", err.fields)
         self.assertApiError(403, "wrong_receiver", validate_sender_receiver,
                             1, 2, 1, "dispute")
 

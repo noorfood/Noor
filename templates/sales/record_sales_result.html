@@ -15,20 +15,20 @@
 </select></div>
 <div class="field"><label for="materialSelect">Material</label><select name="material_type" id="materialSelect" required>
 <option value="">Select material</option>
-<option value="maize">Maize (10kg sacks)</option>
-<option value="wheat">Wheat (10kg sacks)</option>
+<option value="maize">Maize (10 kg packs)</option>
+<option value="wheat">Wheat (10 kg packs)</option>
 </select></div>
-<div class="field"><label for="qtySold">Sacks sold (10kg)</label><input type="number" name="qty_sold" id="qtySold" min="0" value="0" required></div>
-<div class="field"><label for="qtyPiecesSold">Pieces sold (1kg)</label><input type="number" name="qty_pieces_sold" id="qtyPiecesSold" min="0" value="0" required></div>
-<div class="field"><label for="qtyReturned">Returned sacks (10kg) <span class="optional">Unsold</span></label><input type="number" name="qty_returned" id="qtyReturned" min="0" value="0"></div>
-<div class="field"><label for="qtyPiecesReturned">Returned pieces (1kg) <span class="optional">Unsold</span></label><input type="number" name="qty_pieces_returned" id="qtyPiecesReturned" min="0" value="0"></div>
+<div class="field"><label for="qtySold">Packs sold (10 kg)</label><input type="number" name="qty_sold" id="qtySold" min="0" value="0" required></div>
+<div class="field"><label for="qtyPiecesSold">Packs sold (1 kg)</label><input type="number" name="qty_pieces_sold" id="qtyPiecesSold" min="0" value="0" required></div>
+<div class="field"><label for="qtyReturned">Returned packs (10 kg) <span class="optional">Unsold</span></label><input type="number" name="qty_returned" id="qtyReturned" min="0" value="0"></div>
+<div class="field"><label for="qtyPiecesReturned">Returned packs (1 kg) <span class="optional">Unsold</span></label><input type="number" name="qty_pieces_returned" id="qtyPiecesReturned" min="0" value="0"></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea name="notes" id="id_notes" rows="2"></textarea></div>
 <div class="field field-wide">
 <div class="notice">Expected money calculation: Total value (MD price) <span id="calcTotalValue">₦0.00</span> · Minus commission (<span id="calcCommPct">0</span>%): <span id="calcCommVal">-₦0.00</span> · Expected money return: <span id="calcNetExpected">₦0.00</span></div>
 </div>
 <div class="field field-wide"><label for="amountReturned">Money handed over (₦)</label><input type="number" step="0.01" name="amount_returned" id="amountReturned" min="0" value="0" required>
 <div id="outstandingWarning" class="field-error" hidden>This is less than the expected amount. The difference will be logged as outstanding.</div>
-<div id="submitError" class="field-error" hidden>Enter at least one sack or piece sold or returned.</div></div>
+<div id="submitError" class="field-error" hidden>Enter at least one pack or pack sold or returned.</div></div>
 </div>
 <div class="form-actions"><button class="button button-primary" type="submit">Record sales result</button><a class="button button-secondary" href="{% url 'sales:sp_performance' %}">Cancel</a></div>
 </form></section>
@@ -77,8 +77,8 @@ function updateHolding(){
   const holding=mat==='maize'?parseFloat(opt.dataset.maize||0):parseFloat(opt.dataset.wheat||0);
   const sacks=Math.floor(holding);
   const pieces=Math.round((holding-sacks)*10);
-  let text=opt.text+' currently holds: '+sacks+' sack'+(sacks!==1?'s':'');
-  if(pieces>0)text+=' and '+pieces+' piece'+(pieces!==1?'s':'');
+  let text=opt.text+' currently holds: '+sacks+' pack'+(sacks!==1?'s':'')+' (10 kg)';
+  if(pieces>0)text+=' and '+pieces+' pack'+(pieces!==1?'s':'')+' (1 kg)';
   text+=' of '+mat+'.';
   if(holding===0)text+=' This member has no stock of this material.';
   holdingDisplay.textContent=text;

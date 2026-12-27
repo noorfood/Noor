@@ -41,10 +41,13 @@ class CommerceTests(TestCase):
             with self.subTest(changes=changes),self.assertRaises(ValidationError):self.sale(**changes)
         self.assertEqual(ReportedSale.objects.count(),0)
     def test_payments_are_reports_and_do_not_change_stock(self):
-        s=self.sale();self.payment(s,amount='200');self.payment(s,amount='150',method='transfer')
+        s=self.sale();self.payment(s,amount='200')
+        # Over the sale total still unpaid is blocked, plainly.
+        with self.assertRaises(ValidationError):self.payment(s,amount='150',method='transfer')
+        self.payment(s,amount='101.50',method='transfer')
         self.holding.refresh_from_db();self.assertEqual(self.holding.packs,7)
         page=self.clients['md'].get(reverse('commerce:detail',args=[s.pk]))
-        self.assertContains(page,'Reported payments exceed the reported sale total');self.assertContains(page,'not been verified')
+        self.assertContains(page,'not been verified')
         with self.assertRaises(ValidationError):self.payment(s,actor=self.users['other'])
         with self.assertRaises(ValidationError):self.payment(s,date=self.today-timedelta(days=1))
         self.assertEqual(ReportedCustomerPayment.objects.count(),2)

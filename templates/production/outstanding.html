@@ -22,7 +22,7 @@
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ iss.date }}</td>
-<td><span class="status-pill">{{ iss.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ iss.get_material_type_display }}</span></td>
 <td class="number"><strong>{{ iss.num_bags }}</strong></td>
 <td><form method="post" action="{% url 'production:acknowledge_transfer' iss.pk %}">{% csrf_token %}
 <div class="field"><label for="id_note_{{ iss.pk }}">Rejection note <span class="optional">Required if rejecting</span></label><input type="text" id="id_note_{{ iss.pk }}" name="rejection_note"></div>

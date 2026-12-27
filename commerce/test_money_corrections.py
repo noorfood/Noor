@@ -19,6 +19,8 @@ class CorrectionTests(TestCase):
             c=Client();c.post(reverse('login'),{'username':u.username,'password':'fictional-correction-458!'})
             self.users[name]=u;self.clients[name]=c
         sm=self.users['sm'];gm=self.users['gm'];today=timezone.localdate()
+        from api_v1.models import OpeningBalance
+        OpeningBalance.objects.create(staff_id=gm.pk,balance_type='money',quantity=1000,delta=1000,entered_by_id=gm.pk)
         SalesManagerStock.objects.create(officer=sm,material='maize',pack_size_kg=10,packs=1)
         sale=record_sale(actor=sm,key=uuid4(),date=today,material='maize',pack_size_kg=10,packs=1,unit_price=100)
         self.p=record_customer_payment(sale_id=sale.pk,actor=sm,key=uuid4(),date=today,method='cash',amount=100)
@@ -36,8 +38,8 @@ class CorrectionTests(TestCase):
         c=self.req('receipt',r);self.assertEqual(_received_total(self.h),Decimal('100'))
         self.decide(c);self.h.refresh_from_db();self.assertEqual(self.h.status,'review');self.assertEqual(_received_total(self.h),Decimal('0'))
         self.assertEqual(self.h.receipts.count(),1)
-        with self.assertRaises(ValidationError):self.receipt()
-        record_money_receipt(handover_id=self.h.pk,actor=self.users['gm'],key=uuid4(),amount='100',note='Corrected receipt')
+        # Notes optional everywhere: completing review needs no note.
+        record_money_receipt(handover_id=self.h.pk,actor=self.users['gm'],key=uuid4(),amount='100')
         self.h.refresh_from_db();self.assertEqual(self.h.status,'confirmed');self.assertEqual(_received_total(self.h),Decimal('100'))
         self.assertEqual(self.h.events.filter(kind='confirmed').count(),2);self.assertEqual(self.h.events.filter(kind='corrected').count(),1)
     def test_allocation_correction_releases_caps_only_when_approved(self):
@@ -55,8 +57,7 @@ class CorrectionTests(TestCase):
         c=self.req('receipt',r)
         with self.assertRaises(ValidationError):self.req('receipt',r)
         with self.assertRaises(ValidationError):self.decide(c,actor='gm')
-        with self.assertRaises(ValidationError):self.decide(c,note='')
-        self.decide(c)
+        self.decide(c,note='')  # decision note optional
         with self.assertRaises(ValidationError):self.decide(c)
         with self.assertRaises(ValidationError):self.req('receipt',r)
         with self.assertRaises(ValueError):c.delete()

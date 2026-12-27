@@ -332,16 +332,16 @@ def validate_sender_receiver(sender_id, receiver_id, actor_id, action):
     act = str(action or "").strip().lower()
     act = _ACTION_ALIASES.get(act, act)
     if not receiver:
-        raise ApiError(422, "missing_receiver", "A receiver is required.",
-                       {"receiver_id": ["Required."]})
+        raise ApiError(422, "missing_receiver",
+                       "Choose the receiver for this handover.",
+                       {"recipient": ["Choose the receiver."]})
     if not sender:
-        raise ApiError(422, "missing_sender", "A sender is required.",
-                       {"sender_id": ["Required."]})
+        raise ApiError(422, "missing_sender", "The sender is missing.",
+                       {"sender": ["Sender is missing."]})
     if sender == receiver:
         raise ApiError(422, "sender_is_receiver",
                        "Sender and receiver cannot be the same person.",
-                       {"receiver_id": ["Cannot be the sender."],
-                        "sender_id": [sender], "receiver_id_value": [receiver]})
+                       {"recipient": ["Choose a different receiver."]})
     if act in _RECEIVER_ONLY_ACTIONS:
         if actor and actor == sender:
             code = "sender_cannot_accept" if act == "accept" else "wrong_receiver"
@@ -349,13 +349,11 @@ def validate_sender_receiver(sender_id, receiver_id, actor_id, action):
                            "The sender cannot accept their own handover."
                            if act == "accept" else
                            "Only the receiver can do this.",
-                           {"actor_id": ["Sender cannot act as receiver."],
-                            "sender_id": [sender], "receiver_id": [receiver]})
+                           {"recipient": ["Only the receiver can do this."]})
         if not actor or actor != receiver:
             raise ApiError(403, "wrong_receiver",
                            "Only the named receiver can do this.",
-                           {"actor_id": ["Not the receiver."],
-                            "receiver_id": [receiver]})
+                           {"recipient": ["Only the receiver can do this."]})
     return True
 
 

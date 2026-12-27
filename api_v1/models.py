@@ -7,7 +7,7 @@ from django.db import models
 
 class ApiRecord(models.Model):
     """Generic persistence for endpoints with no existing model yet
-    (customers, cleaners, suppliers, machines, products, pack-sizes,
+    (customers, cleaners, suppliers, products, pack-sizes,
     credit-limits, stock-adjustments, settings, daily no-activity, sync items).
     Payload is the validated JSON body; promote hot kinds to real models later
     without changing the API shape."""
@@ -347,6 +347,11 @@ class RoleAssignment(models.Model):
     is_current = models.BooleanField(default=True, db_index=True)
     is_cover = models.BooleanField(default=False, db_index=True)
     covers_user_id = models.IntegerField(null=True, blank=True)
+    # Cover snapshot: cover person's own pre-cover personal balances +
+    # pending-work ids moved from the holder, so ending cover returns
+    # only the covered role's balances/work and preserves their own
+    # permanent-role balances/work (owner 2026-12-27).
+    cover_snapshot = models.JSONField(default=dict, blank=True)
     started_at = models.DateTimeField(auto_now_add=True, db_index=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     changed_by_id = models.IntegerField(null=True, blank=True)

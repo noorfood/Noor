@@ -69,7 +69,7 @@ class NoBranProductionTests(TestCase):
                          .status_code, 200)
         self.assertEqual(self.post(
             "gm1", f"/api/v1/bran/collections/{cid}/confirm/",
-            {"amount_paid": "1000", "payment_status": "full"})
+            {"amount_paid": "1000", "payment_status": "full", "payment_method": "cash"})
             .status_code, 200)
         # Correction on bran by production blocked.
         self.assertEqual(self.post(

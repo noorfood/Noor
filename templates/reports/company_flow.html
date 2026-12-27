@@ -30,7 +30,7 @@
 <tr><td><strong>Wheat</strong></td><td class="number">{{ clean_wheat_in }}</td><td class="number">{{ clean_wheat_out }}</td><td class="number"><strong>{{ clean_wheat_bal }}</strong></td></tr>
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STAGE 3</span><h2>Production</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Material</th><th class="number">Bags milled</th><th class="number">Powder produced (kg)</th><th class="number">Powder used (kg)</th><th class="number">Powder balance (kg)</th><th class="number">Sacks produced (10 kg)</th></tr></thead>
+<thead><tr><th>Material</th><th class="number">Bags milled</th><th class="number">Flour produced (kg)</th><th class="number">Flour in packs (calculated) (kg)</th><th class="number">Flour balance (kg)</th><th class="number">Packs produced (10 kg)</th></tr></thead>
 <tbody>
 <tr><td><strong>Maize</strong></td><td class="number">{{ maize_bags_milled }}</td><td class="number">{{ maize_powder_produced|floatformat:0 }}</td><td class="number">{{ maize_powder_used|floatformat:0 }}</td><td class="number">{{ maize_powder_bal|floatformat:1 }}</td><td class="number">{{ maize_sacks_produced }}</td></tr>
 <tr><td><strong>Wheat</strong></td><td class="number">{{ wheat_bags_milled }}</td><td class="number">{{ wheat_powder_produced|floatformat:0 }}</td><td class="number">{{ wheat_powder_used|floatformat:0 }}</td><td class="number">{{ wheat_powder_bal|floatformat:1 }}</td><td class="number">{{ wheat_sacks_produced }}</td></tr>
@@ -46,7 +46,7 @@
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STAGE 4</span><h2>Finished goods store</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Material</th><th class="number">Received (sacks)</th><th class="number">Issued (sacks)</th><th class="number">Balance (sacks)</th></tr></thead>
+<thead><tr><th>Material</th><th class="number">Received (packs)</th><th class="number">Issued (packs)</th><th class="number">Balance (packs)</th></tr></thead>
 <tbody>
 <tr><td><strong>Maize</strong></td><td class="number">{{ fg_maize_in }}</td><td class="number">{{ fg_maize_out }}</td><td class="number"><strong>{{ fg_maize_bal }}</strong></td></tr>
 <tr><td><strong>Wheat</strong></td><td class="number">{{ fg_wheat_in }}</td><td class="number">{{ fg_wheat_out }}</td><td class="number"><strong>{{ fg_wheat_bal }}</strong></td></tr>
@@ -54,14 +54,14 @@
 </tbody></table></div></section>
 {% if show_money %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STAGE 5</span><h2>Brand sales</h2></div></div><div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sacks sold</span></div><span class="metric-value">{{ total_brand_sacks }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran bags sold</span></div><span class="metric-value">{{ total_brand_sacks }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Sales value</span></div><span class="metric-value">₦{{ brand_sales_value|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Received</span></div><span class="metric-value">₦{{ brand_received|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ brand_outstanding|floatformat:0 }}</span></div>
 </div></section>
 {% endif %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STAGE 6</span><h2>Sales managers</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales manager</th><th class="number">Maize collected</th><th class="number">Wheat collected</th><th class="number">Sold (equivalent sacks)</th><th class="number">Maize balance</th><th class="number">Wheat balance</th><th class="number">Goods balance</th>{% if show_money %}<th class="number">Sales value (₦)</th><th class="number">Money received (₦)</th><th class="number">Money outstanding (₦)</th>{% endif %}</tr></thead>
+<thead><tr><th>Sales manager</th><th class="number">Maize collected (packs)</th><th class="number">Wheat collected (packs)</th><th class="number">Sold (equivalent packs)</th><th class="number">Maize balance</th><th class="number">Wheat balance</th><th class="number">Goods balance</th>{% if show_money %}<th class="number">Sales value (₦)</th><th class="number">Money received (₦)</th><th class="number">Money outstanding (₦)</th>{% endif %}</tr></thead>
 <tbody>
 {% for row in sm_rows %}
 <tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_collected }}</td><td class="number">{{ row.wheat_collected }}</td><td class="number">{{ row.sold_eq|floatformat:1 }}</td><td class="number">{{ row.maize_balance }}</td><td class="number">{{ row.wheat_balance }}</td><td class="number"><strong>{{ row.goods_balance }}</strong></td>{% if show_money %}<td class="number">{{ row.total_sales_value|floatformat:0 }}</td><td class="number">{{ row.money_received|floatformat:0 }}</td><td class="number">{{ row.money_outstanding|floatformat:0 }}</td>{% endif %}</tr>
@@ -75,7 +75,7 @@
 <tr><td>General manager hand</td><td class="number">{{ gm_maize_hand }}</td><td class="number">{{ gm_wheat_hand }}</td></tr>
 <tr><td>General manager users</td><td class="number">{{ gm_user_maize }}</td><td class="number">{{ gm_user_wheat }}</td></tr>
 <tr><td>Managing director users</td><td class="number">{{ md_user_maize }}</td><td class="number">{{ md_user_wheat }}</td></tr>
-<tr><td>Retail pieces, maize</td><td class="number">{{ gm_maize_pieces }}</td><td class="number">—</td></tr>
-<tr><td>Retail pieces, wheat</td><td class="number">—</td><td class="number">{{ gm_wheat_pieces }}</td></tr>
+<tr><td>1 kg packs, maize</td><td class="number">{{ gm_maize_pieces }}</td><td class="number">—</td></tr>
+<tr><td>1 kg packs, wheat</td><td class="number">—</td><td class="number">{{ gm_wheat_pieces }}</td></tr>
 </tbody></table></div>{% if show_money %}<div class="record-list"><div class="record-row"><div><strong>Direct sales revenue</strong></div><div class="record-value"><strong>₦{{ gm_revenue|floatformat:0 }}</strong></div></div></div>{% endif %}</section>
 {% endblock %}

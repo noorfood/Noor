@@ -42,7 +42,13 @@ class GapTests(TestCase):
             PowderHolding as _PH, ProductionHolding as _PRH,
             SalesManagerStock as _SMS)
         from api_v1.models import OpeningBalance as _OB
+        from pricing.models import PriceConfig as _PC
         for _m in ("maize", "wheat"):
+            _PC.objects.get_or_create(
+                channel="sales_manager", material_type=_m,
+                product_size="10kg", effective_from="2020-01-01",
+                defaults={"price_per_unit": "5000",
+                          "created_by": self.md})
             for _loc in ("raw_store", "clean_store", "cleaning"):
                 _BP.objects.update_or_create(material=_m, location=_loc,
                                              defaults={"bags": 10000})
@@ -232,10 +238,12 @@ class GapTests(TestCase):
         self.seed_stage2()
         # warehouse reject (signed with password)
         wh = self.post("md1", "/api/v1/warehouses/", {"name": "Kaduna Warehouse", "state": "Kaduna"})
-        self.assertEqual(wh.status_code, 201, wh.content)
-        wid = wh.json()["data"]["id"]
+        self.assertEqual(wh.status_code, 422, wh.content)
         r = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                      {"warehouse": wid, "delivery_name": "Run 1", "supply_to": "Receiver",
+                      {"warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
+                       "material": "maize", "driver_name": "Driver",
+                       "driver_phone": "0801", "delivery_name": "Run 1",
+                       "supply_to": "Receiver",
                        "supply_to_phone": "0800", "quantity": 10})
         did = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/warehouse-deliveries/{did}/reject/",
@@ -243,7 +251,10 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["data"]["status"], "rejected")
         # verify with decision=rejected no longer accepts
         r2 = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                       {"warehouse": wid, "delivery_name": "Run 2", "supply_to": "Receiver",
+                       {"warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
+                        "material": "maize", "driver_name": "Driver",
+                        "driver_phone": "0801", "delivery_name": "Run 2",
+                        "supply_to": "Receiver",
                         "supply_to_phone": "0800", "quantity": 5})
         did2 = r2.json()["data"]["id"]
         self.assertEqual(self.post("gm1", f"/api/v1/warehouse-deliveries/{did2}/verify/",
@@ -258,7 +269,8 @@ class GapTests(TestCase):
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "maize", "qty_sold": 2,
                        "buyer_name": "Buyer A", "amount_paid": "6000",
-                       "payment_method": "transfer"})
+                       "payment_method": "transfer",
+                       "payment_status": "partial"})
         self.assertEqual(r.status_code, 201, r.content)
         dsid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/direct-sales/{dsid}/payments/",
@@ -286,8 +298,11 @@ class GapTests(TestCase):
                       {"reason": "short", "password": PW})
         self.assertEqual(r.status_code, 200, r.content)
         r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/resolve/",
-                      {"note": "counted together", "password": PW})
-        self.assertEqual(r.json()["data"]["status"], "resolved")
+                      {"note": "counted together"})
+        self.assertEqual(r.status_code, 422, r.content)  # outcome required
+        r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/resolve/",
+                      {"outcome": "received", "note": "counted together"})
+        self.assertEqual(r.json()["data"]["status"], "received")
 
     def test_money_handover_confirm_on_full_receipt(self):
         self.seed_stage2()
@@ -393,7 +408,10 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["code"], "credit_limit_exceeded")
         # master-data create/update (products/pack-sizes MD only;
         # operational names owning role, owner 2026-12-26)
-        for path in ("cleaners", "suppliers", "machines", "products", "pack-sizes"):
+        # Machines removed (owner 2026-12-27): 410, nothing created.
+        self.assertEqual(self.post("md1", "/api/v1/machines/",
+                                   {"name": "x"}).status_code, 410)
+        for path in ("cleaners", "suppliers", "products", "pack-sizes"):
             r = self.post("md1", f"/api/v1/{path}/", {"name": f"Test {path}"})
             self.assertEqual(r.status_code, 201, (path, r.content))
             rid = r.json()["data"]["id"]
@@ -420,13 +438,9 @@ class GapTests(TestCase):
                               content_type="application/json", **self.hdr("sm1"))
         self.assertEqual(r.json()["data"]["status"], "inactive")
         self.assertEqual(self.post("gm1", "/api/v1/warehouses/",
-                                   {"name": "GM Warehouse"}).status_code, 201)
-        wh = self.post("md1", "/api/v1/warehouses/", {"name": "Zamfara Warehouse"})
-        wid = wh.json()["data"]["id"]
-        r = self.client.patch(f"/api/v1/warehouses/{wid}/",
-                              data=json.dumps({"is_active": False}),
-                              content_type="application/json", **self.hdr("md1"))
-        self.assertFalse(r.json()["data"]["is_active"])
+                                   {"name": "GM Warehouse"}).status_code, 422)
+        self.assertEqual(self.get("md1", "/api/v1/warehouses/")
+                         .json()["data"], [])
         # customer balances computed
         self.post("sm1", "/api/v1/reported-sales/",
                   {"material": "maize", "pack_size_kg": "10", "packs": 1,

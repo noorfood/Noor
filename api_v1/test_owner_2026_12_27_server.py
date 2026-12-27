@@ -104,7 +104,7 @@ class OwnerServerTests(TestCase):
                       {"material": "maize", "bags_used": 1,
                        "powder_kg": 83, "machine": "Old Machine"})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["data"].get("machine"), "")
+        self.assertNotIn("machine", r.json()["data"])
         r = self.call("prod1", "POST", "/api/v1/packaging-records/",
                       {"material": "maize", "packs": 8, "pack_size_kg": 10,
                        "powder_used_kg": 999, "flour_used_kg": 999})

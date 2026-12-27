@@ -7,7 +7,7 @@
 <form method="post">{% csrf_token %}
 <div class="form-grid">
 <div class="field"><label for="id_name">Full name</label><input type="text" id="id_name" name="name" required></div>
-<div class="field"><label for="id_channel">Role / channel</label><select id="id_channel" name="channel" required><option value="">Select channel</option><option value="promoter">Sales Promoter</option><option value="driver">Vehicle Driver</option></select></div>
+<div class="field"><label for="id_channel">Team member type</label><select id="id_channel" name="channel" required><option value="">Select team member type</option><option value="promoter">Sales Promoter</option><option value="driver">Vehicle Driver</option></select></div>
 <div class="field"><label for="id_phone">Phone number <span class="optional">Optional</span></label><input type="text" id="id_phone" name="phone"></div>
 <div class="field field-wide"><label for="id_notes">Internal notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3"></textarea></div>
 </div>

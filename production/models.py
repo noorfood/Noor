@@ -23,7 +23,12 @@ STATUS_CHOICES = [
 
 
 class ProductionThreshold(models.Model):
-    """MD-configurable thresholds for loss flag logic. Versioned."""
+    """Legacy threshold rows, kept for history only.
+
+    Dead config (owner 2026-12-26): milling tiers are the fixed
+    820/815-per-830 rule in bag_stock.tiers and packaging has no
+    tier. No new threshold rows can be created and nothing reads
+    these values to flag a batch."""
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     standard_weight_per_bag_kg = models.PositiveIntegerField(default=100)
     expected_loss_pct = models.DecimalField(max_digits=5, decimal_places=2, default=9.00)
@@ -37,6 +42,12 @@ class ProductionThreshold(models.Model):
     class Meta:
         db_table = 'production_threshold'
         ordering = ['-effective_from']
+
+    def save(self, *args, **kwargs):
+        if not self.pk:
+            from django.core.exceptions import ValidationError
+            raise ValidationError('Production thresholds are no longer used. Milling tiers are fixed; packaging has no tier.')
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Threshold | {self.material_type.upper()} | Normal≤{self.normal_max_loss_pct}% | Warn≤{self.warning_max_loss_pct}% | From {self.effective_from}"
@@ -95,32 +106,18 @@ class MillingBatch(models.Model):
         loss_p = (loss / total_raw * 100) if total_raw > 0 else 0
         return total_raw, loss, loss_p
 
-    def _get_active_threshold(self):
-        """Fetch the most recent ProductionThreshold effective on or before this batch's date."""
-        return ProductionThreshold.objects.filter(
-            material_type=self.material_type,
-            effective_from__lte=self.date
-        ).order_by('-effective_from').first()
-
-    def determine_flag(self, loss_pct, threshold=None):
-        # Load from DB if not supplied
-        if threshold is None:
-            threshold = self._get_active_threshold()
-
-        if threshold:
-            normal_max = float(threshold.normal_max_loss_pct)
-            warning_max = float(threshold.warning_max_loss_pct)
-        else:
-            # Fallback to hardcoded defaults if MD hasn't set thresholds yet
-            normal_max = 9.0
-            warning_max = 19.0
-
-        if loss_pct <= normal_max:
+    def determine_flag(self, loss_pct=None, threshold=None):
+        """Milling tier from the single source (bag_stock.tiers):
+        expected 83 kg/bag, >=820/830 ok, >815/830 warning, else
+        critical. The old MD threshold rows are not read."""
+        from bag_stock.tiers import milling_flag
+        total_bags = self.bags_milled_new + self.outstanding_bags_milled
+        level = milling_flag(self.bulk_powder_kg, total_bags)
+        if level == 'ok':
             return 'normal', ''
-        elif loss_pct <= warning_max:
-            return 'warning', f'Loss {loss_pct:.1f}% exceeds normal threshold ({normal_max}%). Manager review required.'
-        else:
-            return 'critical', f'Loss {loss_pct:.1f}% is CRITICAL (above {warning_max}%). Immediate manager review required.'
+        if level == 'warning':
+            return 'warning', 'Flour is below the expected amount. GM review required.'
+        return 'critical', 'Flour is well below the expected amount. MD review required.'
 
     def save(self, *args, **kwargs):
         total_raw, loss, loss_p = self.calculate_outputs()
@@ -200,34 +197,15 @@ class PackagingBatch(models.Model):
     def __str__(self):
         return f"Packaging #{self.pk} | {self.qty_10kg} sacks | {self.date}"
 
-    def _get_active_threshold(self):
-        """Fetch the most recent ProductionThreshold effective on or before this batch's date."""
-        return ProductionThreshold.objects.filter(
-            material_type=self.material_type,
-            effective_from__lte=self.date
-        ).order_by('-effective_from').first()
-
     def save(self, *args, **kwargs):
+        # Flour used is calculated and locked: packs x pack size
+        # (legacy batches are 10kg sacks). There is no excess and
+        # no packaging tier: the flag is always normal.
+        self.powder_used_kg = float(self.qty_10kg) * 10
         self.total_output_kg = float(self.qty_10kg) * 10
-        self.loss_kg = float(self.powder_used_kg) - float(self.total_output_kg)
-        self.loss_pct = round(float(self.loss_kg / float(self.powder_used_kg) * 100), 2) if self.powder_used_kg > 0 else 0
-
-        # Use MD-configured thresholds, fall back to defaults
-        threshold = self._get_active_threshold()
-        if threshold:
-            normal_max = float(threshold.normal_max_loss_pct)
-            warning_max = float(threshold.warning_max_loss_pct)
-        else:
-            normal_max = 9.0
-            warning_max = 19.0
-
-        loss = float(self.loss_pct)
-        if loss <= normal_max:
-            self.flag_level, self.flag_reason = 'normal', ''
-        elif loss <= warning_max:
-            self.flag_level, self.flag_reason = 'warning', f'Packaging Loss {loss:.1f}% exceeds normal threshold ({normal_max}%).'
-        else:
-            self.flag_level, self.flag_reason = 'critical', f'Packaging Loss {loss:.1f}% is CRITICAL (above {warning_max}%).'
+        self.loss_kg = 0
+        self.loss_pct = 0
+        self.flag_level, self.flag_reason = 'normal', ''
 
         # Calculate Packaging Costs
         from pricing.models import PackagingCostConfig
@@ -241,7 +219,7 @@ class PackagingBatch(models.Model):
 
 
 class BrandSale(models.Model):
-    """Waste/pill-back seeds (brand) sold per sack by the raw store officer.
+    """Waste/pill-back seeds (bran) sold per sack by the raw store officer.
     The MD moved bran-sale recording from the GM to the raw store officer
     (2026-11-06). Bran on hand is tracked by BranReceipt below: bran
     received from milling minus bran sold here."""
@@ -252,7 +230,7 @@ class BrandSale(models.Model):
     ]
     date = models.DateField()
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
-    qty_sacks = models.PositiveIntegerField(help_text='Number of brand sacks sold')
+    qty_sacks = models.PositiveIntegerField(help_text='Number of bran sacks sold')
     buyer_name = models.CharField(max_length=200)
     price_per_sack = models.DecimalField(max_digits=12, decimal_places=2)
     total_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -274,7 +252,7 @@ class BrandSale(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return (f"Brand Sale #{self.pk} | {self.material_type} × {self.qty_sacks} sacks"
+        return (f"Bran Sale #{self.pk} | {self.material_type} × {self.qty_sacks} sacks"
                 f" | ₦{self.total_amount} | {self.date}")
 
 
@@ -286,7 +264,7 @@ class BranReceipt(models.Model):
     opening balance until the first receipt is recorded."""
     date = models.DateField()
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
-    qty_sacks = models.PositiveIntegerField(help_text='Number of brand sacks received')
+    qty_sacks = models.PositiveIntegerField(help_text='Number of bran sacks received')
     received_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='bran_receipts',
                                     limit_choices_to={'role': 'store_officer'})
     notes = models.TextField(blank=True)

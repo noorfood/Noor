@@ -161,9 +161,9 @@ class CustodyBatchTests(TestCase):
         # store officer / MD cannot confirm; GM only
         self.assertEqual(self.post(
             "raw1", f"/api/v1/bran/collections/{cid}/confirm/",
-            {"amount_paid": "9000", "payment_status": "partial"}).status_code, 403)
+            {"amount_paid": "9000", "payment_status": "partial", "payment_method": "cash"}).status_code, 403)
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
-                      {"amount_paid": "9000", "payment_status": "partial"})
+                      {"amount_paid": "9000", "payment_status": "partial", "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
         self.assertEqual(data["status"], "confirmed")
@@ -175,7 +175,7 @@ class CustodyBatchTests(TestCase):
         # cannot confirm twice
         self.assertEqual(self.post(
             "gm1", f"/api/v1/bran/collections/{cid}/confirm/",
-            {"amount_paid": "9000", "payment_status": "full"}).status_code, 409)
+            {"amount_paid": "9000", "payment_status": "full", "payment_method": "cash"}).status_code, 409)
         # GM sees the queue; raw custody shows bran balance
         lst = self.get("gm1", "/api/v1/bran/collections/?status=confirmed")
         self.assertIn(cid, [x["id"] for x in lst.json()["data"]])

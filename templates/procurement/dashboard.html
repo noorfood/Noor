@@ -26,7 +26,7 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Recent receipts</h2></div></div>
 <div class="record-list">
 {% for r in receipts %}
-<div class="record-row"><div><strong>{{ r.get_material_type_display|upper }} · {{ r.num_bags }} bags</strong><span>{{ r.date }} · {{ r.supplier }} · {{ r.received_by.full_name }}</span></div></div>
+<div class="record-row"><div><strong>{{ r.get_material_type_display }} · {{ r.num_bags }} bags</strong><span>{{ r.date }} · {{ r.supplier }} · {{ r.received_by.full_name }}</span></div></div>
 {% empty %}
 <div class="simple-empty">No receipts recorded.</div>
 {% endfor %}

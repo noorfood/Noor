@@ -112,7 +112,11 @@ class Stage4Tests(TestCase):
             powder_used_kg=82, packs=8, pack_size_kg=10, officer=self.prod,
             review_status="needs_review", review_note="[warning] x")
         out = serialize(pack, "gm", user=self.gm)
-        self.assertTrue(out["flagged_for_gm"])
+        # Packaging tier removed (owner 2026-12-27): always normal,
+        # even legacy rows flagged under the old tier.
+        self.assertEqual(out["flag_level"], "normal")
+        self.assertEqual(out["review_status"], "normal")
+        self.assertFalse(out["flagged_for_gm"])
         self.assertFalse(out["flagged_for_md"])
 
     def test_custody_unique_keys_and_history_no_duplicates(self):
@@ -152,6 +156,9 @@ class Stage4Tests(TestCase):
         self.assertIn(r.status_code, (200, 201), r.content)
         r = self.call("sm1", "POST", "/api/v1/team-members/",
                       {"name": "Team One"})
+        self.assertEqual(r.status_code, 422, r.content)  # channel explicit
+        r = self.call("sm1", "POST", "/api/v1/team-members/",
+                      {"name": "Team One", "channel": "promoter"})
         self.assertIn(r.status_code, (200, 201), r.content)
         r = self.call("prod1", "POST", "/api/v1/finished-handovers/",
                       {"material": "maize", "packs": 0,

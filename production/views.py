@@ -3,7 +3,7 @@ from django.contrib import messages
 from accounts.mixins import get_current_user, role_required
 from accounts.models import User
 from audit.utils import log_action
-from production.models import MillingBatch, PackagingBatch, ProductionThreshold
+from production.models import MillingBatch, PackagingBatch
 from clean_store.models import CleanRawIssuance, CleanRawReturn
 from django.db.models import Sum, F
 from django.db.models.functions import Coalesce
@@ -163,151 +163,6 @@ def dashboard(request):
 
 
 @role_required('production_officer')
-def record_milling(request):
-    user = get_current_user(request)
-    balance_maize = get_production_balance(user, 'maize')
-    balance_wheat = get_production_balance(user, 'wheat')
-    error = None
-
-    if request.method == 'POST':
-        try:
-            date_val = request.POST.get('date')
-            shift = request.POST.get('shift')
-            material_type = request.POST.get('material_type')
-            machine = request.POST.get('machine', '').strip()
-            bags_milled_new = int(request.POST.get('bags_milled_new', 0))
-            # Outstanding bags field removed from UI, defaulting to 0
-            outstanding_bags_milled = 0
-            bulk_powder_kg = float(request.POST.get('bulk_powder_kg') or 0.0)
-            notes = request.POST.get('notes', '').strip()
-
-            total_bags = bags_milled_new + outstanding_bags_milled
-
-            if not date_val or not shift or not material_type or total_bags <= 0:
-                error = 'Please fill in date, shift, material type, and at least 1 bag milled.'
-            elif bulk_powder_kg == 0:
-                error = 'Please enter the bulk powder kg produced.'
-            else:
-                current_balance = balance_maize if material_type == 'maize' else balance_wheat
-                if total_bags > current_balance:
-                    error = f'Insufficient balance for {material_type}. Available: {current_balance} bags.'
-                else:
-                    batch = MillingBatch(
-                        date=date_val,
-                        shift=shift,
-                        material_type=material_type,
-                        machine=machine,
-                        production_officer=user,
-                        bags_milled_new=bags_milled_new,
-                        outstanding_bags_milled=outstanding_bags_milled,
-                        bulk_powder_kg=bulk_powder_kg,
-                        notes=notes,
-                        is_locked=True,
-                    )
-                    batch.save()
-                    log_action(request, user, 'production', 'RECORD_MILLING',
-                               f'Milling: {total_bags} bags milled | Powder: {bulk_powder_kg}kg',
-                               'MillingBatch', batch.pk)
-                    messages.success(request, f'Milling Batch #{batch.pk} saved. {total_bags} bags processed.')
-                    return redirect('production:list')
-        except Exception as e:
-            error = f'Error: {str(e)}'
-
-    return render(request, 'production/record_milling.html', {
-        'current_user': user, 'balance_maize': balance_maize, 'balance_wheat': balance_wheat,
-        'error': error, 'today': datetime.date.today().isoformat(),
-    })
-
-
-@role_required('production_officer')
-def record_packaging(request):
-    user = get_current_user(request)
-    powder_maize = get_powder_balance(user, 'maize')
-    powder_wheat = get_powder_balance(user, 'wheat')
-    error = None
-
-    if request.method == 'POST':
-        try:
-            date_val = request.POST.get('date')
-            shift = request.POST.get('shift')
-            material_type = request.POST.get('material_type')
-            powder_used_kg = float(request.POST.get('powder_used_kg', 0.0))
-            qty_10kg = int(request.POST.get('qty_10kg', 0))
-            notes = request.POST.get('notes', '').strip()
-
-            if not date_val or not shift or not material_type or powder_used_kg <= 0:
-                error = 'Please fill in all required fields.'
-            elif qty_10kg <= 0:
-                error = 'Number of sacks packaged must be at least 1.'
-            else:
-                current_powder = powder_maize if material_type == 'maize' else powder_wheat
-                if powder_used_kg > current_powder:
-                    error = f'Insufficient powder. You have {current_powder:.2f}kg of {material_type} powder available.'
-                else:
-                    # Link to most recent milling batch for this user/material (for traceability)
-                    last_milling = MillingBatch.objects.filter(
-                        production_officer=user, material_type=material_type
-                    ).order_by('-date', '-created_at').first()
-
-                    batch = PackagingBatch(
-                        date=date_val,
-                        shift=shift,
-                        material_type=material_type,
-                        production_officer=user,
-                        milling_batch=last_milling,
-                        powder_used_kg=powder_used_kg,
-                        qty_10kg=qty_10kg,
-                        notes=notes,
-                        is_locked=True,
-                    )
-                    batch.save()
-
-                    # Automated Operational Expenses
-                    try:
-                        from pricing.models import PackagingCostConfig, OperationalExpense
-                        cost_config = PackagingCostConfig.get_active_config(date_val)
-                        if cost_config:
-                            # 1. Sack Expense (1 sack per 10kg produced)
-                            if cost_config.cost_per_sack > 0:
-                                sack_amt = float(cost_config.cost_per_sack) * qty_10kg
-                                OperationalExpense.objects.create(
-                                    date=date_val,
-                                    description=f"Automated: {qty_10kg} Empty Sacks used for {material_type.title()}",
-                                    amount=sack_amt,
-                                    notes=f"Generated from Packaging Batch #{batch.pk}",
-                                    recorded_by=user if user.role == 'md' else User.objects.filter(role='md').first()
-                                )
-
-                            # 2. Nylon Expense (User-defined: assuming 10 nylon units per 10kg sack or similar)
-                            # Actually usually 1 nylon per bag, but let's assume the price is per piece.
-                            if cost_config.nylon_cost_per_piece > 0:
-                                nylon_amt = float(cost_config.nylon_cost_per_piece) * qty_10kg
-                                OperationalExpense.objects.create(
-                                    date=date_val,
-                                    description=f"Automated: {qty_10kg} Nylon liners used for {material_type.title()}",
-                                    amount=nylon_amt,
-                                    notes=f"Generated from Packaging Batch #{batch.pk}",
-                                    recorded_by=user if user.role == 'md' else User.objects.filter(role='md').first()
-                                )
-                    except Exception as exp_err:
-                        # Log but don't crash the main flow
-                        print(f"Failed to record auto-expense: {str(exp_err)}")
-
-                    log_action(request, user, 'production', 'RECORD_PACKAGING',
-                               f'Packaging: Used {powder_used_kg}kg | {qty_10kg} sacks | Pending manual issuance',
-                               'PackagingBatch', batch.pk)
-                    messages.success(request, f'Packaging Batch #{batch.pk} saved. Please remember to Issue to Store when ready.')
-                    return redirect('production:list')
-        except Exception as e:
-            error = f'Error: {str(e)}'
-
-    return render(request, 'production/record_packaging.html', {
-        'current_user': user, 'powder_maize': powder_maize, 'powder_wheat': powder_wheat,
-        'error': error, 'today': datetime.date.today().isoformat(),
-    })
-
-
-@role_required('production_officer')
 def issue_to_store(request):
     user = get_current_user(request)
     material_type = request.GET.get('material', 'maize')
@@ -441,46 +296,6 @@ def outstanding_view(request):
         })
 
 
-@role_required('md')
-def manage_thresholds(request):
-    user = get_current_user(request)
-    thresholds = ProductionThreshold.objects.all().order_by('-effective_from')
-    error = None
-
-    if request.method == 'POST':
-        try:
-            material_type = request.POST.get('material_type')
-            normal_max = float(request.POST.get('normal_max_loss_pct', 13))
-            warning_max = float(request.POST.get('warning_max_loss_pct', 18))
-            expected = float(request.POST.get('expected_loss_pct', 20))
-            effective_from = request.POST.get('effective_from')
-            notes = request.POST.get('notes', '').strip()
-
-            if normal_max >= warning_max:
-                error = 'Normal max must be less than warning max.'
-            else:
-                t = ProductionThreshold.objects.create(
-                    material_type=material_type,
-                    normal_max_loss_pct=normal_max,
-                    warning_max_loss_pct=warning_max,
-                    expected_loss_pct=expected,
-                    effective_from=effective_from,
-                    created_by=user,
-                    notes=notes,
-                )
-                log_action(request, user, 'production', 'SET_THRESHOLD',
-                           f'New threshold for {material_type}: normal<={normal_max}%, warn<={warning_max}%',
-                           'ProductionThreshold', t.pk)
-                messages.success(request, f'New threshold set for {material_type} from {effective_from}.')
-                return redirect('production:thresholds')
-        except Exception as e:
-            error = f'Error: {str(e)}'
-
-    return render(request, 'production/thresholds.html', {
-        'current_user': user, 'thresholds': thresholds,
-        'error': error, 'today': datetime.date.today().isoformat(),
-    })
-
 @role_required('production_officer')
 def initiate_return(request):
     user = get_current_user(request)
@@ -569,3 +384,8 @@ def legacy_milling_redirect(request):
 def legacy_packaging_redirect(request):
     messages.info(request, 'Packaging is now recorded in the rebuilt production workspace.')
     return redirect('operations:packaging')
+
+
+def legacy_thresholds_redirect(request):
+    messages.info(request, 'Production thresholds are no longer used. Milling tiers are fixed and packaging has no tier.')
+    return redirect('operations:production_home')

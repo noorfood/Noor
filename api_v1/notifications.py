@@ -26,6 +26,21 @@ the event and the people involved (``actor``/``sender``/``receiver``); the
   second row and sends no second push. Repeatable events (reminders,
   test push) must pass a distinct ``dedupe_suffix`` per occurrence.
 * Inactive (suspended/dismissed) and missing users are skipped silently.
+* Reviewer-decision events (expense approval, correction requested,
+  needs-review, credit override/blocked, merge, warehouse/bran
+  confirmation, damaged/discrepancy/cleaning-count decisions) go ONLY to
+  the actual reviewer (MD, or GM where the matrix says GM). The sender
+  whose record needs the decision is never notified about it -- not via
+  ``receiver``, ``extra_users`` or a reviewer role they happen to hold.
+  Outcome events (decided/accepted/confirmed/returned/disputed) still
+  tell the sender, because then the sender may need to act.
+* Unread badge = unread *attention* rows only: suppressed FYI kinds and
+  rows already stamped ``read_at`` never count (no phantom badge). See
+  :func:`unread_count` / :func:`attention_notifications`.
+* Offline catch-up: rows are the source of truth (list ``?since=`` /
+  ``?unread=1``); registering a device or logging in re-sends push for
+  recent unread attention rows (:func:`resend_unread_push`), generic
+  text + deep link only, same ``notification_id`` so the app dedupes.
 * Push goes only to the recipient's own *active* devices. Transport is
   injectable (``transport=`` argument, else
   ``settings.NOOR_PUSH_TRANSPORT`` object/callable, else FCM from env --
@@ -33,15 +48,24 @@ the event and the people involved (``actor``/``sender``/``receiver``); the
   ``Notification.push_status``: ``sent|not_configured|no_device|failed``.
   The in-app row exists regardless; polling is the fallback.
 """
+import logging
+from datetime import timedelta
+
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
 from .models import Device, Notification, NotificationPreference
 from .sync_push_storage import PushNotConfigured, resolve_push_transport
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
-    "MATRIX", "EVENT_MATRIX", "ROLE_TOKENS",
+    "MATRIX", "EVENT_MATRIX", "ROLE_TOKENS", "SUPPRESSED_EVENTS",
+    "REVIEWER_DECISION_EVENTS",
     "users_for_role", "notify_event", "notify_user", "notify_roles",
     "register_device", "unregister_device", "deactivate_user_devices",
+    "attention_notifications", "unread_notifications", "unread_count",
+    "resend_unread_push",
 ]
 
 #: Recipient tokens usable in MATRIX entries.
@@ -72,7 +96,7 @@ MATRIX = {
         ["receiver"], False, "returns", "Return confirmed",
         "The sender confirmed the returned goods.", "handover_detail"),
     "handover_disputed": _e(
-        ["sender", "md"], True, "handover", "Handover disputed",
+        ["sender", "gm"], True, "handover", "Handover disputed",
         "A handover is disputed and needs a decision.", "handover_detail"),
     "handover_returned": _e(
         ["sender"], True, "handover", "Handover returned",
@@ -84,7 +108,7 @@ MATRIX = {
         "money_detail"),
     # -- Review / corrections: MD decides, requester hears the outcome -----
     "needs_review": _e(
-        ["md", "gm"], True, "review", "Item needs review",
+        ["gm"], True, "review", "Item needs review",
         "An item is waiting for review.", "review_queue"),
     "correction_requested": _e(
         ["md"], True, "review", "Correction requested",
@@ -111,6 +135,19 @@ MATRIX = {
         ["sender"], True, "money",
         "Direct sale money confirmed",
         "Direct sale money was confirmed.", "direct_sale_detail"),
+    "direct_sale_waiting_md": _e(
+        ["md"], True, "sales", "Direct sale waiting for MD",
+        "A direct sale is waiting for the MD to confirm it.",
+        "direct_sale_detail"),
+    "direct_sale_decided": _e(
+        ["sender"], True, "sales", "Direct sale decided",
+        "A direct sale was decided.", "direct_sale_detail"),
+    "production_review_decided": _e(
+        ["sender"], True, "production", "Production record reviewed",
+        "A production record was reviewed.", "production"),
+    "stock_adjustment_decided": _e(
+        ["sender"], True, "stock", "Stock adjustment decided",
+        "A stock adjustment was decided.", "stock_adjustment_detail"),
     # -- Warehouse / cleaning ----------------------------------------------
     "warehouse_waiting_verification": _e(
         ["gm"], True, "warehouse", "Warehouse verification waiting",
@@ -129,7 +166,7 @@ MATRIX = {
         "A cleaning return is waiting for your confirmation.",
         "cleaning_detail"),
     "cleaning_count_difference": _e(
-        ["gm", "md"], True, "cleaning",
+        ["gm"], True, "cleaning",
         "Cleaning count difference",
         "A cleaning count difference needs review.", "cleaning_detail"),
     # -- Stock / production --------------------------------------------------
@@ -229,7 +266,7 @@ MATRIX = {
         ["actor"], True, "ageing", "Ageing reminder",
         "An old item still needs attention.", "ageing"),
     "ageing_escalation": _e(
-        ["actor", "gm", "md"], True, "ageing", "Ageing escalation",
+        ["actor", "md"], True, "ageing", "Ageing escalation",
         "An old item was escalated and needs a decision.", "ageing"),
     "test_push": _e(
         ["actor"], False, "system", "Test notification",
@@ -247,6 +284,51 @@ SUPPRESSED_EVENTS = frozenset({
     "commission_statement_ready", "commission_payable", "credit_warning",
     "bran_event",
 })
+
+#: Events where a reviewer (MD, or GM where the matrix says GM) must act
+#: on somebody else's record. Only that reviewer is notified: the sender
+#: is excluded even if a call site passes them as receiver/extra_user or
+#: they hold a reviewer role, and non-reviewer extra_users are dropped
+#: on the normal (non-targeted) path. Deliberately NOT here:
+#: handover/money disputed + returned + partial (sender must act on the
+#: outcome), decided/accepted/confirmed outcomes, waiting handovers
+#: (receiver must act), ageing (responsible person must act).
+REVIEWER_DECISION_EVENTS = frozenset({
+    "expense_approval_needed", "correction_requested", "needs_review",
+    "credit_override_requested", "credit_blocked", "merge_suggestion",
+    "warehouse_waiting_verification", "bran_confirm_needed",
+    "damaged_decision_needed", "discrepancy",
+    "cleaning_count_difference", "direct_sale_waiting_md",
+})
+#: accounts.User.role values that may review/decide the events above.
+_REVIEWER_ROLES = ("md", "manager")
+
+
+def attention_notifications(user_id):
+    """Queryset of a user's attention notifications, newest first.
+
+    Attention = every kind except the suppressed FYI/team kinds (legacy
+    rows of those kinds may still exist in the DB; they are never shown
+    or counted). Unknown/legacy kinds (``""``, ``demo``) still count:
+    they were shown to the user, so hiding them would strand the badge.
+    """
+    return (Notification.objects.filter(user_id=user_id)
+            .exclude(kind__in=SUPPRESSED_EVENTS).order_by("-id"))
+
+
+def unread_notifications(user_id):
+    """Unread attention rows only. ``read_at`` stamped means read even
+    if a legacy row still has ``is_read=False`` (phantom badge)."""
+    return attention_notifications(user_id).filter(
+        is_read=False, read_at__isnull=True)
+
+
+def unread_count(user_id):
+    """The one unread-badge number, used by list meta, read/read-all,
+    auth/me, custody and dashboard alike."""
+    if user_id is None:
+        return 0
+    return unread_notifications(user_id).count()
 #: Call-site extra_roles may only widen to these roles per event; any other
 #: extra role is ignored so a create/issue can never broadcast to a team.
 ALLOWED_EXTRA_ROLES = {
@@ -264,7 +346,7 @@ ALLOWED_EXTRA_ROLES = {
     "discrepancy": {"gm", "md"},
     "credit_override_requested": {"md"},
     "credit_blocked": {"md"},
-    "handover_disputed": {"gm", "md"},
+    "handover_disputed": {"gm"},
     "handover_partial": {"md"},
     "return_confirmed": {"md"},
     "money_disputed": {"md"},
@@ -293,11 +375,15 @@ _RESOURCE_SCREENS = {
     "reports": "report_summary",
     "report-summary": "report_summary",
     "direct-sales": "direct_sale_detail",
+    "direct_sale": "direct_sale_detail",
+    "record-corrections": "correction_detail",
     "staff": "staff_detail",
     "milling-records": "milling_detail",
     "packaging-records": "packaging_detail",
     "stock-adjustments": "stock_adjustment_detail",
     "reported-sales": "sale_detail",
+    "team-sales": "sale_detail",
+    "team-members": "distribution_detail",
     "distributions": "distribution_detail",
     "cleaning_job": "cleaning_detail",
     "milling_record": "milling_detail",
@@ -437,9 +523,26 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
     extra_roles = tuple(r for r in (extra_roles or ())
                         if str(r).strip().lower() in allowed)
     eff_entry = entry
-    if event == "needs_review" and extra_roles:
-        # Warning -> GM only, critical -> MD only, as the caller flagged.
-        eff_entry = {**entry, "recipients": list(extra_roles)}
+    if event == "handover_disputed" and "md" in extra_roles \
+            and "gm" not in extra_roles:
+        # Goods dispute is sender+GM; legacy callers naming MD get GM.
+        extra_roles = tuple("gm" if r == "md" else r for r in extra_roles)
+    if event == "cleaning_count_difference" and not extra_roles:
+        # Tier from the facts when a caller does not name one: final
+        # shortfall or over-received is critical (MD), else warning (GM).
+        _pl = payload or {}
+        def _num(k):
+            try:
+                return float(_pl.get(k) or 0)
+            except (TypeError, ValueError):
+                return 0
+        if _num("shortfall") > 0 or _num("shortfall_bags") > 0 or \
+                _num("over_received") > 0 or _pl.get("over_issued") or \
+                str(dedupe_suffix or "").startswith("over_received"):
+            extra_roles = ("md",)
+    if event in ("needs_review", "cleaning_count_difference") and extra_roles:
+        # Warning -> GM only, critical/final -> MD only, never both.
+        eff_entry = {**entry, "recipients": list(extra_roles)[:1]}
         extra_roles = ()
     recipient_ids = _resolve_recipient_ids(
         eff_entry, actor, sender, receiver, extra_users, extra_roles,
@@ -455,6 +558,36 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
         actor_id = _uid_of(actor)
         if actor_id is not None:
             recipient_ids = [i for i in recipient_ids if i != actor_id]
+    if event in ("ageing_reminder", "ageing_escalation"):
+        # Never remind the sender/creator about their own waiting item.
+        sender_id = _uid_of(sender)
+        if sender_id is not None:
+            recipient_ids = [i for i in recipient_ids if i != sender_id]
+    if event in REVIEWER_DECISION_EVENTS:
+        # Only the actual reviewer (MD / GM per matrix) hears that a
+        # record needs their decision. The sender is excluded however
+        # they were added (receiver, extra_users, reviewer role), and
+        # on the normal path non-reviewer extra_users are dropped too.
+        # Targeted helpers (notify_user/notify_roles) keep their explicit
+        # target, but still never the sender.
+        sender_id = _uid_of(sender)
+        if sender_id is not None:
+            recipient_ids = [i for i in recipient_ids if i != sender_id]
+        if _only_users is None and recipient_ids:
+            # Actual reviewer tier for THIS event only: critical
+            # needs-review is MD-only even if GM is passed as an
+            # extra_user; warehouse/bran confirmation is GM-only.
+            _tokens = [str(r).strip().lower()
+                       for r in list(eff_entry["recipients"])
+                       + list(extra_roles or ())]
+            _roles = tuple({"md": "md", "gm": "manager"}[r]
+                           for r in dict.fromkeys(_tokens)
+                           if r in ("md", "gm")) or _REVIEWER_ROLES
+            from accounts.models import User as _U
+            reviewers = set(_U.objects.filter(
+                pk__in=recipient_ids, role__in=_roles,
+                status="active").values_list("pk", flat=True))
+            recipient_ids = [i for i in recipient_ids if i in reviewers]
     if not recipient_ids:
         return []
 
@@ -599,11 +732,115 @@ def notify_roles(roles, event, **kw):
     return notify_event(event, _only_users=users, **kw)
 
 
+def resend_unread_push(user, *, transport=None, device=None, limit=20,
+                       days=30, include_sent=False):
+    """Offline catch-up push: re-send recent unread attention rows.
+
+    Called on device register / login (reconnect). Sends at most
+    ``limit`` most-recent unread attention notifications from the last
+    ``days`` days, oldest first so the newest lands on top, to the
+    given ``device`` only or else all the user's active devices.
+    Rows already ``push_status="sent"`` are skipped unless
+    ``include_sent`` (new/rotated/reactivated device: that device may
+    never have seen them). Text is always the generic matrix title/body
+    (fallback generic text for legacy kinds) -- never the row's own
+    title/body, which may carry amounts/names. ``data`` carries the
+    deep link + ``notification_id`` so the app opens the exact record
+    and dedupes a push it already received. Never raises for push
+    problems; returns a counts dict for the API response/log.
+    """
+    uid = _uid_of(user)
+    result = {"attempted": 0, "sent": 0, "failed": 0,
+              "not_configured": 0, "no_device": 0,
+              "notification_ids": [], "unread_count": 0}
+    if uid is None:
+        return result
+    result["unread_count"] = unread_count(uid)
+    if not result["unread_count"]:
+        return result
+    qs = unread_notifications(uid).filter(
+        created_at__gte=timezone.now() - timedelta(days=days))
+    if not include_sent:
+        qs = qs.exclude(push_status="sent")
+    rows = list(qs[:max(1, int(limit))])
+    rows.reverse()  # oldest first
+    if not rows:
+        return result
+    if device is not None:
+        tokens = [device.push_token] if (
+            device.is_active and device.push_token
+            and device.push_token.strip()) else []
+    else:
+        tokens = list(Device.objects.filter(user_id=uid, is_active=True)
+                      .exclude(push_token="")
+                      .exclude(push_token__isnull=True)
+                      .values_list("push_token", flat=True))
+        tokens = list(dict.fromkeys(t for t in tokens if t and t.strip()))
+    result["attempted"] = len(rows)
+    result["notification_ids"] = [r.pk for r in rows]
+    if not tokens:
+        for row in rows:
+            _set_push_status(row, "no_device")
+        result["no_device"] = len(rows)
+        return result
+    try:
+        resolved = resolve_push_transport(transport)
+    except PushNotConfigured:
+        for row in rows:
+            _set_push_status(row, "not_configured")
+        result["not_configured"] = len(rows)
+        return result
+    for row in rows:
+        entry = MATRIX.get(row.kind) or {}
+        title = entry.get("title") or "You have a notification"
+        body = entry.get("body") or "Open Noor Foods to see it."
+        payload = row.payload or {}
+        data = {"event": str(row.kind), "kind": str(row.kind),
+                "reference": str(row.reference or ""),
+                "screen": str(row.screen or entry.get("screen", "")),
+                "deep_link": str(row.deep_link or ""),
+                "notification_id": str(row.pk),
+                "resource": str(payload.get("resource", "")),
+                "record_id": str(payload.get("record_id", "")),
+                "action": str(payload.get("action", "")),
+                "title": title, "body": body,
+                "catch_up": "1",
+                "unread_count": str(result["unread_count"])}
+        sent = 0
+        not_configured = False
+        for token in list(tokens):
+            try:
+                resolved.send(token, title, body, data)
+                sent += 1
+            except PushNotConfigured:
+                not_configured = True
+                break
+            except Exception as exc:
+                if getattr(exc, "dead_token", False):
+                    Device.objects.filter(
+                        user_id=uid, push_token=token).update(
+                            push_token="", is_active=False)
+                    tokens.remove(token)
+                continue
+        if not_configured:
+            _set_push_status(row, "not_configured")
+            result["not_configured"] += 1
+        elif sent:
+            _set_push_status(row, "sent")
+            result["sent"] += 1
+        else:
+            _set_push_status(row, "failed")
+            result["failed"] += 1
+    result["unread_count"] = unread_count(uid)
+    return result
+
+
 # --------------------------------------------------------------------------
 # Device registration / rotation (shared phones: own-login only)
 # --------------------------------------------------------------------------
 
-def register_device(user, device_id, push_token="", platform=""):
+def register_device(user, device_id, push_token="", platform="",
+                    transport=None, catch_up=True):
     """Register/refresh ``user``'s device and return the ``Device`` row.
 
     Token rotation: a non-empty ``push_token`` is removed from every other
@@ -611,6 +848,13 @@ def register_device(user, device_id, push_token="", platform=""):
     for this user) and those rows are deactivated, so a push token only
     ever reaches the user who most recently logged in with it. An empty
     ``push_token``/``platform`` leaves the stored value untouched.
+
+    Catch-up: registering (app start / reconnect / re-login) re-sends
+    push for recent unread attention rows to this device -- all of them
+    when the device is new, was inactive, or the token changed, else
+    only rows not already ``sent`` (no repeat spam on every app start).
+    Best-effort: a push failure never fails registration. The counts
+    dict is attached as ``device.catch_up`` for the API response.
     """
     uid = _uid_of(user)
     if uid is None:
@@ -627,6 +871,8 @@ def register_device(user, device_id, push_token="", platform=""):
                     push_token="", is_active=False)
         device, _created = Device.objects.get_or_create(
             user_id=uid, device_id=device_id)
+        _was_inactive = not device.is_active
+        _old_token = device.push_token
         updates = []
         if push_token and device.push_token != push_token:
             device.push_token = push_token
@@ -639,6 +885,15 @@ def register_device(user, device_id, push_token="", platform=""):
             updates.append("is_active")
         if updates:
             device.save(update_fields=updates + ["last_seen_at"])
+    device.catch_up = None
+    if catch_up and device.is_active and device.push_token:
+        try:
+            device.catch_up = resend_unread_push(
+                uid, transport=transport, device=device,
+                include_sent=bool(_created or _was_inactive
+                                  or device.push_token != _old_token))
+        except Exception:
+            _log.exception("catch-up push on register failed")
     return device
 
 

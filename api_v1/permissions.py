@@ -25,16 +25,21 @@ def can(role, method, path):
     ep = _endpoint(method, path)
     if ep is None:
         return False
+    # Machines list/name-adding removed (owner 2026-12-27): 410.
+    if ep.get("resource") == "machines" or path.startswith("/api/v1/machines"):
+        return False
     if ep.get("public"):
         return True
-    # Owner 2026-12-27: production has nothing to do with bran.
-    if role == "production" and ("bran" in path
-                                 or "bran" in str(ep.get("resource") or "")):
-        return False
-    if role in ep["roles"]:
+    roles = list(role) if isinstance(role, (list, tuple, set)) else [role]
+    # Owner 2026-12-27: production has nothing to do with bran. A holder
+    # covering another role may use both roles, except production+bran.
+    usable = [r for r in roles if not (
+        r == "production" and ("bran" in path
+                               or "bran" in str(ep.get("resource") or "")))]
+    if any(r in ep["roles"] for r in usable):
         return True
     # MD view-as / another staff member's custody is MD-only: GM oversight
     # reads do not extend to entering a staff member's dashboard.
     if path.startswith("/api/v1/custody/staff/") or path.endswith("/view-as/"):
         return False
-    return method == "GET" and role in ("md", "gm")  # oversight reads; MD never submits operational records
+    return method == "GET" and any(r in ("md", "gm") for r in usable)  # oversight reads

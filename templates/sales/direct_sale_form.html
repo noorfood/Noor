@@ -2,7 +2,7 @@
 {% block title %}Record Direct Sale — Noor Foods{% endblock %}{% block nav_direct_sales %}active{% endblock %}{% block breadcrumb %}Record Direct Sale{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">DIRECT SALES</div><h1>Record direct sale</h1></div></div>
-<div class="notice">MD confirmation is required before this sale enters the final ledger.</div>
+<div class="notice">This sale is confirmed as soon as you record it. The MD confirms the money you send to the company, not each sale.</div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Sale details</h2></div>
 <form method="post">{% csrf_token %}
@@ -12,13 +12,13 @@
 <div class="field"><label for="id_buyer">Customer name</label><input type="text" id="id_buyer" name="buyer_name" required></div>
 <div class="field"><label for="id_phone">Customer phone number</label><input type="tel" id="id_phone" name="customer_phone" placeholder="08031234567" required></div>
 <div class="field"><label for="id_location">Customer location</label><input type="text" id="id_location" name="customer_location" placeholder="Town or area" required></div>
-<div class="field"><label for="id_material">Material type</label><select id="material_type" name="material_type" required onchange="calcTotal()">{% for val, label in material_choices %}<option value="{{ val }}" {% if val == 'maize' %}selected{% endif %}>{{ label|upper }}</option>{% endfor %}</select></div>
-<div class="field"><label for="id_size">Product size</label><select id="product_size" name="product_size" required onchange="calcTotal()"><option value="10kg" selected>10kg sack</option><option value="1kg">1kg piece</option></select></div>
-<div class="field"><label for="id_qty">Quantity</label><input type="number" id="qty_sold" name="qty_sold" min="1" required oninput="calcTotal()"></div>
-<div class="field"><label for="id_unit">Unit price</label><span id="display_unit_price">₦0.00</span><span>per unit</span></div>
+<div class="field"><label for="id_material">Product</label><select id="material_type" name="material_type" required onchange="calcTotal()">{% for val, label in material_choices %}<option value="{{ val }}" {% if val == 'maize' %}selected{% endif %}>{{ label|upper }}</option>{% endfor %}</select></div>
+<div class="field"><label for="id_size">Pack size</label><select id="product_size" name="product_size" required onchange="calcTotal()"><option value="10kg" selected>10 kg pack</option><option value="1kg">1 kg pack</option></select></div>
+<div class="field"><label for="id_qty">Quantity (packs)</label><input type="number" id="qty_sold" name="qty_sold" min="1" required oninput="calcTotal()"></div>
+<div class="field"><label for="id_unit">MD price per pack (locked)</label><span id="display_unit_price">₦0.00</span><span>per pack</span></div>
 </div>
 <div class="record-list">
-<div class="record-row"><span>Calculated sale value</span><strong>₦<span id="total_value">0.00</span></strong></div>
+<div class="record-row"><span>Expected total</span><strong>₦<span id="total_value">0.00</span></strong></div>
 </div>
 <div class="form-heading"><h2>Payment</h2></div>
 <div class="form-grid">
@@ -33,12 +33,12 @@
 <div class="field field-wide"><span id="payment_hint"></span></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="2"></textarea></div>
 </div>
-<div class="form-actions"><button class="button button-primary" type="submit">Submit for MD confirmation</button><a class="button button-secondary" href="{% url 'sales:list_direct_sales' %}">Cancel</a></div>
+<div class="form-actions"><button class="button button-primary" type="submit">Record sale</button><a class="button button-secondary" href="{% url 'sales:list_direct_sales' %}">Cancel</a></div>
 </form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STOCK</span><h2>Current inventory</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ holding_maize|floatformat:0 }} sacks</span>{% if pieces_maize > 0 %}<span class="metric-label">{{ pieces_maize }} pieces (1kg)</span>{% endif %}</div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ holding_wheat|floatformat:0 }} sacks</span>{% if pieces_wheat > 0 %}<span class="metric-label">{{ pieces_wheat }} pieces (1kg)</span>{% endif %}</div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ holding_maize|floatformat:0 }} packs</span>{% if pieces_maize > 0 %}<span class="metric-label">{{ pieces_maize }} packs (1 kg)</span>{% endif %}</div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ holding_wheat|floatformat:0 }} packs</span>{% if pieces_wheat > 0 %}<span class="metric-label">{{ pieces_wheat }} packs (1 kg)</span>{% endif %}</div>
 </div></section>
 <script>
 const PRICE_MAP = {{ price_map_json|safe }};

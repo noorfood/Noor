@@ -4,7 +4,7 @@
 <div class="page-heading"><div><div class="eyebrow">REMITTANCE</div><h1>Send direct sale money to company</h1></div></div>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ outstanding|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">GM pending</span></div><span class="metric-value">₦{{ gm_pending|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Pending MD confirmation</span></div><span class="metric-value">₦{{ gm_pending|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Cash available</span></div><span class="metric-value">₦{{ cash_available|floatformat:0 }}</span></div>
 </div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
@@ -21,10 +21,10 @@
 {% if history %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">HISTORY</span><h2>Recent remittances</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>Date</th><th class="number">Cash</th><th class="number">Transfer</th><th class="number">Total</th><th>Status</th><th>MD notes</th></tr></thead>
+<thead><tr><th>Date</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>Status</th><th>MD notes</th></tr></thead>
 <tbody>
 {% for r in history %}
-<tr><td>{{ r.date }}</td><td class="number">₦{{ r.amount_cash|floatformat:0 }}</td><td class="number">₦{{ r.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ r.total|floatformat:0 }}</strong></td><td>{% if r.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif r.status == 'rejected' %}<span class="status-pill">Rejected</span>{% else %}<span class="status-pill">Pending MD</span>{% endif %}</td><td>{{ r.md_notes|default:"—" }}</td></tr>
+<tr><td>{{ r.date }}</td><td class="number">₦{{ r.amount_cash|floatformat:0 }}</td><td class="number">₦{{ r.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ r.total|floatformat:0 }}</strong></td><td>{% if r.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif r.status == 'rejected' %}<span class="status-pill">Rejected</span>{% else %}<span class="status-pill">Pending</span>{% endif %}</td><td>{{ r.md_notes|default:"—" }}</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}

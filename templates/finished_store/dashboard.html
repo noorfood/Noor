@@ -35,14 +35,14 @@
 {% endfor %}
 </tbody></table></div></section>
 {% if pending_receipts %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Receipts waiting for acknowledgement</h2></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Receipts waiting for you</h2></div></div>
 <div class="table-scroll"><table>
 <thead><tr><th>Date</th><th>Material</th><th class="number">Bags</th><th>Reference</th><th>Action</th></tr></thead>
 <tbody>
 {% for r in pending_receipts %}
 <tr>
 <td>{{ r.date }}</td>
-<td><span class="status-pill">{{ r.material_type|upper }} {{ r.product_size }}</span></td>
+<td><span class="status-pill">{{ r.get_material_type_display }} {% if r.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</span></td>
 <td class="number">{{ r.qty_received }}</td>
 <td>{{ r.packaging_ref }}</td>
 <td><form method="post" action="{% url 'finished_store:acknowledge_receipt' r.pk %}">{% csrf_token %}
@@ -53,15 +53,15 @@
 </tbody></table></div></section>
 {% endif %}
 {% if pending_collections and current_user.is_store_officer %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">COLLECTIONS</span><h2>Collections waiting for sales manager acknowledgement</h2></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">COLLECTIONS</span><h2>Collections pending — waiting for the sales manager to accept</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Sales manager</th><th>Material</th><th class="number">Sacks</th><th class="number">Price per sack</th><th>Notes</th></tr></thead>
+<thead><tr><th>Date</th><th>Sales manager</th><th>Material</th><th class="number">Packs</th><th class="number">Price per pack (₦)</th><th>Notes</th></tr></thead>
 <tbody>
 {% for c in pending_collections %}
 <tr>
 <td>{{ c.date }}</td>
 <td><strong>{{ c.sales_manager.full_name }}</strong></td>
-<td><span class="status-pill">{{ c.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ c.get_material_type_display }}</span></td>
 <td class="number">{{ c.qty_sacks }}</td>
 <td class="number">₦{{ c.price_per_sack|floatformat:0 }}</td>
 <td>{{ c.notes|default:"—" }}</td>

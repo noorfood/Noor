@@ -21,14 +21,14 @@
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button><a class="button button-secondary" href="?">Reset</a></div></form>
 {% include 'partials/date_toggles.html' %}</section>
 {% if pending_returns and current_user.is_store_officer %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETURNS</span><h2>Returns waiting for acknowledgement</h2></div><span class="status-pill">{{ pending_returns|length }} pending</span></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETURNS</span><h2>Returns waiting for you</h2></div><span class="status-pill">{{ pending_returns|length }} waiting</span></div>
 <div class="table-scroll"><table>
 <thead><tr><th>Date</th><th>Material</th><th class="number">Bags</th><th>Returned by</th><th>Action</th></tr></thead>
 <tbody>
 {% for r in pending_returns %}
 <tr>
 <td>{{ r.date }}</td>
-<td><span class="status-pill">{{ r.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ r.get_material_type_display }}</span></td>
 <td class="number">{{ r.num_bags }}</td>
 <td>{{ r.returned_by.full_name }}</td>
 <td><form method="post" action="{% url 'clean_store:acknowledge_return' r.pk %}">{% csrf_token %}

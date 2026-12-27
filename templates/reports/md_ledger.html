@@ -31,7 +31,7 @@
 {% for group in date_grouped_logs %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECORDS</span><h2>{{ group.grouper|date:"l, d F Y" }}</h2></div></div><div class="record-list">
 {% for log in group.list %}
-<div class="record-row"><div><strong>{{ log.friendly_action }}</strong><span>{{ log.description }}</span>{% if log.current_status %}<span>Status: {{ log.current_status }}</span>{% endif %}{% if log.old_data or log.new_data %}<span>Before: {{ log.old_data|default:"N/A" }} · After: {{ log.new_data|default:"N/A" }}</span>{% endif %}</div><div class="record-value"><strong>{{ log.timestamp|date:"H:i:s" }}</strong><span>#{{ log.module }}</span></div></div>
+<div class="record-row"><div><strong>{{ log.friendly_action }}</strong><span>{{ log.description }}</span></div><div class="record-value"><strong>{{ log.timestamp|date:"H:i:s" }}</strong></div></div>
 {% endfor %}
 </div></section>
 {% empty %}

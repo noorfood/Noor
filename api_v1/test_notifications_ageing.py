@@ -1,8 +1,9 @@
 """Ageing reminders + test_push command (fake clock, no FCM, no live).
 
 Recipients are asserted on the Notification rows the core creates:
-ageing_reminder = receiver (or role fallback) + GM;
-ageing_escalation = receiver + GM + MD. Same-day replay must dedupe.
+ageing_reminder (warning) = receiver (or role fallback) + GM;
+ageing_escalation (critical) = receiver + MD only. Once per item+stage:
+replay same day or next day must dedupe.
 """
 import os
 from datetime import datetime, timedelta
@@ -57,41 +58,41 @@ class AgeingReminderTests(TestCase):
         return record
 
     def test_reminder_after_48h_receiver_plus_gm_not_md_not_sender(self):
-        self.waiting_record("AGE-REMIND-1", 50,
+        rec = self.waiting_record("AGE-REMIND-1", 50,
                             payload={"recipient_id": self.finished.pk})
         counts = run_ageing_reminders(now=NOW, include_daily=False,
                                       include_backup=False)
         self.assertEqual(counts["reminders"], 1)
         self.assertEqual(counts["escalations"], 0)
         self.assertEqual(counts["errors"], [])
-        self.assertEqual(recipients("AGE-REMIND-1"),
+        self.assertEqual(recipients(f"api:handovers:{rec.pk}"),
                          {self.finished.pk, self.gm.pk})
 
     def test_same_day_replay_dedupes(self):
-        self.waiting_record("AGE-DEDUPE-1", 50,
+        rec = self.waiting_record("AGE-DEDUPE-1", 50,
                             payload={"recipient_id": self.finished.pk})
         run_ageing_reminders(now=NOW, include_daily=False,
                              include_backup=False)
         before = Notification.objects.filter(
-            reference__contains="AGE-DEDUPE-1").count()
+            reference=f"api:handovers:{rec.pk}").count()
         self.assertGreater(before, 0)
         counts = run_ageing_reminders(now=NOW, include_daily=False,
                                       include_backup=False)
         after = Notification.objects.filter(
-            reference__contains="AGE-DEDUPE-1").count()
+            reference=f"api:handovers:{rec.pk}").count()
         self.assertEqual(after, before)
         if counts["notifications_created"] is not None:
             self.assertEqual(counts["notifications_created"], 0)
 
     def test_escalation_after_96h_adds_md(self):
-        self.waiting_record("AGE-ESC-1", 100,
+        rec = self.waiting_record("AGE-ESC-1", 100,
                             payload={"recipient_id": self.sales.pk})
         counts = run_ageing_reminders(now=NOW, include_daily=False,
                                       include_backup=False)
         self.assertEqual(counts["escalations"], 1)
         self.assertEqual(counts["reminders"], 0)  # escalation replaces it
-        self.assertEqual(recipients("AGE-ESC-1"),
-                         {self.sales.pk, self.gm.pk, self.md.pk})
+        self.assertEqual(recipients(f"api:handovers:{rec.pk}"),
+                         {self.sales.pk, self.md.pk})
 
     def test_young_and_finished_items_are_not_reminded(self):
         self.waiting_record("AGE-YOUNG-1", 10,
@@ -105,10 +106,10 @@ class AgeingReminderTests(TestCase):
         self.assertEqual(recipients("AGE-DONE-1"), set())
 
     def test_role_fallback_when_no_receiver_named(self):
-        self.waiting_record("AGE-ROLE-1", 50, owner_role="finished_store")
+        rec = self.waiting_record("AGE-ROLE-1", 50, owner_role="finished_store")
         run_ageing_reminders(now=NOW, include_daily=False,
                              include_backup=False)
-        self.assertEqual(recipients("AGE-ROLE-1"),
+        self.assertEqual(recipients(f"api:handovers:{rec.pk}"),
                          {self.finished.pk, self.gm.pk})
 
     def test_daily_cash_to_gm_and_backup_to_md_on_configured_day(self):

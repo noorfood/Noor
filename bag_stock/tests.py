@@ -38,7 +38,7 @@ class BagWorkflowTests(TestCase):
         self.assertEqual(self.balance('raw_store'),15);self.assertIsNone(job.weight_kg)
         self.assertEqual(BagMovement.objects.filter(receipt__in=[first,second]).count(),2)
         self.assertIsNone(job.movements.get().receipt_id)
-        self.assertFalse(BagPosition.objects.filter(location='cleaning').exists())
+        self.assertEqual(self.balance('cleaning'),15)  # with the cleaner
     def test_receipt_form_without_weight_saves_null(self):
         self.session(self.raw)
         response=self.client.post(reverse('procurement:receive'),{'request_key':str(uuid.uuid4()),'date':'2026-11-03','material_type':'wheat','supplier':'Supplier','num_bags':'12','approx_weight_kg':'','reference_no':'','notes':''})
@@ -141,7 +141,7 @@ class ProductionWorkflowTests(BagWorkflowTests):
         with self.assertRaises(ValidationError):self.mill(bags=6)
         self.assertEqual(MillingRecord.objects.count(),0);self.assertEqual(self.balance('production'),5)
         self.mill()
-        with self.assertRaises(ValidationError):self.pack(used='176')
+        with self.assertRaises(ValidationError):self.pack(packs=18)  # flour locked at 180kg > 175.50 held
         with self.assertRaises(ValidationError):self.pack(used='1',actor=self.other)
         self.assertEqual(PackagingRecord.objects.count(),0);self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('175.50'))
     def test_milling_duplicate_rolls_back(self):
@@ -152,10 +152,10 @@ class ProductionWorkflowTests(BagWorkflowTests):
         self.assertEqual(MillingRecord.objects.count(),1);self.assertEqual(self.balance('production'),3)
     def test_packaging_duplicate_rolls_back(self):
         from .models import PowderHolding,PackagingRecord
-        self.setup_stock();self.mill();key=uuid.uuid4();self.pack(used='50',key=key)
+        self.setup_stock();self.mill();key=uuid.uuid4();self.pack(packs=5,key=key)
         with self.assertRaises(IntegrityError):
-            with transaction.atomic():self.pack(used='50',key=key)
-        self.assertEqual(PackagingRecord.objects.count(),1);self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('125.50'))
+            with transaction.atomic():self.pack(packs=5,key=key)
+        self.assertEqual(PackagingRecord.objects.count(),1);self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('125.50'))  # flour locked packs x size
     def test_dates_and_values(self):
         self.setup_stock()
         with self.assertRaises(ValidationError):self.mill(date_=self.today-timedelta(days=1))
@@ -176,17 +176,14 @@ class ProductionWorkflowTests(BagWorkflowTests):
         self.session(self.raw);self.assertEqual(self.client.get(reverse('operations:milling')).status_code,403)
         self.assertEqual(self.client.get(reverse('operations:production_home')).status_code,403)
 
-    def test_unmeasured_use_marks_balance_unknown_and_keeps_it_unknown(self):
+    def test_packaging_flour_is_locked_to_packs_times_size(self):
         from .models import PowderHolding
         self.setup_stock();self.mill()
-        record=services.record_packaging(key=uuid.uuid4(),date=self.today,material='maize',shift='morning',powder_used_kg=None,powder_used_bags=3,packs=10,pack_size_kg='10',actor=self.prod)
+        record=services.record_packaging(key=uuid.uuid4(),date=self.today,material='maize',shift='morning',powder_used_kg='999',powder_used_bags=3,packs=10,pack_size_kg='10',actor=self.prod)
         stock=PowderHolding.objects.get(officer=self.prod,material='maize')
-        self.assertIsNone(record.powder_used_kg);self.assertEqual(record.powder_used_bags,3);self.assertIsNone(stock.kg)
-        self.mill(bags=1,powder='50');stock.refresh_from_db();self.assertIsNone(stock.kg)
-        self.pack(used='1');stock.refresh_from_db();self.assertIsNone(stock.kg)
-        self.session(self.prod);page=self.client.get(reverse('operations:production_home'))
-        self.assertContains(page,'Not confirmed');self.assertContains(page,'Needs review');self.assertContains(page,'3 powder bags')
-        self.assertNotContains(page,'None kg')
+        self.assertEqual(record.powder_used_kg,Decimal('100.00'))
+        self.assertIsNone(record.powder_used_bags)
+        self.assertEqual(stock.kg,Decimal('75.50'))
     def test_no_ledger_requires_record_not_zero_assumption(self):
         from .models import PowderHolding
         with self.assertRaises(ValidationError):self.pack(used=None)
@@ -201,23 +198,20 @@ class ProductionWorkflowTests(BagWorkflowTests):
         self.setup_stock()
         obj=services.record_milling(key=uuid.uuid4(),date=self.today,material='maize',shift='night',bags=2,input_weight_kg=None,powder_kg='158.45',powder_bags=3,machine='',actor=self.prod)
         self.assertEqual(obj.powder_bags,3);self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('158.45'))
-        for bad in ('0','-1','1.5'):
-            with self.assertRaises(ValidationError):services.record_packaging(key=uuid.uuid4(),date=self.today,material='maize',shift='night',powder_used_kg=None,powder_used_bags=bad,packs=1,pack_size_kg='10',actor=self.prod)
-    def test_packaging_form_requires_actual_flour_used(self):
-        # Owner 2026-12-25: packaging records flour actually used (tiers +
-        # note for excess). Unknown usage no longer saves through the web
-        # form; powder bags alone must not mark the balance unknown.
-        from .models import PackagingRecord,PowderHolding
-        self.setup_stock();self.mill();self.session(self.prod)
-        data={'request_key':str(uuid.uuid4()),'date':self.today.isoformat(),'material':'maize','shift':'morning','powder_used_kg':'','powder_used_bags':'2','packs':'10','pack_size_kg':'10'}
-        response=self.client.post(reverse('operations:packaging'),data)
-        self.assertEqual(response.status_code,200)
-        self.assertIn('powder_used_kg',response.context['form'].errors)
-        self.assertFalse(PackagingRecord.objects.exists())
-        data={**data,'request_key':str(uuid.uuid4()),'powder_used_kg':'100'}
-        self.assertEqual(self.client.post(reverse('operations:packaging'),data).status_code,302)
-        rec=PackagingRecord.objects.get();self.assertEqual(rec.powder_used_kg,Decimal('100'));self.assertEqual(rec.powder_used_bags,2)
-        self.assertEqual(PowderHolding.objects.get(officer=self.prod,material='maize').kg,Decimal('75.50'))
+        # Packaging has no flour-used input: a client powder-bags
+        # figure is ignored, flour is packs x size.
+        rec=services.record_packaging(key=uuid.uuid4(),date=self.today,material='maize',shift='night',powder_used_kg=None,powder_used_bags='bad',packs=1,pack_size_kg='10',actor=self.prod)
+        self.assertEqual(rec.powder_used_kg,Decimal('10.00'));self.assertIsNone(rec.powder_used_bags)
+    def test_packaging_never_tiers_or_flags_excess(self):
+        from bag_stock.tiers import packaging_flag, milling_flag
+        self.assertEqual(packaging_flag(packs=8,pack_size_kg=10),'normal')
+        self.assertEqual(milling_flag(820,10),'ok')
+        self.assertEqual(milling_flag(818,10),'warning')
+        self.assertEqual(milling_flag(815,10),'critical')
+        self.setup_stock();self.mill()
+        rec=self.pack(used='999',packs=8)
+        self.assertEqual(rec.powder_used_kg,Decimal('80.00'))
+        self.assertEqual(rec.review_status,'normal')
 
 class FinishedGoodsWorkflowTests(TestCase):
     def setUp(self):
@@ -319,7 +313,7 @@ class FinishedGoodsWorkflowTests(TestCase):
         self.session(self.store);page=self.client.get(detail);self.assertContains(page,'Record receipt');self.assertContains(page,'Request review')
         data={'action':'receive','receipt-request_key':str(uuid.uuid4()),'receipt-packs':'4','receipt-receipt_type':'partial','receipt-reason':''}
         self.assertEqual(self.client.post(detail,data).status_code,302)
-        invalid=self.client.post(detail,{'action':'flag','review-reason':''});self.assertContains(invalid,'This field is required')
+        invalid=self.client.post(detail,{'action':'flag','review-reason':''});self.assertContains(invalid,'Enter a reason for review')
         self.assertEqual(self.client.post(detail,{'action':'flag','review-reason':'Count differs'}).status_code,302)
         self.session(self.prod);self.assertContains(self.client.get(detail),'Confirm goods returned')
         self.assertEqual(self.client.post(detail,{'action':'return','return-request_key':str(uuid.uuid4()),'return-packs':'3'}).status_code,302)

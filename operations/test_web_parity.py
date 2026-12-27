@@ -104,8 +104,8 @@ class WebParityTests(TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertEqual(MillingRecord.objects.get().review_status,
                          'needs_review')
-        # Owner 2026-12-26: note optional; packaging excess without a
-        # note is recorded (flag tiers still apply).
+        # Packaging flour is locked at packs x size (8 x 10 = 80kg);
+        # a client flour figure is ignored and there is no tier.
         r = self.clients['prod'].post(reverse('operations:packaging'), {
             'request_key': key(), 'date': self.today, 'material': 'wheat',
             'shift': 'morning', 'powder_used_kg': '81',
@@ -113,7 +113,7 @@ class WebParityTests(TestCase):
             'note': ''})
         self.assertEqual(r.status_code, 302)
         self.assertTrue(PackagingRecord.objects.exists())
-        # 82kg with note = warning tier
+        # A higher client flour figure changes nothing.
         r = self.clients['prod'].post(reverse('operations:packaging'), {
             'request_key': key(), 'date': self.today, 'material': 'wheat',
             'shift': 'morning', 'powder_used_kg': '82',
@@ -121,7 +121,7 @@ class WebParityTests(TestCase):
             'note': 'small spillage'})
         self.assertEqual(r.status_code, 302, r.content[:800])
         rec = PackagingRecord.objects.order_by('-id').first()
-        self.assertIn('[ok]', rec.review_note)
+        self.assertEqual(rec.review_status, 'normal')
         self.assertEqual(str(rec.powder_used_kg), '80.00')
         # form labels/helpers present
         r = self.clients['prod'].get(reverse('operations:milling'))

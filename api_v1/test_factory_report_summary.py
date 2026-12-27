@@ -95,8 +95,10 @@ class FactoryReportSummaryTests(TestCase):
             recorded_by=self.gm, status="approved")
         wh = Warehouse.objects.create(name="Kano WH")
         WarehouseDelivery.objects.create(
-            warehouse=wh, date=t, quantity=10, material_type="maize",
-            supply_to="Kano", driver_name="Dr", recorded_by=self.fin,
+            warehouse=wh, warehouse_name="Kano WH", state="Kano",
+            date=t, quantity=10, material_type="maize",
+            supply_to="Kano", supply_to_phone="080", driver_name="Dr",
+            driver_phone="081", recorded_by=self.fin,
             status="accepted")
         RecordCorrection.objects.create(
             requested_by_id=self.sm.pk, resource="reported-sales",

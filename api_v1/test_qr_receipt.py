@@ -26,6 +26,14 @@ class QrReceiptTests(TestCase):
         from bag_stock.models import SalesManagerStock
         SalesManagerStock.objects.create(officer=u, material="maize",
                                          pack_size_kg=10, packs=100)
+        from pricing.models import PriceConfig
+        md = User(username="md1", full_name="Md One", role="md",
+                  status="active")
+        md.password_hash = u.password_hash; md.save()
+        PriceConfig.objects.create(
+            channel="sales_manager", material_type="maize",
+            product_size="10kg", price_per_unit="5000",
+            effective_from="2020-01-01", created_by=md)
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
             {"username": "sm1", "password": PW, "device_id": "dev-sm1"}),
             content_type="application/json")
@@ -96,8 +104,8 @@ class QrReceiptTests(TestCase):
         r = self.client.get(f"/api/v1/receipts/{data['reference']}/")
         self.assertEqual(r.status_code, 200, r.content)
         out = r.json()["data"]
-        self.assertEqual(set(out), {"reference", "status", "quantity",
-                                    "date", "verified"})
+        self.assertEqual(set(out), {"reference", "status", "status_label",
+                                    "quantity", "date", "verified"})
         self.assertFalse(out["verified"])
 
     def test_unknown_reference_404(self):

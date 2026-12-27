@@ -1,3 +1,5 @@
+from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.db import models
 from accounts.models import User
 
@@ -49,6 +51,13 @@ class RawMaterialReceipt(models.Model):
     class Meta:
         db_table = 'procurement_receipt'
         ordering = ['-date', '-created_at']
+
+    def save(self, *args, **kwargs):
+        if self.cost_per_bag is not None and Decimal(str(self.cost_per_bag)) <= 0:
+            raise ValidationError('Enter a cost per bag greater than zero.')
+        if self.num_bags is not None and int(self.num_bags) <= 0:
+            raise ValidationError('Enter the number of bags.')
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Receipt #{self.pk} | {self.material_type.upper()} | {self.num_bags} bags | {self.date}"

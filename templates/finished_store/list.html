@@ -34,14 +34,14 @@
 {% include 'partials/date_toggles.html' %}</section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Accepted arrivals from production</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Bags received</th><th>Reference</th><th>Received by</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Packs received</th><th>Reference</th><th>Received by</th></tr></thead>
 <tbody>
 {% for r in receipts %}
 {% if r.status == 'accepted' %}
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ r.date }}</td>
-<td><span class="status-pill">{{ r.material_type|upper }} {{ r.product_size }}</span></td>
+<td><span class="status-pill">{{ r.get_material_type_display }} {% if r.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</span></td>
 <td class="number">{{ r.qty_received }}</td>
 <td>{{ r.packaging_ref }}</td>
 <td>{{ r.received_by.full_name|default:"—" }}</td>
@@ -51,18 +51,18 @@
 <tr><td colspan="6" class="empty-state">No accepted arrivals found for this period.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">ISSUANCES</span><h2>Goods dispatched</h2></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">HANDOVERS</span><h2>Goods dispatched</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Bags issued</th><th>Buyer</th><th>Status</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Packs sent</th><th>Buyer</th><th>Status</th></tr></thead>
 <tbody>
 {% for i in issuances %}
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ i.date }}</td>
-<td><span class="status-pill">{{ i.material_type|upper }} {{ i.product_size }}</span></td>
+<td><span class="status-pill">{{ i.get_material_type_display }} {% if i.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</span></td>
 <td class="number">{{ i.qty_issued }}</td>
-<td><strong>{{ i.buyer_name|default:i.get_channel_display }}</strong></td>
-<td>{% if i.status == 'pending' and i.channel == 'company' %}{% if i.approver_id == current_user.id or current_user.role == 'md' %}<form method="post" action="{% url 'finished_store:acknowledge_issuance' i.id %}">{% csrf_token %}<input type="hidden" name="action" value="accept"><button class="button button-primary" type="submit">Accept handshake</button></form>{% else %}<span class="status-pill">Pending handshake</span>{% endif %}{% else %}<span class="status-pill">{{ i.get_status_display }}</span>{% endif %}</td>
+<td><strong>{% if i.buyer_name %}{{ i.buyer_name }}{% elif i.channel == 'company' %}Company direct sale{% elif i.channel == 'sales_manager' %}Sales manager{% else %}{{ i.get_channel_display }}{% endif %}</strong></td>
+<td>{% if i.status == 'pending' and i.channel == 'company' %}{% if i.approver_id == current_user.id or current_user.role == 'md' %}<form method="post" action="{% url 'finished_store:acknowledge_issuance' i.id %}">{% csrf_token %}<input type="hidden" name="action" value="accept"><span class="status-pill">Waiting</span> <button class="button button-primary" type="submit">Accept</button></form>{% else %}<span class="status-pill">Pending</span>{% endif %}{% else %}<span class="status-pill">{{ i.get_status_display }}</span>{% endif %}</td>
 </tr>
 {% empty %}
 <tr><td colspan="6" class="empty-state">No dispatches found for this period.</td></tr>

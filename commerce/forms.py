@@ -81,4 +81,4 @@ class MoneyCorrectionRequestForm(forms.Form):
 
 class MoneyCorrectionDecisionForm(forms.Form):
     decision=forms.ChoiceField(choices=[('approved','Approve'),('rejected','Reject')],widget=forms.HiddenInput)
-    note=forms.CharField(label='Decision note',max_length=500,widget=forms.Textarea(attrs={'rows':3}))
+    note=forms.CharField(label='Decision note (optional)',required=False,max_length=500,widget=forms.Textarea(attrs={'rows':3}))

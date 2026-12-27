@@ -153,7 +153,7 @@ for _ep in ENDPOINTS:
                         "sales_manager"]  # operational record, not MD
     if _p == "/api/v1/customers/{id}/" and _m == "PATCH":
         _ep["roles"] = ["sales_manager"]
-    if _ep["resource"] in ("warehouses", "cleaners", "suppliers", "machines",
+    if _ep["resource"] in ("warehouses", "cleaners", "suppliers",
                            "products", "pack-sizes") and _m in ("POST", "PATCH"):
         _ep["roles"] = ["md"]  # master data is MD only
     if _p == "/api/v1/staff/" and _m == "GET":
@@ -209,16 +209,15 @@ ENDPOINTS += [
 ]
 
 # ---- operational name-adding (owner 2026-12-26) ----------------------------
-# Adding a NAME (supplier/cleaner/customer/machine/warehouse) is operational
+# Adding a NAME (supplier/cleaner/customer/warehouse) is operational
 # work for the owning role, not an MD task: the raw store officer adds
-# suppliers/cleaners, production adds machines, finished store adds
+# suppliers/cleaners, finished store adds
 # warehouses, raw/SM/GM add customers (bran/sale/direct sale). MD/GM keep
 # oversight. Products/pack-sizes stay MD-only master data.
 _NAME_ADD_ROLES = {
     "suppliers": ["raw_store", "gm", "md"],
     "cleaners": ["raw_store", "gm", "md"],
     "customers": ["raw_store", "sales_manager", "gm", "md"],
-    "machines": ["production", "gm", "md"],
     "warehouses": ["finished_store", "gm", "md"],
 }
 for _ep in ENDPOINTS:
@@ -386,6 +385,30 @@ ENDPOINTS += [
               resource="role-changes"),
     _roles_ep("POST", "/api/v1/role-changes/{id}/reject/", ["md"],
               resource="role-changes"),
+]
+
+# Team sales (owner 2026-12-27): SM records a member's sold/returned
+# packs against the member's goods in hand at the sales-manager price
+# and sales-team commission. Member goods read for the picker/form.
+def _team(method, path, roles, kind, resource, model=None):
+    return {"method": method, "path": path, "group": "Sales manager",
+            "roles": roles, "kind": kind, "resource": resource,
+            "model": model, "public": False, "source": "team-sales"}
+
+ENDPOINTS += [
+    _team("POST", "/api/v1/team-sales/", ["sales_manager"], "create",
+          "team-sales", "sales.SalesResult"),
+    _team("GET", "/api/v1/team-sales/", ["sales_manager", "gm", "md"],
+          "list", "team-sales", "sales.SalesResult"),
+    _team("GET", "/api/v1/team-sales/member-goods/",
+          ["sales_manager", "gm", "md"], "special", "team-sales",
+          "sales.SalesPerson"),
+    _team("GET", "/api/v1/team-sales/{id}/",
+          ["sales_manager", "gm", "md"], "detail", "team-sales",
+          "sales.SalesResult"),
+    _team("GET", "/api/v1/team-members/{id}/goods/",
+          ["sales_manager", "gm", "md"], "special", "team-members",
+          "sales.SalesPerson"),
 ]
 
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail

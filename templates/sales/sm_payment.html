@@ -23,7 +23,7 @@
 {% if payments %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Previous payments</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th class="number">Cash</th><th class="number">Transfer</th><th class="number">Total</th><th>GM notes</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>GM notes</th></tr></thead>
 <tbody>
 {% for p in payments %}
 <tr><td>{{ forloop.counter }}</td><td>{{ p.date }}</td><td class="number">₦{{ p.amount_cash|floatformat:0 }}</td><td class="number">₦{{ p.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ p.total|floatformat:0 }}</strong></td><td>{{ p.gm_notes|default:"—" }}</td></tr>

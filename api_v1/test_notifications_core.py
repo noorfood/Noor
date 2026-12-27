@@ -82,8 +82,12 @@ class MatrixTests(TestCase):
                                      for c in entry["title"] + entry["body"]))
 
     def test_md_gets_config_review_and_confirmed_money(self):
-        for event in ("needs_review",
-                      "correction_requested", "handover_disputed",
+        # needs_review defaults to GM (warning tier); handover_disputed
+        # is sender+GM. Critical review/dispute tiers select MD instead.
+        self.assertEqual(MATRIX["needs_review"]["recipients"], ["gm"])
+        self.assertEqual(MATRIX["handover_disputed"]["recipients"],
+                         ["sender", "gm"])
+        for event in ("correction_requested",
                       "money_disputed", "credit_override_requested",
                       "damaged_decision_needed", "expense_approval_needed",
                       "merge_suggestion",

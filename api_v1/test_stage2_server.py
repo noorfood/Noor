@@ -42,6 +42,11 @@ class Stage2Tests(TestCase):
         self.sm = make_user("sm1", "sales_manager")
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+        for _m in ("maize", "wheat"):
+            PriceConfig.objects.create(
+                channel="sales_manager", material_type=_m,
+                product_size="10kg", price_per_unit=Decimal("9000"),
+                effective_from="2020-01-01", created_by=self.md)
 
     def login(self, username):
         r = self.client.post("/api/v1/auth/login/", data=json.dumps(
@@ -211,6 +216,11 @@ class Stage2Tests(TestCase):
             officer=self.sm, material="maize").packs, 8)
 
     def test_team_give_result_no_double_count_returns_add_back(self):
+        # Team result stamps the MD sales-manager price (2026-12-27).
+        PriceConfig.objects.create(
+            channel="sales_manager", material_type="maize",
+            product_size="10kg", price_per_unit=Decimal("9000"),
+            effective_from="2026-01-01", created_by=self.md)
         self.opening(self.sm, "packs", 10)
         person = SalesPerson.objects.create(
             name="Team One", phone="080", channel="promoter",
@@ -235,6 +245,7 @@ class Stage2Tests(TestCase):
         r = self.post("sm1", f"/api/v1/distributions/{dist_id}/results/",
                       {"sales_person_id": person.pk,
                        "material_type": "maize", "qty_sold": 3,
+                       "payment_status": "full",
                        "qty_returned": 1})
         self.assertEqual(r.status_code, 201, r.content)
         # Sold not debited twice; returned 1 adds back: 6 + 1 = 7.

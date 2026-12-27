@@ -21,14 +21,14 @@
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button><a class="button button-secondary" href="?">Reset</a></div></form>
 {% include 'partials/date_toggles.html' %}</section>
 {% if pending_returns and current_user.is_store_officer %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETURNS</span><h2>Returns waiting for acknowledgement</h2></div><span class="status-pill">{{ pending_returns|length }} pending</span></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETURNS</span><h2>Returns waiting for you</h2></div><span class="status-pill">{{ pending_returns|length }} waiting</span></div>
 <div class="table-scroll"><table>
 <thead><tr><th>Date</th><th>Material</th><th class="number">Bags</th><th>Returned by</th><th>Action</th></tr></thead>
 <tbody>
 {% for r in pending_returns %}
 <tr>
 <td>{{ r.date }}</td>
-<td><span class="status-pill">{{ r.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ r.get_material_type_display }}</span></td>
 <td class="number">{{ r.num_bags }}</td>
 <td>{{ r.returned_by.full_name }}</td>
 <td><form method="post" action="{% url 'clean_store:acknowledge_return' r.pk %}">{% csrf_token %}
@@ -38,21 +38,21 @@
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">ISSUANCES</span><h2>Bags issued to production</h2></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">HANDOVERS</span><h2>Bags sent to production</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Bags</th><th>Issued to</th><th>Issued by</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Bags</th><th>Sent to</th><th>Sent by</th></tr></thead>
 <tbody>
 {% for iss in issuances %}
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ iss.date }}</td>
-<td><span class="status-pill">{{ iss.get_material_type_display|upper }}</span></td>
+<td><span class="status-pill">{{ iss.get_material_type_display }}</span></td>
 <td class="number">{{ iss.num_bags }}</td>
 <td>{{ iss.issued_to.full_name }}</td>
 <td>{{ iss.issued_by.full_name }}</td>
 </tr>
 {% empty %}
-<tr><td colspan="6" class="empty-state">No issuances found for this period.</td></tr>
+<tr><td colspan="6" class="empty-state">No handovers found for this period.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">RETURNS</span><h2>Bags returned from production</h2></div></div>
@@ -64,7 +64,7 @@
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ ret.date }}</td>
-<td><span class="status-pill">{{ ret.get_material_type_display|upper }}</span></td>
+<td><span class="status-pill">{{ ret.get_material_type_display }}</span></td>
 <td class="number">{{ ret.num_bags }}</td>
 <td>{{ ret.returned_by.full_name }}</td>
 <td>{{ ret.received_by.full_name|default:"—" }}</td>

@@ -2,9 +2,9 @@
 {% block title %}SM Payments — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}SM Payments{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PAYMENTS</div><h1>Sales manager payments</h1></div></div>
-{% if pending_payments %}<div class="notice">{{ pending_payments.count }} payment(s) awaiting confirmation.</div>{% endif %}
+{% if pending_payments %}<div class="notice">{{ pending_payments.count }} payment(s) {% if current_user.role == 'manager' %}waiting for you to confirm{% else %}pending GM confirmation{% endif %}.</div>{% endif %}
 <section class="panel"><div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th>{% if current_user.role != 'sales_manager' %}<th>Sales manager</th>{% endif %}<th class="number">Cash</th><th class="number">Transfer</th><th class="number">Total</th><th>Status</th><th>GM notes</th><th>Action</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th>{% if current_user.role != 'sales_manager' %}<th>Sales manager</th>{% endif %}<th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>Status</th><th>GM notes</th><th>Action</th></tr></thead>
 <tbody>
 {% for p in payments %}
 <tr>
@@ -12,7 +12,7 @@
 <td class="number">{% if p.amount_cash %}₦{{ p.amount_cash|floatformat:0 }}{% else %}—{% endif %}</td>
 <td class="number">{% if p.amount_transfer %}₦{{ p.amount_transfer|floatformat:0 }}{% else %}—{% endif %}</td>
 <td class="number"><strong>₦{{ p.total|floatformat:0 }}</strong></td>
-<td>{% if p.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif p.status == 'rejected' %}<span class="status-pill">Rejected</span>{% else %}<span class="status-pill">Pending GM</span>{% endif %}</td>
+<td>{% if p.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif p.status == 'rejected' %}<span class="status-pill">Rejected</span>{% else %}<span class="status-pill">{% if current_user.role == 'manager' %}Waiting{% else %}Pending{% endif %}</span>{% endif %}</td>
 <td>{{ p.gm_notes|default:"—" }}</td>
 <td>{% if p.status == 'pending_gm' and current_user.role == 'manager' %}<a class="button button-primary" href="{% url 'sales:confirm_sm_payment' p.pk %}">Confirm</a>{% else %}—{% endif %}</td>
 </tr>

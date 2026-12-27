@@ -1,4 +1,5 @@
 from django.urls import path
+from django.views.generic import RedirectView
 from sales import views
 
 app_name = 'sales'
@@ -36,8 +37,11 @@ urlpatterns = [
     path('direct-sales/outstanding/', views.outstanding_balances, name='outstanding_balances'),
     path('direct-sales/outstanding/<int:pk>/', views.outstanding_customer, name='outstanding_customer'),
 
-    # ── Company Direct Sales & Brand (GM only — separate flow) ────────────
-    path('bran-sale/new/', views.record_bran_sale, name='record_bran_sale'),
+    # ── Company Direct Sales & Bran ─────────────────────────────────────
+    # Legacy direct-completed bran sale closed: bran is recorded by
+    # the raw store and confirmed by the GM (operations bran screen),
+    # same as the app. Name kept so old links land there.
+    path('bran-sale/new/', RedirectView.as_view(pattern_name='operations:bran_home', permanent=False), name='record_bran_sale'),
     path('bran-receipt/new/', views.record_bran_receipt, name='record_bran_receipt'),
     path('report/', views.sm_report, name='sm_report'),
     

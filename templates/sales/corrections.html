@@ -7,7 +7,7 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">REQUESTS</span><h2>Correction requests</h2></div></div>
 <div class="record-list">
 {% for c in corrections %}
-<div class="record-row"><div><strong>Request #{{ c.pk }} · Result #{{ c.sales_result_id }} · {{ c.sales_result.sales_person.name }} · {{ c.sales_result.material_type }} · {{ c.sales_result.qty_sold }} sacks</strong><span>{{ c.reason }}</span></div><div><span class="status-pill">{{ c.status }}</span> <a class="button button-secondary" href="{% url 'sales:sales_correction_detail' c.pk %}">Open</a></div></div>
+<div class="record-row"><div><strong>Request #{{ c.pk }} · Result #{{ c.sales_result_id }} · {{ c.sales_result.sales_person.name }} · {{ c.sales_result.get_material_type_display }} · {{ c.sales_result.qty_sold }} packs</strong><span>{{ c.reason }}</span></div><div><span class="status-pill">{% if c.status == 'pending' %}{% if current_user.role == 'md' %}Waiting{% else %}Pending{% endif %}{% else %}{{ c.get_status_display }}{% endif %}</span> <a class="button button-secondary" href="{% url 'sales:sales_correction_detail' c.pk %}">Open</a></div></div>
 {% empty %}<div class="simple-empty">No correction requests.</div>{% endfor %}
 </div></section>
 {% endblock %}

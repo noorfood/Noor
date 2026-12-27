@@ -1,6 +1,6 @@
 """Operational name-adding (owner 2026-12-26).
 
-Adding a supplier/cleaner/customer/machine/warehouse name is operational
+Adding a supplier/cleaner/customer/warehouse name is operational
 work for the owning role. Regression: master-data POST/PATCH had been
 tightened to MD-only, so the raw store (procurement) officer adding a
 supplier got 403 and the name never reached the list.
@@ -84,8 +84,6 @@ class NameAddingTests(TestCase):
             ("raw1", "customers", "Bran Buyer Aisha"),
             ("sm1", "customers", "Sale Customer Bello"),
             ("gm1", "customers", "Direct Customer Chidi"),
-            ("prod1", "machines", "Mill Two"),
-            ("fin1", "warehouses", "Kaduna Warehouse"),
         ]
         for who, kind, name in cases:
             r = self.post(who, f"/api/v1/{kind}/",
@@ -94,14 +92,12 @@ class NameAddingTests(TestCase):
             self.assertEqual(r.status_code, 201, (kind, r.content))
             self.assertEqual(r.json()["data"]["name"], name)
             self.assertIn(name, self.names(who, f"/api/v1/{kind}/?limit=100"))
-        # Warehouse location alias lands in state; duplicate reactivates.
-        wh = Warehouse.objects.get(name="Kaduna Warehouse")
-        self.assertEqual(wh.state, "Kano")
-        wh.is_active = False; wh.save(update_fields=["is_active"])
+        # Warehouses are typed on each delivery: no picker create/list.
         r = self.post("fin1", "/api/v1/warehouses/",
                       {"name": "Kaduna Warehouse"})
-        self.assertEqual(r.status_code, 200, r.content)
-        wh.refresh_from_db(); self.assertTrue(wh.is_active)
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(self.names("fin1", "/api/v1/warehouses/?limit=100"),
+                         [])
 
     def test_aliases_and_blank_name(self):
         r = self.post("raw1", "/api/v1/suppliers/",
@@ -121,8 +117,11 @@ class NameAddingTests(TestCase):
                                    {"name": "x"}).status_code, 403)
         self.assertEqual(self.post("prod1", "/api/v1/suppliers/",
                                    {"name": "x"}).status_code, 403)
-        self.assertEqual(self.post("raw1", "/api/v1/machines/",
-                                   {"name": "x"}).status_code, 403)
+        # Machine list removed (owner 2026-12-27): plain 410 for all.
+        self.assertEqual(self.post("prod1", "/api/v1/machines/",
+                                   {"name": "x"}).status_code, 410)
+        self.assertEqual(self.get("prod1", "/api/v1/machines/").status_code,
+                         410)
         self.assertEqual(self.post("sm1", "/api/v1/warehouses/",
                                    {"name": "x"}).status_code, 403)
         self.assertEqual(self.post("fin1", "/api/v1/customers/",

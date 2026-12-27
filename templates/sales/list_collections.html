@@ -12,15 +12,15 @@
 <div class="form-actions">{% if current_user.role == 'sales_manager' %}<a class="button button-primary" href="{% url 'sales:record_sm_payment' %}">Record payment to company</a>{% endif %}<a class="button button-secondary" href="{% url 'sales:dashboard' %}">Back to dashboard</a></div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">COLLECTIONS</span><h2>All bags received from store</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Quantity</th><th class="number">Price/sack</th><th class="number">Total value</th><th>Status</th>{% if current_user.role != 'sales_manager' %}<th>Sales manager</th>{% endif %}<th>Store officer</th><th>Action</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Quantity</th><th class="number">Price per pack (₦)</th><th class="number">Total value (₦)</th><th>Status</th>{% if current_user.role != 'sales_manager' %}<th>Sales manager</th>{% endif %}<th>Store officer</th><th>Action</th></tr></thead>
 <tbody>
 {% for c in collections %}
 <tr>
-<td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td><span class="status-pill">{{ c.material_type|upper }}</span></td><td class="number"><strong>{{ c.qty_sacks }}</strong></td><td class="number">{% if c.price_per_sack %}₦{{ c.price_per_sack|floatformat:0 }}{% else %}—{% endif %}</td><td class="number">{% if c.total_value %}₦{{ c.total_value|floatformat:0 }}{% else %}—{% endif %}</td>
-<td>{% if c.status == 'pending' %}<span class="status-pill">Pending</span>{% elif c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</td>
+<td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td><span class="status-pill">{{ c.get_material_type_display }}</span></td><td class="number"><strong>{{ c.qty_sacks }}</strong></td><td class="number">{% if c.price_per_sack %}₦{{ c.price_per_sack|floatformat:0 }}{% else %}—{% endif %}</td><td class="number">{% if c.total_value %}₦{{ c.total_value|floatformat:0 }}{% else %}—{% endif %}</td>
+<td>{% if c.status == 'pending' %}<span class="status-pill">{% if current_user.role == 'sales_manager' %}Waiting{% else %}Pending{% endif %}</span>{% elif c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</td>
 {% if current_user.role != 'sales_manager' %}<td>{{ c.sales_manager.full_name }}</td>{% endif %}
 <td>{{ c.store_officer.full_name }}</td>
-<td>{% if c.status == 'pending' and current_user.role == 'sales_manager' %}<a class="button button-primary" href="{% url 'sales:acknowledge_collection' c.pk %}">Confirm receipt</a>{% elif c.status == 'rejected' and c.rejection_note %}<span title="{{ c.rejection_note }}">Reason on file</span>{% else %}—{% endif %}</td>
+<td>{% if c.status == 'pending' and current_user.role == 'sales_manager' %}<a class="button button-primary" href="{% url 'sales:acknowledge_collection' c.pk %}">Accept</a>{% elif c.status == 'rejected' and c.rejection_note %}<span title="{{ c.rejection_note }}">Reason on file</span>{% else %}—{% endif %}</td>
 </tr>
 {% empty %}<tr><td colspan="10" class="empty-state">No collection records found.</td></tr>{% endfor %}
 </tbody></table></div></section>

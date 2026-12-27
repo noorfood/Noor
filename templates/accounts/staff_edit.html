@@ -5,12 +5,11 @@
 <section class="panel form-panel"><div class="form-heading"><h2>Details</h2></div><form method="post" novalidate>{% csrf_token %}<div class="form-grid">
 <div class="field"><label for="id_full_name">Full name *</label><input type="text" id="id_full_name" name="full_name" value="{{ staff.full_name }}" required></div>
 <div class="field"><label>Username</label><span>{{ staff.username }}</span></div>
-<div class="field"><label for="id_role">Role *</label><select id="id_role" name="role" required>{% for val, label in roles %}<option value="{{ val }}" {% if staff.role == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label for="id_store">Store assigned</label><select id="id_store" name="store_type"><option value="">—</option><option value="raw" {% if staff.store_type == 'raw' %}selected{% endif %}>Raw Material Store</option><option value="finished" {% if staff.store_type == 'finished' %}selected{% endif %}>Finished Goods Store</option></select></div>
+<div class="field"><label for="id_role">Role *</label><select id="id_role" name="role" required>{% for val, label in roles %}<option value="{{ val }}" {% if current_role == val %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3">{{ staff.notes }}</textarea></div>
 </div><div class="form-actions"><button class="button button-primary" type="submit">Save changes</button><a class="button button-quiet" href="{% url 'accounts:staff_list' %}">Back to staff</a></div></form></section>
 <section class="panel" style="margin-top:20px"><div class="panel-header"><h2>Record</h2></div><div class="record-list">
-<div class="record-row"><div><strong>Status</strong></div><span class="status-pill">{{ staff.status|title }}</span></div>
+<div class="record-row"><div><strong>Status</strong></div><span class="status-pill">{{ staff.get_status_display }}</span></div>
 <div class="record-row"><div><strong>Created by</strong></div><span>{{ staff.created_by.full_name|default:"System" }}</span></div>
 </div></section>
 {% endblock %}

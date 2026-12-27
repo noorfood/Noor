@@ -95,12 +95,28 @@ class MoneyHandover(models.Model):
     def expected_outstanding_before(self):
         from decimal import Decimal
         expected=ReportedSale.objects.filter(recorded_by_id=self.sender_id).aggregate(n=models.Sum('expected_company_amount'))['n'] or Decimal('0')
+        # Team sales accumulate company due to the SM too (2026-12-27).
+        from django.apps import apps as _apps
+        _Result=_apps.get_model('sales.SalesResult')
+        expected=Decimal(str(expected))+Decimal(str(_Result.objects.filter(recorded_by_id=self.sender_id,is_corrected=False).aggregate(n=models.Sum('net_due_to_company'))['n'] or 0))
         # Owner 2026-12-26: sending only queues the handover; money stays
         # with the sender until the receiver accepts (records a receipt).
-        receipts=MoneyHandoverReceipt.objects.filter(handover__sender_id=self.sender_id,handover__route='sales_to_gm')
+        receipts=MoneyHandoverReceipt.objects.filter(handover__sender_id=self.sender_id,handover__route='sales_to_gm').exclude(corrections__status='approved')
         if self.pk:receipts=receipts.exclude(handover_id=self.pk)
         sent_total=receipts.aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
-        return expected-sent_total
+        # Money held before recording started counts as held.
+        from django.apps import apps as _apps2
+        try:
+            _Opening=_apps2.get_model('api_v1','OpeningBalance')
+            expected+=Decimal(str(_Opening.objects.filter(staff_id=self.sender_id,balance_type='money').aggregate(n=models.Sum('delta'))['n'] or 0))
+        except LookupError:
+            pass
+        # Handovers already waiting have claimed their amount.
+        queued_qs=MoneyHandover.objects.filter(sender_id=self.sender_id,route='sales_to_gm',status__in=('pending','review'))
+        if self.pk:queued_qs=queued_qs.exclude(pk=self.pk)
+        queued=queued_qs.aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
+        queued_receipts=MoneyHandoverReceipt.objects.filter(handover__in=queued_qs).exclude(corrections__status='approved').aggregate(n=models.Sum('amount'))['n'] or Decimal('0')
+        return expected-sent_total-(queued-queued_receipts)
     def evaluate_confirmation(self,received_total):
         """Flag received vs expected snapshot. Returns flag or ''."""
         from decimal import Decimal

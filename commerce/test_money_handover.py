@@ -13,10 +13,14 @@ from .services import report_money_handover, decide_money_handover
 class MoneyHandoverTests(TestCase):
     def setUp(self):
         self.users={};self.clients={};self.today=timezone.localdate()
+        # Opening money held before recording, so handovers are within cap.
         for name,role in [('sm','sales_manager'),('other','sales_manager'),('gm','manager'),('gm2','manager'),('md','md'),('prod','production_officer')]:
             u=User(username='money_'+name,full_name='Test '+name,role=role,status='active');u.set_password('fictional-money-test-983!');u.save()
             c=Client();c.post(reverse('login'),{'username':u.username,'password':'fictional-money-test-983!'})
             self.users[name]=u;self.clients[name]=c
+        from api_v1.models import OpeningBalance
+        for _u in self.users.values():
+            OpeningBalance.objects.create(staff_id=_u.pk,balance_type='money',quantity=1000000,delta=1000000,entered_by_id=_u.pk)
     def report(self,**overrides):
         d=dict(actor=self.users['sm'],recipient_id=self.users['gm'].pk,key=uuid4(),date=self.today,method='cash',amount='200.50');d.update(overrides)
         return report_money_handover(**d)

@@ -65,6 +65,50 @@ def record_sale(*,actor,key,date,material,pack_size_kg,packs,unit_price,buyer=''
         _log.exception('target hit check failed')
     return sale
 
+def _opening_money(user_id):
+    """MD-entered opening money balance (money held before recording)."""
+    from django.apps import apps
+    from django.db.models import Sum
+    try:
+        OpeningBalance=apps.get_model('api_v1','OpeningBalance')
+    except LookupError:
+        return Decimal('0')
+    return OpeningBalance.objects.filter(staff_id=user_id,balance_type='money').aggregate(n=Sum('delta'))['n'] or Decimal('0')
+
+def money_available_to_send(actor):
+    """Company money this person holds and has not already queued.
+
+    Sales manager: expected company money from sales (own + team
+    results) plus opening money, less receipts the GM recorded and
+    less handovers already waiting. GM: money received from sales
+    managers, bran cash and direct-sale company money, plus opening
+    money, less receipts the MD recorded and handovers waiting.
+    Sending more than this is blocked: nobody can send company
+    money they do not hold.
+    """
+    from django.apps import apps
+    from django.db.models import Sum
+    from .models import MoneyHandover, MoneyHandoverReceipt
+    def _sum(qs,field='amount'):
+        return qs.aggregate(n=Sum(field))['n'] or Decimal('0')
+    route='sales_to_gm' if actor.role=='sales_manager' else 'gm_to_md'
+    receipts=_sum(MoneyHandoverReceipt.objects.filter(handover__sender_id=actor.pk,handover__route=route).exclude(corrections__status='approved'))
+    queued_total=_sum(MoneyHandover.objects.filter(sender_id=actor.pk,route=route,status__in=('pending','review')))
+    queued_receipts=_sum(MoneyHandoverReceipt.objects.filter(handover__sender_id=actor.pk,handover__route=route,handover__status__in=('pending','review')).exclude(corrections__status='approved'))
+    queued=queued_total-queued_receipts
+    opening=_opening_money(actor.pk)
+    if actor.role=='sales_manager':
+        expected=_sum(ReportedSale.objects.filter(recorded_by_id=actor.pk),'expected_company_amount')
+        Result=apps.get_model('sales','SalesResult')
+        expected+=_sum(Result.objects.filter(recorded_by_id=actor.pk,is_corrected=False),'net_due_to_company')
+        return expected+opening-receipts-queued
+    received=_sum(MoneyHandoverReceipt.objects.filter(actor_id=actor.pk,handover__route='sales_to_gm').exclude(corrections__status='approved'))
+    BrandSale=apps.get_model('production','BrandSale')
+    bran_cash=_sum(BrandSale.objects.filter(recorded_by_id=actor.pk),'amount_cash')
+    Direct=apps.get_model('sales','DirectSalePayment')
+    direct=_sum(Direct.objects.filter(recorded_by_id=actor.pk).exclude(status='rejected'),'expected_company_amount')
+    return received+bran_cash+direct+opening-receipts-queued
+
 @transaction.atomic
 def record_customer_payment(*,sale_id,actor,key,date,amount,method,note=''):
     sale=ReportedSale.objects.select_for_update().get(pk=sale_id)
@@ -73,7 +117,11 @@ def record_customer_payment(*,sale_id,actor,key,date,amount,method,note=''):
     if date<sale.date:raise ValidationError('Payment date cannot be before the sale date.')
     if method not in ('cash','transfer'):raise ValidationError('Select a payment method.')
     if not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid note.')
-    payment=ReportedCustomerPayment.objects.create(request_key=key,sale=sale,date=date,method=method,amount=money(amount,MAX_TOTAL),note=note.strip(),recorded_by=actor)
+    amount=money(amount,MAX_TOTAL)
+    from django.db.models import Sum
+    already=sale.customer_payments.aggregate(n=Sum('amount'))['n'] or Decimal('0')
+    if already+amount>sale.total:raise ValidationError(f'This payment is more than the sale total still unpaid. Sale total is {sale.total}, already paid {already}.')
+    payment=ReportedCustomerPayment.objects.create(request_key=key,sale=sale,date=date,method=method,amount=amount,note=note.strip(),recorded_by=actor)
     _notify('team_event',actor=actor,sender=actor,receiver=None,extra_roles=('gm',),
             reference=f'commerce:customer_payment:{payment.pk}',dedupe_suffix='recorded',
             payload={'sale_id':sale.pk,'amount':str(payment.amount),'method':method})
@@ -90,7 +138,10 @@ def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference=
     valid_date(date)
     if method not in ('cash','transfer'):raise ValidationError('Select a payment method.')
     if not isinstance(reference,str) or len(reference.strip())>150 or not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid reference and note.')
-    handover=MoneyHandover.objects.create(request_key=key,date=date,sender=actor,recipient=recipient,route='sales_to_gm' if actor.role=='sales_manager' else 'gm_to_md',method=method,amount=money(amount,MAX_TOTAL),reference=reference.strip(),note=note.strip())
+    amount=money(amount,MAX_TOTAL)
+    held=money_available_to_send(actor)
+    if amount>held:raise ValidationError(f'You cannot send more company money than you hold. You hold {max(held,Decimal("0"))} that is not already waiting to be confirmed.')
+    handover=MoneyHandover.objects.create(request_key=key,date=date,sender=actor,recipient=recipient,route='sales_to_gm' if actor.role=='sales_manager' else 'gm_to_md',method=method,amount=amount,reference=reference.strip(),note=note.strip())
     MoneyHandoverEvent.objects.create(handover=handover,kind='sent',actor=actor)
     _notify('money_waiting',actor=actor,sender=actor,receiver=recipient,
             reference=f'commerce:money_handover:{handover.pk}',dedupe_suffix='waiting',
@@ -124,7 +175,6 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
     amount=money(amount,MAX_TOTAL)
     remaining=h.amount-_received_total(h)
     if amount>remaining:raise ValidationError('Receipt exceeds the amount still unconfirmed. Request review instead.')
-    if amount==remaining and h.status=='review' and not note.strip():raise ValidationError('Enter a resolution note when completing a handover under review.')
     receipt=MoneyHandoverReceipt.objects.create(handover=h,request_key=key,actor=actor,amount=amount,note=note.strip())
     if amount==remaining:
         h.status='confirmed';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor
@@ -214,7 +264,7 @@ def request_money_correction(*,actor,handover_id,kind,target_id,key,reason):
     return correction
 
 @transaction.atomic
-def decide_money_correction(*,actor,correction_id,decision,note):
+def decide_money_correction(*,actor,correction_id,decision,note=''):
     from .models import MoneyHandover, MoneyHandoverEvent, MoneyCorrectionRequest
     actor=User.objects.get(pk=actor.pk)
     c=MoneyCorrectionRequest.objects.select_for_update().get(pk=correction_id)
@@ -222,7 +272,7 @@ def decide_money_correction(*,actor,correction_id,decision,note):
     original_actor=c.receipt.actor_id if c.receipt_id else c.allocation.recorded_by_id
     if actor.pk in (c.requested_by_id,original_actor):raise ValidationError('A different MD must review this request.')
     if c.status!='pending' or decision not in ('approved','rejected'):raise ValidationError('This request is no longer awaiting a decision.')
-    if not isinstance(note,str) or not note.strip() or len(note.strip())>500:raise ValidationError('Enter a decision note.')
+    if not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid decision note.')
     # Match the allocation creation lock order: payment then handover.
     if c.allocation_id:ReportedCustomerPayment.objects.select_for_update().get(pk=c.allocation.payment_id)
     h=MoneyHandover.objects.select_for_update().get(pk=c.handover_id)

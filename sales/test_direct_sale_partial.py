@@ -198,22 +198,20 @@ class DirectSalePartialTests(TestCase):
         self.assertEqual(receipt.received_by, self.gm)
 
     def test_bran_sale_is_raw_store_only(self):
+        # Legacy direct-completed bran sale is closed: the old route
+        # redirects to the bran screen where the raw store records
+        # and the GM confirms. Nobody completes a bran sale alone.
         raw = make_user('raw', 'store_officer', store_type='raw')
         client_raw = Client()
         login(client_raw, 'raw')
-        self.assertEqual(
-            client_raw.get(reverse('sales:record_bran_sale')).status_code, 200)
-        self.assertEqual(
-            self.client_gm.get(reverse('sales:record_bran_sale')).status_code, 403)
-        # The MD can open the form to read the bran balance, but cannot
-        # record a sale — that is the raw store officer's work.
-        self.assertEqual(
-            self.client_md.get(reverse('sales:record_bran_sale')).status_code, 200)
+        resp = client_raw.get(reverse('sales:record_bran_sale'))
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.url, reverse('operations:bran_home'))
         resp = self.client_md.post(reverse('sales:record_bran_sale'), {
             'date': '2026-11-06', 'material_type': 'maize',
             'qty_sacks': '1', 'buyer_name': 'MD test',
             'unit_price': '1000'})
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 302)
         self.assertEqual(BrandSale.objects.count(), 0)
 
     def test_denied_page_has_a_way_back(self):

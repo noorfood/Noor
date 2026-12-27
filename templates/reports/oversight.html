@@ -3,9 +3,6 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGEMENT · MD ONLY</div><h1>Oversight</h1></div></div>
 <p>Everything you oversee as MD, in one place. Procurement records are read-only here — the Procurement Officer does the recording. Receipt-cost approval stays with you.</p>
-{% if pending_sales %}
-<div class="notice">{{ pending_sales }} direct sale{{ pending_sales|pluralize }} waiting for your confirmation.</div>
-{% endif %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">HOLDINGS · WHO HAS WHAT</span><h2>What is in each person's hands</h2></div></div>
 <div class="table-scroll"><table class="holdings-table">
 <thead><tr><th>Who</th><th>What</th><th>Balance</th><th></th></tr></thead>

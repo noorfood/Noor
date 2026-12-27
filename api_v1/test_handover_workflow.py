@@ -538,8 +538,12 @@ class HandoverWorkflowTests(TestCase):
         self.assertEqual(d["state"], "Kaduna")
         self.assertEqual(d["supply_to"], "Receiver B")
         self.assertEqual(d["supply_to_phone"], "0802")
-        self.assertTrue(Warehouse.objects.filter(
-            name="Kaduna Warehouse", state="Kaduna").exists(),
+        # Typed warehouse_name everywhere; no Warehouse record created.
+        self.assertEqual(d["warehouse_name"], "Kaduna Warehouse")
+        self.assertEqual(d["delivery_name"], "Kaduna Warehouse")
+        self.assertNotIn("warehouse_id", d)
+        self.assertFalse(Warehouse.objects.filter(
+            name="Kaduna Warehouse").exists(),
             list(Warehouse.objects.values()))
         # Pending: goods remain in finished-store stock.
         self.assertEqual(FinishedStoreStock.objects.get(
@@ -564,7 +568,8 @@ class HandoverWorkflowTests(TestCase):
                       {"material_type": "maize", "product_size": "10kg",
                        "qty_sold": 2, "unit_price": "9999",
                        "buyer_name": "Walk-in", "amount_paid": "10000",
-                       "payment_method": "transfer"})
+                       "payment_method": "transfer",
+                       "payment_status": "partial"})
         self.assertEqual(r.status_code, 201, r.content)
         d = r.json()["data"]
         self.assertEqual(d["unit_price"], "7500.00")
@@ -580,7 +585,8 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "maize", "qty_sold": 1,
                        "buyer_name": "Cash Buyer", "amount_paid": "7500",
-                       "payment_method": "cash"})
+                       "payment_method": "cash",
+                       "payment_status": "full"})
         d = r.json()["data"]
         self.assertEqual(d["payment_status"], "full")
         self.assertEqual(d["balance"], "0.00")
@@ -589,6 +595,8 @@ class HandoverWorkflowTests(TestCase):
         self.assertEqual(r.json()["data"]["unit_price"], "7500.00")
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "wheat", "qty_sold": 1,
+                       "amount_paid": "0", "payment_method": "cash",
+                       "payment_status": "partial",
                        "buyer_name": "No Price"})
         self.assertEqual(r.status_code, 422, r.content)
         self.assertEqual(r.json()["code"], "direct_price_not_set")

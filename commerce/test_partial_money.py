@@ -15,6 +15,8 @@ class PartialMoneyReceiptTests(TestCase):
         self.sm=User(username='partial_sm',full_name='Test sales',role='sales_manager',status='active');self.sm.set_password('fictional-test-password-837!');self.sm.save()
         self.gm=User(username='partial_gm',full_name='Test gm',role='manager',status='active');self.gm.set_password('fictional-test-password-837!');self.gm.save()
         self.other=User(username='partial_other',full_name='Other gm',role='manager',status='active');self.other.save()
+        from api_v1.models import OpeningBalance
+        OpeningBalance.objects.create(staff_id=self.sm.pk,balance_type='money',quantity=1000,delta=1000,entered_by_id=self.sm.pk)
         self.h=report_money_handover(actor=self.sm,recipient_id=self.gm.pk,key=uuid4(),date=timezone.localdate(),method='cash',amount='100')
     def receive(self,amount,**kw):
         values=dict(handover_id=self.h.pk,actor=self.gm,key=uuid4(),amount=amount,note='');values.update(kw)

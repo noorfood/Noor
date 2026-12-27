@@ -25,13 +25,13 @@
 {% endif %}
 </section>
 
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">DELIVERIES</span><h2>Deliveries per warehouse — {{ deliveries_total }} sacks</h2></div><a class="button button-secondary" href="{% url 'finished_store:deliveries_report' %}">Open deliveries report</a></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">DELIVERIES</span><h2>Deliveries per warehouse — {{ deliveries_total }} packs</h2></div><a class="button button-secondary" href="{% url 'finished_store:deliveries_report' %}">Open deliveries report</a></div>
 {% if per_warehouse %}
 <div class="table-scroll"><table>
-<thead><tr><th>Warehouse</th><th class="number">Deliveries</th><th class="number">Sacks</th></tr></thead>
+<thead><tr><th>Warehouse</th><th class="number">Deliveries</th><th class="number">Packs</th></tr></thead>
 <tbody>
 {% for row in per_warehouse %}
-<tr><td><strong>{{ row.warehouse__name }}</strong></td><td class="number">{{ row.count }}</td><td class="number">{{ row.qty }}</td></tr>
+<tr><td><strong>{{ row.warehouse_name }}</strong></td><td class="number">{{ row.count }}</td><td class="number">{{ row.qty }}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% else %}
@@ -50,7 +50,7 @@
 <p class="panel-intro">What staff sold, milled, packaged and received this week. Only staff with work recorded this week are listed.</p>
 {% if performance %}
 <div class="table-scroll"><table>
-<thead><tr><th>Staff</th><th class="number">Sales</th><th class="number">Cash received (₦)</th><th class="number">Bags milled</th><th class="number">Sacks packaged</th><th class="number">Raw bags received</th><th class="number">Deliveries</th></tr></thead>
+<thead><tr><th>Staff</th><th class="number">Sales</th><th class="number">Cash received (₦)</th><th class="number">Bags milled</th><th class="number">Packs packaged</th><th class="number">Raw bags received</th><th class="number">Deliveries</th></tr></thead>
 <tbody>
 {% for p in performance %}
 <tr>
@@ -60,7 +60,7 @@
 <td class="number">{% if p.milled %}{{ p.milled }}{% else %}—{% endif %}</td>
 <td class="number">{% if p.packaged %}{{ p.packaged }}{% else %}—{% endif %}</td>
 <td class="number">{% if p.raw_received %}{{ p.raw_received }}{% else %}—{% endif %}</td>
-<td class="number">{% if p.deliveries_count %}{{ p.deliveries_count }} · {{ p.deliveries_qty }} sacks{% else %}—{% endif %}</td>
+<td class="number">{% if p.deliveries_count %}{{ p.deliveries_count }} · {{ p.deliveries_qty }} packs{% else %}—{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody></table></div>

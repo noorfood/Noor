@@ -13,10 +13,10 @@
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Raw maize</span></div><span class="metric-value">{{ dirty_maize }}</span><span class="metric-label">Bags on hand</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Clean maize</span></div><span class="metric-value">{{ clean_maize }}</span><span class="metric-label">Bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Finished maize</span></div><span class="metric-value">{{ fg_maize }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Finished maize</span></div><span class="metric-value">{{ fg_maize }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Raw wheat</span></div><span class="metric-value">{{ dirty_wheat }}</span><span class="metric-label">Bags on hand</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Clean wheat</span></div><span class="metric-value">{{ clean_wheat }}</span><span class="metric-label">Bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Finished wheat</span></div><span class="metric-value">{{ fg_wheat }}</span><span class="metric-label">Sacks</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Finished wheat</span></div><span class="metric-value">{{ fg_wheat }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, maize</span></div><span class="metric-value">₦{{ inv_maize.total_value|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, wheat</span></div><span class="metric-value">₦{{ inv_wheat.total_value|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Total inventory value</span></div><span class="metric-value">₦{{ total_inventory_value|floatformat:0 }}</span></div>
@@ -31,10 +31,10 @@
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES PERSONS</span><h2>Top sales persons</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Name</th><th>Channel</th><th class="number">Issued</th><th class="number">Sold</th><th class="number">Sold %</th></tr></thead>
+<thead><tr><th>Name</th><th>Team member type</th><th class="number">Issued</th><th class="number">Sold</th><th class="number">Sold %</th></tr></thead>
 <tbody>
 {% for sp in top_sps %}
-<tr><td><strong>{{ sp.name }}</strong></td><td>{{ sp.channel }}</td><td class="number">{{ sp.issued }}</td><td class="number">{{ sp.sold }}</td><td class="number">{{ sp.pct }}</td></tr>
+<tr><td><strong>{{ sp.name }}</strong></td><td>{{ sp.get_channel_display }}</td><td class="number">{{ sp.issued }}</td><td class="number">{{ sp.sold }}</td><td class="number">{{ sp.pct }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No sales person records.</td></tr>
 {% endfor %}

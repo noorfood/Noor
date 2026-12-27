@@ -5,12 +5,12 @@
 <p>Recorded by {{ sale.recorded_by.full_name }} on {{ sale.created_at|date:"d M Y, H:i" }}.</p>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALE</span><h2>Sale details</h2></div><div><span>Receipt no. #{{ sale.pk }}</span></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sales person</span></div><span class="metric-value">{{ sale.display_person }}</span><span class="metric-label">{{ sale.get_channel_display }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sale date</span></div><span class="metric-value">{{ sale.date|date:"d M Y" }}</span><span class="metric-label">{{ sale.get_status_display }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Product</span></div><span class="metric-value">{{ sale.get_material_type_display }} {{ sale.product_size }}</span><span class="metric-label">{{ sale.qty_sold }} sold</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sales person</span></div><span class="metric-value">{{ sale.display_person }}</span><span class="metric-label">{% if sale.channel == 'company' %}Company direct sale{% elif sale.channel == 'sales_manager' %}Sales manager{% elif sale.channel == 'promoter' %}Sales promoter{% elif sale.channel == 'driver' %}Vehicle driver{% else %}{{ sale.get_channel_display }}{% endif %}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sale date</span></div><span class="metric-value">{{ sale.date|date:"d M Y" }}</span><span class="metric-label">{% if sale.status == 'pending' %}Goods not yet given{% elif sale.status == 'issued' %}Goods given{% elif sale.status == 'paid' %}Fully paid{% elif sale.status == 'partial' %}Part paid{% else %}{{ sale.get_status_display }}{% endif %}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Product</span></div><span class="metric-value">{{ sale.get_material_type_display }} {% if sale.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</span><span class="metric-label">{{ sale.qty_sold }} sold</span></div>
 </div>
 <div class="record-list">
-<div class="record-row"><span>Unit price</span><strong>₦{{ sale.unit_price|floatformat:0 }}</strong></div>
+<div class="record-row"><span>Price per pack</span><strong>₦{{ sale.unit_price|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Total value</span><strong>₦{{ sale.total_value|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Commission ({{ sale.commission_pct }}%)</span><strong>₦{{ sale.commission_amount|floatformat:0 }}</strong></div>
 <div class="record-row"><span>Net payable</span><strong>₦{{ sale.net_payable|floatformat:0 }}</strong></div>

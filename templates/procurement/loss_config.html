@@ -1,7 +1,7 @@
 {% extends 'rebuild/base.html' %}
-{% block title %}Cleaning Loss Configuration — Noor Foods{% endblock %}{% block nav_receive %}active{% endblock %}{% block breadcrumb %}Cleaning Loss Configuration{% endblock %}
+{% block title %}Cleaning loss limits — Noor Foods{% endblock %}{% block nav_receive %}active{% endblock %}{% block breadcrumb %}Cleaning loss limits{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">RAW MATERIALS</div><h1>Cleaning loss configuration</h1></div><div><a class="button button-secondary" href="{% url 'procurement:dashboard' %}">Back to dashboard</a></div></div>
+<div class="page-heading"><div><div class="eyebrow">RAW MATERIALS</div><h1>Cleaning loss limits</h1></div><div><a class="button button-secondary" href="{% url 'procurement:dashboard' %}">Back to dashboard</a></div></div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">ACTIVE</span><h2>Active limits</h2></div></div>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize max loss</span></div><span class="metric-value">{% if active.maize %}{{ active.maize }}%{% else %}—{% endif %}</span></div>
@@ -25,7 +25,7 @@
 <tbody>
 {% for rule in configs %}
 <tr>
-<td><span class="status-pill">{{ rule.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ rule.get_material_type_display }}</span></td>
 <td class="number">{{ rule.max_loss_pct }}</td>
 <td>{{ rule.effective_from }}</td>
 <td>{{ rule.created_by.full_name }}</td>

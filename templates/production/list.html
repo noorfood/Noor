@@ -3,8 +3,8 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Production records</h1></div><div>
 {% if current_user.is_production_officer %}
-<a class="button button-primary" href="{% url 'production:record_milling' %}">Record milling</a>
-<a class="button button-primary" href="{% url 'production:record_packaging' %}">Record packaging</a>
+<a class="button button-primary" href="{% url 'operations:milling' %}">Record milling</a>
+<a class="button button-primary" href="{% url 'operations:packaging' %}">Record packaging</a>
 {% endif %}
 <a class="button button-secondary" href="{% url 'production:dashboard' %}">Back to dashboard</a>
 </div></div>
@@ -18,7 +18,7 @@
 <option value="maize" {% if f_material == "maize" %}selected{% endif %}>Maize</option>
 <option value="wheat" {% if f_material == "wheat" %}selected{% endif %}>Wheat</option>
 </select></div>
-<div class="field"><label for="id_flag">Loss flag</label><select id="id_flag" name="flag">
+<div class="field"><label for="id_flag">Loss level</label><select id="id_flag" name="flag">
 <option value="">All flags</option>
 <option value="normal" {% if f_flag == "normal" %}selected{% endif %}>Normal</option>
 <option value="warning" {% if f_flag == "warning" %}selected{% endif %}>Warning</option>
@@ -29,18 +29,18 @@
 {% include 'partials/date_toggles.html' %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MILLING</span><h2>Milling records</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Shift</th><th>Material</th><th class="number">Bags milled</th><th class="number">Powder out kg</th><th class="number">Waste %</th><th>Flag</th><th>Production officer</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Shift</th><th>Material</th><th class="number">Bags milled</th><th class="number">Flour out kg</th><th class="number">Waste %</th><th>Loss level</th><th>Production officer</th></tr></thead>
 <tbody>
 {% for m in milling_batches %}
 <tr>
 <td>{{ forloop.counter }}</td>
 <td>{{ m.date }}</td>
-<td><span class="status-pill">{{ m.shift|title }}</span></td>
-<td><span class="status-pill">{{ m.get_material_type_display|upper }}</span></td>
+<td><span class="status-pill">{{ m.get_shift_display }}</span></td>
+<td><span class="status-pill">{{ m.get_material_type_display }}</span></td>
 <td class="number">{{ m.bags_milled_new }}</td>
 <td class="number">{{ m.bulk_powder_kg|floatformat:1 }}</td>
 <td class="number">{{ m.loss_pct|floatformat:1 }}%</td>
-<td><span class="status-pill">{{ m.flag_level|upper }}</span></td>
+<td><span class="status-pill">{{ m.get_flag_level_display }}</span></td>
 <td>{{ m.production_officer.full_name }}</td>
 </tr>
 {% empty %}

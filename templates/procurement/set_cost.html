@@ -4,7 +4,7 @@
 <div class="page-heading"><div><div class="eyebrow">RAW MATERIALS</div><h1>Set purchase cost</h1></div><div><a class="button button-secondary" href="{% url 'procurement:list' %}">View records</a></div></div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">RECEIPT</span><h2>Receipt #{{ receipt.pk }}</h2></div></div>
 <div class="record-list">
-<div class="record-row"><div><strong>{{ receipt.material_type|upper }} · {{ receipt.num_bags }} bags</strong><span>{{ receipt.supplier }}</span></div></div>
+<div class="record-row"><div><strong>{{ receipt.get_material_type_display }} · {{ receipt.num_bags }} bags</strong><span>{{ receipt.supplier }}</span></div></div>
 </div></section>
 <section class="panel form-panel"><div class="form-heading"><h2>Purchase cost</h2></div>
 <form method="post" novalidate>{% csrf_token %}

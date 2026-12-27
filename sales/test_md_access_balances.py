@@ -42,7 +42,6 @@ class MdReadAccessTests(TestCase):
         for url_name in ('procurement:dashboard', 'procurement:receive',
                          'procurement:issue', 'finished_store:issue',
                          'finished_store:record_delivery',
-                         'sales:record_bran_sale',
                          'sales:record_bran_receipt'):
             resp = self.client_md.get(reverse(url_name))
             self.assertEqual(resp.status_code, 200, url_name)
@@ -53,10 +52,6 @@ class MdReadAccessTests(TestCase):
                                    'issued_to': 'Test', 'date': '2026-11-06'}),
             ('finished_store:issue', {'material_type': 'maize',
                                          'qty_sacks': '1', 'date': '2026-11-06'}),
-            ('sales:record_bran_sale', {'date': '2026-11-06',
-                                        'material_type': 'maize', 'qty': '1',
-                                        'buyer_name': 'MD test',
-                                        'amount_paid': '1000'}),
             ('sales:record_bran_receipt', {'date': '2026-11-06',
                                            'material_type': 'maize',
                                            'qty': '1'}),
@@ -78,36 +73,34 @@ class MdReadAccessTests(TestCase):
             self.assertEqual(resp.status_code, 403, url_name)
 
     def test_bran_receipt_sale_and_balance(self):
-        # No receipts yet: the balance is zero and a sale is refused.
-        self.assertEqual(get_bran_balance('maize'), 0)
+        # Bran is recorded by raw store and confirmed by GM on the
+        # operations bran screen; the legacy direct route only
+        # redirects there and completes nothing by itself.
         resp = self.client_raw.post(reverse('sales:record_bran_sale'), {
             'date': '2026-11-06', 'material_type': 'maize', 'qty': '1',
             'buyer_name': 'Buyer One', 'amount_paid': '5000'})
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'Not enough bran')
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.url, reverse('operations:bran_home'))
         self.assertEqual(BrandSale.objects.count(), 0)
-
-        # A receipt makes the balance real.
         resp = self.client_raw.post(reverse('sales:record_bran_receipt'), {
             'date': '2026-11-06', 'material_type': 'maize', 'qty': '10'})
         self.assertEqual(resp.status_code, 302)
         self.assertEqual(get_bran_balance('maize'), 10)
-
-        # A sale within the balance reduces it, and the message says so.
-        resp = self.client_raw.post(reverse('sales:record_bran_sale'), {
-            'date': '2026-11-06', 'material_type': 'maize', 'qty': '6',
-            'buyer_name': 'Buyer One', 'amount_paid': '30000'},
-            follow=True)
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'Maize bran on hand now: 4 sacks')
-        self.assertEqual(get_bran_balance('maize'), 4)
-
-        # A sale above the balance is refused and records nothing.
-        resp = self.client_raw.post(reverse('sales:record_bran_sale'), {
-            'date': '2026-11-06', 'material_type': 'maize', 'qty': '5',
-            'buyer_name': 'Buyer Two', 'amount_paid': '25000'})
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'Not enough bran')
+        resp = self.client_raw.post(reverse('operations:bran_home'), {
+            'action': 'record', 'material': 'maize',
+            'customer_name': 'Buyer One', 'customer_phone': '0800',
+            'bags': '6', 'note': ''})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(BrandSale.objects.count(), 0)
+        from api_v1.models import BranCollection
+        collection = BranCollection.objects.get()
+        client_gm = Client()
+        login(client_gm, 'gm')
+        resp = client_gm.post(reverse('operations:bran_home'), {
+            'action': 'confirm', 'collection_id': collection.pk,
+            'amount_paid': '30000', 'payment_status': 'full',
+            'payment_method': 'cash'})
+        self.assertEqual(resp.status_code, 302)
         self.assertEqual(BrandSale.objects.count(), 1)
         self.assertEqual(get_bran_balance('maize'), 4)
 

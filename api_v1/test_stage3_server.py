@@ -111,8 +111,8 @@ class Stage3Tests(TestCase):
         self.assertIn(r.status_code, (200, 201), r.content)
         rows = Notification.objects.filter(
             kind="cleaning_count_difference")
-        self.assertEqual(sorted(x.user_id for x in rows),
-                         sorted([self.gm.pk, self.md.pk]))
+        # Final shortfall is critical: MD only, never both.
+        self.assertEqual(sorted(x.user_id for x in rows), [self.md.pk])
         self.assertEqual(Notification.objects.filter(
             kind="needs_review",
             reference__contains="cleaning").count(), 0)

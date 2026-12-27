@@ -11,9 +11,9 @@
 {% if current_user.role == 'sales_manager' %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MY WORK</span><h2>What I do</h2></div><a class="button button-secondary" href="{% url 'sales:sm_report' %}">My report</a></div>
 <div class="quick-links">
-<a href="{% url 'commerce:create' %}"><span>Record a sale — sell sacks and record the buyer</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'commerce:create' %}"><span>Record a sale — sell packs and record the buyer</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:record_sm_payment' %}"><span>Record payment to company — send money in, GM confirms</span><span aria-hidden="true">→</span></a>
-<a href="{% url 'sales:record_distribution' %}"><span>Give goods to team — hand sacks to a salesperson</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'sales:record_distribution' %}"><span>Give goods to team — hand packs to a salesperson</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:record_sales_result' %}"><span>Record team sales — what the team sold and returned</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:list_collections' %}"><span>My collections — bags received from the store</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'sales:sp_performance' %}"><span>Team performance — who sold how much</span><span aria-hidden="true">→</span></a>
@@ -22,7 +22,7 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags with me</span></div><span class="metric-value">{{ maize_holding }} bags</span><span class="metric-label">Current stock in hand</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags with me</span></div><span class="metric-value">{{ wheat_holding }} bags</span><span class="metric-label">Current stock in hand</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Money to send to the company</span></div><span class="metric-value">₦{{ money_outstanding|floatformat:0 }}</span></div>
-{% if pending_count > 0 %}<div class="metric-card"><div class="metric-top"><span class="metric-label">Bags waiting for confirmation</span></div><span class="metric-value">{{ pending_count }}</span></div>{% endif %}
+{% if pending_count > 0 %}<div class="metric-card"><div class="metric-top"><span class="metric-label">Bags waiting for you</span></div><span class="metric-value">{{ pending_count }}</span></div>{% endif %}
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MONEY</span><h2>Money collected and sent</h2></div><a class="button button-secondary" href="{% url 'sales:sm_report' %}">My report</a></div>
 <div class="table-scroll"><table>
@@ -30,21 +30,21 @@
 <tbody>
 <tr><td class="cell-main"><strong>Money collected from the team</strong></td><td class="number">{{ money_from_team|floatformat:0 }}</td></tr>
 <tr><td class="cell-main"><strong>Money sent and confirmed</strong><span>Confirmed by the GM</span></td><td class="number">{{ money_paid|floatformat:0 }}</td></tr>
-<tr><td><strong>Money sent, waiting for GM confirmation</strong></td><td class="number">{{ money_pending|floatformat:0 }}</td></tr>
+<tr><td><strong>Money sent, pending GM confirmation</strong></td><td class="number">{{ money_pending|floatformat:0 }}</td></tr>
 <tr><td class="cell-main"><strong>Cash in hand from sales</strong><span>Not yet sent</span></td><td class="number">{{ cash_in_hand|floatformat:0 }}</td></tr>
 <tr><td><strong>Money still to send to the company</strong></td><td class="number"><strong>{{ money_outstanding|floatformat:0 }}</strong></td></tr>
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">COLLECTIONS</span><h2>Recent bags received from store</h2></div><a class="button button-secondary" href="{% url 'sales:list_collections' %}">View all</a></div>
 <div class="record-list">
 {% for c in recent_collections %}
-<div class="record-row"><div><strong>{{ c.material_type|upper }} — {{ c.qty_sacks }} bags</strong><span>{{ c.date }} · Recorded by {{ c.store_officer.full_name }}</span></div><div>{% if c.status == 'pending' %}<span class="status-pill">Waiting for confirmation</span> <a class="button button-primary" href="{% url 'sales:acknowledge_collection' c.pk %}">Confirm</a>{% elif c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% if c.total_value and show_money %} <strong>₦{{ c.total_value|floatformat:0 }}</strong>{% endif %}{% else %}<span class="status-pill">Rejected</span>{% endif %}</div></div>
+<div class="record-row"><div><strong>{{ c.get_material_type_display }} — {{ c.qty_sacks }} bags</strong><span>{{ c.date }} · Recorded by {{ c.store_officer.full_name }}</span></div><div>{% if c.status == 'pending' %}<span class="status-pill">Waiting</span> <a class="button button-primary" href="{% url 'sales:acknowledge_collection' c.pk %}">Accept</a>{% elif c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% if c.total_value and show_money %} <strong>₦{{ c.total_value|floatformat:0 }}</strong>{% endif %}{% else %}<span class="status-pill">Rejected</span>{% endif %}</div></div>
 {% empty %}<div class="simple-empty">No recent collections for this period.</div>{% endfor %}
 </div></section>
 {% if recent_sales %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES</span><h2>Recent sales I reported</h2></div><a class="button button-secondary" href="{% url 'commerce:home' %}">All sales</a></div>
 <div class="record-list">
 {% for s in recent_sales %}
-<a class="record-row record-link" href="{% url 'commerce:detail' s.pk %}"><div><strong>{{ s.material|upper }} — {{ s.packs }} packs</strong><span>{{ s.date }} · {{ s.buyer|default:"No buyer recorded" }}</span></div><div><strong>₦{{ s.total|floatformat:0 }}</strong></div></a>
+<a class="record-row record-link" href="{% url 'commerce:detail' s.pk %}"><div><strong>{{ s.get_material_display }} — {{ s.packs }} packs</strong><span>{{ s.date }} · {{ s.buyer|default:"No buyer recorded" }}</span></div><div><strong>₦{{ s.total|floatformat:0 }}</strong></div></a>
 {% endfor %}
 </div></section>
 {% endif %}
@@ -52,7 +52,7 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Money I sent to the company</h2></div><a class="button button-secondary" href="{% url 'sales:list_sm_payments' %}">All payments</a></div>
 <div class="record-list">
 {% for p in recent_payments %}
-<div class="record-row"><div><strong>₦{{ p.total|floatformat:0 }}</strong><span>{{ p.date }}</span></div><div>{% if p.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif p.status == 'pending_gm' %}<span class="status-pill">Waiting for GM</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</div></div>
+<div class="record-row"><div><strong>₦{{ p.total|floatformat:0 }}</strong><span>{{ p.date }}</span></div><div>{% if p.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif p.status == 'pending_gm' %}<span class="status-pill">Pending</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</div></div>
 {% endfor %}
 </div></section>
 {% endif %}
@@ -63,19 +63,19 @@
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MANAGERS</span><h2>Who has what</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Sales manager</th><th class="number">Maize (bags)</th><th class="number">Wheat (bags)</th>{% if show_money %}<th class="number">Money owed</th>{% endif %}<th class="number">Pending</th><th></th></tr></thead>
+<thead><tr><th>S/N</th><th>Sales manager</th><th class="number">Maize (bags)</th><th class="number">Wheat (bags)</th>{% if show_money %}<th class="number">Money owed (₦)</th>{% endif %}<th class="number">Collections waiting</th><th></th></tr></thead>
 <tbody>
 {% for row in sm_summaries %}
 <tr><td>{{ forloop.counter }}</td><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding }}</td><td class="number">{{ row.wheat_holding }}</td>{% if show_money %}<td class="number"><strong>₦{{ row.money_outstanding|floatformat:0 }}</strong></td>{% endif %}<td class="number">{% if row.pending_count > 0 %}<span class="status-pill">{{ row.pending_count }}</span>{% else %}0{% endif %}</td><td><a class="button button-secondary" href="{% url 'sales:sm_report' %}?sm={{ row.sm.pk }}">Report</a></td></tr>
 {% empty %}<tr><td colspan="7" class="empty-state">No active sales managers found.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% if pending_payments %}
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Money waiting to be confirmed</h2></div><a class="button button-secondary" href="{% url 'sales:list_sm_payments' %}">View all</a></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Money waiting for you to confirm</h2></div><a class="button button-secondary" href="{% url 'sales:list_sm_payments' %}">View all</a></div>
 <div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Sales manager</th><th class="number">Total</th><th>Status</th><th>Action</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Sales manager</th><th class="number">Total (₦)</th><th>Status</th><th>Action</th></tr></thead>
 <tbody>
 {% for p in pending_payments %}
-<tr><td>{{ forloop.counter }}</td><td>{{ p.date }}</td><td>{{ p.sales_manager.full_name }}</td><td class="number">₦{{ p.total|floatformat:0 }}</td><td><span class="status-pill">Pending</span></td><td><a class="button button-primary" href="{% url 'sales:confirm_sm_payment' p.pk %}">Confirm</a></td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ p.date }}</td><td>{{ p.sales_manager.full_name }}</td><td class="number">₦{{ p.total|floatformat:0 }}</td><td><span class="status-pill">Waiting</span></td><td><a class="button button-primary" href="{% url 'sales:confirm_sm_payment' p.pk %}">Confirm</a></td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}
@@ -85,7 +85,7 @@
 <thead><tr><th>S/N</th><th>Date</th><th>Sales manager</th><th>Material</th><th class="number">Qty</th><th>Status</th></tr></thead>
 <tbody>
 {% for c in recent_collections %}
-<tr><td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td>{{ c.sales_manager.full_name }}</td><td><strong>{{ c.material_type|upper }}</strong></td><td class="number">{{ c.qty_sacks }}</td><td>{% if c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% elif c.status == 'pending' %}<span class="status-pill">Pending</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td>{{ c.sales_manager.full_name }}</td><td><strong>{{ c.get_material_type_display }}</strong></td><td class="number">{{ c.qty_sacks }}</td><td>{% if c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% elif c.status == 'pending' %}<span class="status-pill">Pending</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}

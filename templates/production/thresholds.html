@@ -22,7 +22,7 @@
 <tbody>
 {% for thresh in thresholds %}
 <tr>
-<td><span class="status-pill">{{ thresh.material_type|upper }}</span></td>
+<td><span class="status-pill">{{ thresh.get_material_type_display }}</span></td>
 <td class="number">{{ thresh.normal_max_loss_pct }}</td>
 <td class="number">{{ thresh.warning_max_loss_pct }}</td>
 <td class="number">{{ thresh.expected_loss_pct }}</td>

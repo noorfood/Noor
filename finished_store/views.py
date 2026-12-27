@@ -102,7 +102,7 @@ def acknowledge_receipt(request, receipt_id):
                        f'Accepted FG Receipt #{receipt.pk}: {receipt.qty_received} × {receipt.product_size} | {receipt.packaging_ref}',
                        'FinishedGoodsReceipt', receipt.pk)
             balance_now = _fg_balance(receipt.material_type, receipt.product_size)
-            messages.success(request, f'Receipt #{receipt.pk} accepted. {receipt.qty_received} × {receipt.product_size} added to store. Finished store {receipt.material_type} {receipt.product_size} balance now: {balance_now} sacks.')
+            messages.success(request, f'Receipt #{receipt.pk} accepted. {receipt.qty_received} packs added to store. Finished store {receipt.material_type} balance now: {balance_now} packs.')
 
         elif action == 'reject':
             if not note:
@@ -142,7 +142,7 @@ def issue_fg(request):
             else:
                 balance = _fg_balance(material_type, product_size)
                 if qty_issued > balance:
-                    error = f'Insufficient stock. Current {material_type.upper()} {product_size} balance: {balance} units.'
+                    error = f'Not enough stock. Current {material_type.title()} balance: {balance} packs.'
                 else:
                     approver = get_object_or_404(User, pk=approver_id)
                     issuance = FinishedGoodsIssuance.objects.create(
@@ -159,9 +159,9 @@ def issue_fg(request):
                         is_locked=False,  # Unlock so GM can edit if needed
                     )
                     log_action(request, user, 'finished_store', 'INITIATE_ISSUE_FG',
-                               f'Initiated issuance of {qty_issued} × {product_size} to Company | Handshake Pending',
+                               f'Sent {qty_issued} packs to company | Pending',
                                'FinishedGoodsIssuance', issuance.pk)
-                    messages.info(request, f'Company Handover #{issuance.pk} initiated. Awaiting approval from {approver.full_name}. Finished store {material_type} 10kg balance is still {balance} sacks — stock deducts only when the approver confirms.')
+                    messages.info(request, f'Company handover #{issuance.pk} recorded. Pending — waiting for {approver.full_name} to accept. Finished store {material_type} balance is still {balance} packs — stock deducts only when they accept.')
                     return redirect('finished_store:list')
         except Exception as e:
             error = f'Error: {str(e)}'
@@ -213,8 +213,8 @@ def create_sm_collection(request):
             else:
                 balance = _fg_balance(material_type, '10kg')
                 if qty_sacks > balance:
-                    error = (f'Insufficient stock. Current {material_type.upper()} 10kg balance: '
-                             f'{balance} sacks. Requested: {qty_sacks}.')
+                    error = (f'Not enough stock. Current {material_type.title()} balance: '
+                             f'{balance} packs. Requested: {qty_sacks}.')
                 else:
                     sm = get_object_or_404(User, pk=sm_id, role='sales_manager')
 
@@ -242,23 +242,23 @@ def create_sm_collection(request):
                         channel='sales_manager',
                         issued_by=user,
                         sm_collection=collection,
-                        notes=f'SM Collection #{collection.pk} — pending SM acknowledgement',
+                        notes=f'Sales manager collection #{collection.pk} — pending',
                         status='pending',
                         is_locked=True,
                     )
 
                     log_action(
                         request, user, 'finished_store', 'CREATE_SM_COLLECTION',
-                        f'Store recorded {qty_sacks} × {material_type} sacks for '
-                        f'{sm.full_name} | Pending SM acknowledgement',
+                        f'Store recorded {qty_sacks} × {material_type} packs for '
+                        f'{sm.full_name} | Pending',
                         'SalesManagerCollection', collection.pk
                     )
                     messages.success(
                         request,
                         f'Collection #{collection.pk} recorded for {sm.full_name}. '
-                        f'{qty_sacks} {material_type.upper()} sacks — awaiting SM acknowledgement.'
-                        + (f' Price: ₦{price:,.0f}/sack (Total ₦{float(price) * qty_sacks:,.0f})' if price else
-                           ' (No price configured — please ask MD to set a price for sales_manager channel.)')
+                        f'{qty_sacks} {material_type.title()} packs — pending, waiting for the sales manager to accept.'
+                        + (f' Price: ₦{price:,.0f} per pack (Total ₦{float(price) * qty_sacks:,.0f})' if price else
+                           ' (No price set — please ask the MD to set the sales manager price.)')
                     )
                     return redirect('finished_store:list')
 
@@ -293,7 +293,7 @@ def acknowledge_return(request, return_id):
             ret.status = 'accepted'
             ret.received_by = user
             ret.save()
-            log_action(request, user, 'finished_store', 'ACCEPT_RETURN', f'Accepted {ret.qty_returned} {ret.product_size} sacks from {ret.returned_by.full_name}', 'FinishedGoodsReturn', ret.pk)
+            log_action(request, user, 'finished_store', 'ACCEPT_RETURN', f'Accepted {ret.qty_returned} packs from {ret.returned_by.full_name}', 'FinishedGoodsReturn', ret.pk)
             messages.success(request, f'Return #{ret.pk} accepted. Stock added to Finished Goods store.')
         elif action == 'reject':
             if not note:
@@ -303,8 +303,8 @@ def acknowledge_return(request, return_id):
             ret.rejection_note = note
             ret.received_by = user
             ret.save()
-            log_action(request, user, 'finished_store', 'REJECT_RETURN', f'Rejected {ret.qty_returned} {ret.product_size} sacks. Note: {note}', 'FinishedGoodsReturn', ret.pk)
-            messages.warning(request, f'Return #{ret.pk} rejected. Sacks bounce back to Sales.')
+            log_action(request, user, 'finished_store', 'REJECT_RETURN', f'Rejected {ret.qty_returned} packs. Note: {note}', 'FinishedGoodsReturn', ret.pk)
+            messages.warning(request, f'Return #{ret.pk} rejected. Packs go back to Sales.')
 
     return redirect('finished_store:list')
 
@@ -353,7 +353,7 @@ def acknowledge_issuance(request, issuance_id):
                     action='open_sack',
                     pieces_changed=issuance.qty_issued * 10,
                     recorded_by=user,
-                    notes=f"Auto-credit from opening {issuance.qty_issued} sacks (Issuance #{issuance.pk})"
+                    notes=f"Auto-credit from opening {issuance.qty_issued} packs (handover #{issuance.pk})"
                 )
             
             issuance.issued_by = user  # Update to the actual physical issuer
@@ -363,7 +363,7 @@ def acknowledge_issuance(request, issuance_id):
                 f'Issued {issuance.qty_issued} {issuance.product_size} (Sale #{issuance.sales_record_id})', 
                 'FinishedGoodsIssuance', issuance.pk
             )
-            messages.success(request, f'Issuance #{issuance.pk} accepted. Goods handed over successfully.')
+            messages.success(request, f'Handover #{issuance.pk} accepted. Goods handed over.')
             
     return redirect('finished_store:list')
 
@@ -432,39 +432,10 @@ def list_records(request):
 
 @role_required('store_officer', 'manager', 'md')
 def warehouses(request):
-    """Manageable list of warehouses. FG officer and MD can add or
-    deactivate; GM and MD see it read-only."""
-    user = get_current_user(request)
-    error = None
-    if request.method == 'POST':
-        if user.role not in ('store_officer', 'md'):
-            return redirect('finished_store:warehouses')
-        action = request.POST.get('action')
-        if action == 'add':
-            name = request.POST.get('name', '').strip()
-            state = request.POST.get('state', '').strip()
-            if not name:
-                error = 'Warehouse name is required.'
-            elif Warehouse.objects.filter(name__iexact=name).exists():
-                error = f'A warehouse called "{name}" already exists.'
-            else:
-                w = Warehouse.objects.create(name=name, state=state, created_by=user)
-                log_action(request, user, 'finished_store', 'ADD_WAREHOUSE',
-                           f'Added warehouse: {name}', 'Warehouse', w.pk)
-                messages.success(request, f'Warehouse "{name}" added.')
-                return redirect('finished_store:warehouses')
-        elif action == 'toggle':
-            w = get_object_or_404(Warehouse, pk=request.POST.get('warehouse_id'))
-            w.is_active = not w.is_active
-            w.save(update_fields=['is_active'])
-            log_action(request, user, 'finished_store', 'TOGGLE_WAREHOUSE',
-                       f'{"Activated" if w.is_active else "Deactivated"} warehouse: {w.name}',
-                       'Warehouse', w.pk)
-            return redirect('finished_store:warehouses')
-    return render(request, 'finished_store/warehouses.html', {
-        'current_user': user, 'error': error,
-        'warehouses': Warehouse.objects.all().order_by('name'),
-    })
+    """Warehouse picker/Add/Manage UI removed (owner 2026-12-26):
+    deliveries type the warehouse name and state. Old links land on
+    the deliveries report."""
+    return redirect('finished_store:deliveries_report')
 
 
 @role_required('store_officer', md_read='finished store officer')
@@ -483,18 +454,32 @@ def record_delivery(request):
     error = None
     if request.method == 'POST':
         try:
-            warehouse_id = request.POST.get('warehouse')
-            delivery_name = request.POST.get('delivery_name', '').strip()
-            supply_to = request.POST.get('supply_to', '').strip()
-            supply_to_phone = request.POST.get('supply_to_phone', '').strip()
+            # Typed warehouse name/state: no picker, no Warehouse
+            # record required or created.
+            warehouse_name = request.POST.get('warehouse_name', '').strip()
+            state = request.POST.get('state', '').strip()
+            driver_name = request.POST.get('driver_name', '').strip()
+            driver_phone = request.POST.get('driver_phone', '').strip()
+            delivery_name = request.POST.get('delivery_name', '').strip() \
+                or warehouse_name or state or 'Warehouse delivery'
+            supply_to = request.POST.get('supply_to', '').strip() \
+                or request.POST.get('receiver_name', '').strip()
+            supply_to_phone = request.POST.get('supply_to_phone', '').strip() \
+                or request.POST.get('receiver_phone', '').strip()
             quantity = int(request.POST.get('quantity', 0))
             material_type = request.POST.get('material_type', 'maize')
             notes = request.POST.get('notes', '').strip()
-            warehouse = Warehouse.objects.filter(pk=warehouse_id, is_active=True).first()
-            if not warehouse:
-                error = 'Choose an active warehouse.'
-            elif not delivery_name or not supply_to:
-                error = 'Delivery name and the name of the person receiving the goods are required.'
+            warehouse = None
+            if not warehouse_name:
+                error = 'Type the warehouse name.'
+            elif not state:
+                error = 'Type the state.'
+            elif not driver_name:
+                error = 'The driver name is required.'
+            elif not valid_phone(driver_phone):
+                error = 'Enter a valid phone number for the driver (e.g. 08031234567 or +2348031234567).'
+            elif not supply_to:
+                error = 'The name of the person receiving the goods is required.'
             elif not valid_phone(supply_to_phone):
                 error = 'Enter a valid phone number for the receiver (e.g. 08031234567 or +2348031234567).'
             elif quantity <= 0:
@@ -504,7 +489,7 @@ def record_delivery(request):
             else:
                 balance = _fg_balance(material_type, '10kg')
                 if quantity > balance:
-                    error = f'Not enough stock. Current {material_type.upper()} 10kg balance: {balance} sacks.'
+                    error = f'Not enough stock. Current {material_type.title()} balance: {balance} packs.'
                 else:
                     from django.db import transaction
                     with transaction.atomic():
@@ -522,6 +507,10 @@ def record_delivery(request):
                         )
                         delivery = WarehouseDelivery.objects.create(
                             warehouse=warehouse,
+                            warehouse_name=warehouse_name,
+                            state=state,
+                            driver_name=driver_name,
+                            driver_phone=driver_phone,
                             delivery_name=delivery_name,
                             supply_to=supply_to,
                             supply_to_phone=supply_to_phone,
@@ -534,16 +523,15 @@ def record_delivery(request):
                             notes=notes,
                         )
                     log_action(request, user, 'finished_store', 'RECORD_WAREHOUSE_DELIVERY',
-                               f'Recorded delivery "{delivery_name}": {quantity} x {material_type} 10kg to {warehouse.name} for {supply_to}',
+                               f'Recorded delivery "{delivery_name}": {quantity} x {material_type} packs to {delivery.display_warehouse_name} for {supply_to}',
                                'WarehouseDelivery', delivery.pk)
-                    messages.success(request, f'Delivery "{delivery_name}" recorded. Waiting for the receiver to confirm. Finished store {material_type} 10kg balance is still {balance} sacks — stock deducts only when the delivery is confirmed.')
+                    messages.success(request, f'Delivery "{delivery_name}" recorded. Pending — waiting for the receiver to confirm. Finished store {material_type} balance is still {balance} packs — stock deducts only when the delivery is confirmed.')
                     return redirect('finished_store:deliveries_report')
         except Exception as e:
             error = f'Error saving delivery: {e}'
     return render(request, 'finished_store/delivery_form.html', {
         'current_user': user, 'error': error,
         'today': datetime.date.today().isoformat(),
-        'warehouses': Warehouse.objects.filter(is_active=True).order_by('name'),
         'material_choices': MATERIAL_CHOICES,
         'balance_maize': _fg_balance('maize', '10kg'),
         'balance_wheat': _fg_balance('wheat', '10kg'),
@@ -562,22 +550,26 @@ def deliveries_report(request):
     f_to = request.GET.get('date_to', '')
     deliveries = WarehouseDelivery.objects.select_related('warehouse', 'recorded_by').all()
     if f_warehouse:
-        deliveries = deliveries.filter(warehouse_id=f_warehouse)
+        # Filter value is an existing warehouse id, or a typed name.
+        if str(f_warehouse).isdigit():
+            deliveries = deliveries.filter(warehouse_id=f_warehouse)
+        else:
+            deliveries = deliveries.filter(
+                warehouse_name__iexact=f_warehouse)
     if f_from:
         deliveries = deliveries.filter(date__gte=f_from)
     if f_to:
         deliveries = deliveries.filter(date__lte=f_to)
     deliveries = deliveries.order_by('-date', '-created_at')
-    per_warehouse = deliveries.values('warehouse__name').annotate(
+    per_warehouse = deliveries.values('warehouse_name').annotate(
         count=Count('id'), qty=Sum('quantity'),
-    ).order_by('warehouse__name')
+    ).order_by('warehouse_name')
     total_qty = deliveries.aggregate(t=Sum('quantity'))['t'] or 0
     return render(request, 'finished_store/deliveries_report.html', {
         'current_user': user,
         'deliveries': deliveries,
         'per_warehouse': per_warehouse,
         'total_qty': total_qty,
-        'warehouses': Warehouse.objects.filter(is_active=True).order_by('name'),
         'f_warehouse': f_warehouse, 'f_from': f_from, 'f_to': f_to,
     })
 
@@ -613,7 +605,7 @@ def confirm_delivery(request, pk):
                        f'Receiver {confirmer} confirmed delivery "{delivery.delivery_name}" ({delivery.quantity} x {delivery.material_type})',
                        'WarehouseDelivery', delivery.pk)
             balance_now = _fg_balance(delivery.material_type, delivery.product_size)
-            messages.success(request, f'Delivery "{delivery.delivery_name}" confirmed as received. Finished store {delivery.material_type} {delivery.product_size} balance now: {balance_now} sacks.')
+            messages.success(request, f'Delivery "{delivery.delivery_name}" confirmed as received. Finished store {delivery.material_type} balance now: {balance_now} packs.')
         elif action == 'difference':
             if not note:
                 messages.error(request, 'Describe the difference the receiver reported.')
@@ -636,7 +628,6 @@ def confirm_delivery(request, pk):
         'deliveries': WarehouseDelivery.objects.filter(status='pending').order_by('-date'),
         'per_warehouse': [],
         'total_qty': 0,
-        'warehouses': Warehouse.objects.filter(is_active=True).order_by('name'),
         'f_warehouse': '', 'f_from': '', 'f_to': '',
         'confirm_delivery': delivery,
     })

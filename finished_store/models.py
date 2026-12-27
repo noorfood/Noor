@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import models
 from accounts.models import User
 from procurement.models import MATERIAL_CHOICES
@@ -171,8 +172,17 @@ class WarehouseDelivery(models.Model):
         ('rejected', 'Difference reported'),
     ]
 
+    # Owner 2026-12-27: the warehouse is typed on the delivery form
+    # (warehouse_name + state); no Warehouse record is required or
+    # created for a delivery. The FK stays for deliveries recorded
+    # against an existing warehouse (older app / website select).
     warehouse = models.ForeignKey(
         Warehouse, on_delete=models.PROTECT, related_name='deliveries',
+        null=True, blank=True,
+    )
+    warehouse_name = models.CharField(
+        max_length=200, blank=True,
+        help_text='Warehouse name as typed on the delivery form',
     )
     delivery_name = models.CharField(
         max_length=200, help_text='e.g. March supply run',
@@ -210,5 +220,56 @@ class WarehouseDelivery(models.Model):
         db_table = 'finished_store_warehouse_delivery'
         ordering = ['-date', '-created_at']
 
+    @property
+    def display_warehouse_name(self):
+        """Typed name wins everywhere; FK name is the legacy fallback."""
+        if (self.warehouse_name or '').strip():
+            return self.warehouse_name.strip()
+        if self.warehouse_id:
+            try:
+                return self.warehouse.name
+            except Warehouse.DoesNotExist:
+                return ''
+        return ''
+
+    def clean(self):
+        # Owner 2026-12-26/27: warehouse name and state are typed on
+        # the form, and the driver and receiver name/phone are
+        # recorded. No name is ever filled in by the system.
+        if not (self.warehouse_name or '').strip() and not self.warehouse_id:
+            raise ValidationError('Enter the warehouse name.')
+        if not (self.state or '').strip():
+            raise ValidationError('Enter the state the warehouse is in.')
+        if not (self.driver_name or '').strip():
+            raise ValidationError("Enter the driver's name.")
+        if not (self.driver_phone or '').strip():
+            raise ValidationError("Enter the driver's phone number.")
+        if not (self.supply_to or '').strip():
+            raise ValidationError("Enter the receiver's name.")
+        if not (self.supply_to_phone or '').strip():
+            raise ValidationError("Enter the receiver's phone number.")
+        if not self.quantity or int(self.quantity) <= 0:
+            raise ValidationError('Enter the quantity sent.')
+
+    def save(self, *args, **kwargs):
+        # Keep the typed-name column filled for FK-recorded deliveries
+        # so reports/serializers can use warehouse_name alone.
+        if not (self.warehouse_name or '').strip() and self.warehouse_id:
+            name = Warehouse.objects.filter(
+                pk=self.warehouse_id).values_list('name', flat=True).first()
+            if name:
+                self.warehouse_name = name
+                update_fields = kwargs.get('update_fields')
+                if update_fields is not None and \
+                        'warehouse_name' not in update_fields:
+                    kwargs['update_fields'] = list(update_fields) + \
+                        ['warehouse_name']
+        # Validate new deliveries in full; status-only updates of
+        # historical deliveries (recorded before driver/state were
+        # required) must still save.
+        if not self.pk:
+            self.clean()
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"{self.delivery_name} → {self.warehouse.name} | {self.material_type} × {self.quantity} | {self.status}"
+        return f"{self.delivery_name} → {self.display_warehouse_name} | {self.material_type} × {self.quantity} | {self.status}"

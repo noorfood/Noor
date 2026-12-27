@@ -19,6 +19,8 @@ class ConcurrentWorkflowTests(TransactionTestCase):
         self.prod=User.objects.create(username='race_prod',full_name='Production',role='production_officer',status='active')
         self.sm=User.objects.create(username='race_sm',full_name='Sales manager',role='sales_manager',status='active')
         self.today=timezone.localdate()
+        from api_v1.models import OpeningBalance
+        OpeningBalance.objects.create(staff_id=self.sm.pk,balance_type='money',quantity=100000,delta=100000,entered_by_id=self.sm.pk)
     def race(self, first, second):
         barrier=Barrier(2)
         def run(f):
@@ -43,7 +45,7 @@ class ConcurrentWorkflowTests(TransactionTestCase):
         FinishedStoreStock.objects.create(material='maize',pack_size_kg='10',packs=7)
         def issue(actor):services.send_sales_goods(actor=actor,key=uuid4(),date=self.today,material='maize',pack_size_kg='10',packs=5,recipient=self.sm)
         self.race(lambda:issue(self.store1),lambda:issue(self.store2))
-        self.assertEqual(FinishedStoreStock.objects.get().packs,2)
+        self.assertEqual(FinishedStoreStock.objects.get().packs,7)  # pending: stays in store
         self.assertEqual(SalesGoodsHandover.objects.count(),1)
     def test_same_sales_handover_cannot_be_received_twice(self):
         FinishedStoreStock.objects.create(material='maize',pack_size_kg='10',packs=7)
@@ -56,7 +58,7 @@ class ConcurrentWorkflowTests(TransactionTestCase):
         FinishedProductionStock.objects.create(officer=self.prod,material='maize',pack_size_kg='10',packs=7)
         def issue():services.send_finished(key=uuid4(),date=self.today,material='maize',pack_size_kg='10',packs=5,recipient=self.store1,sender=self.prod)
         self.race(issue,issue)
-        self.assertEqual(FinishedProductionStock.objects.get().packs,2)
+        self.assertEqual(FinishedProductionStock.objects.get().packs,7)  # pending: stays with production
     def test_two_sales_cannot_spend_same_holding(self):
         from commerce.services import record_sale
         from commerce.models import ReportedSale

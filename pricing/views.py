@@ -101,10 +101,10 @@ def new_price(request):
                 _config_changed(user,f'pricing:price_config:{price.pk}',
                                 {'kind':'price','channel':channel,'material':material_type,'product_size':product_size})
                 log_action(request, user, 'pricing', 'SET_PRICE',
-                           f'Price: {channel}/{material_type}/{product_size} = ₦{price_per_unit} from {effective_from}. Auto-updated {updated_count} records.',
+                           f'Price set for {material_type}: ₦{price_per_unit} per pack from {effective_from}. Auto-updated {updated_count} records.',
                            'PriceConfig', price.pk)
                 
-                msg = f'Price saved: {material_type.title()} {product_size} ({channel}) → ₦{price_per_unit:,.2f} from {effective_from}.'
+                msg = f"Price saved: {material_type.title()} 10 kg pack ({'sales manager' if channel == 'sales_manager' else 'company direct sale'}) → ₦{price_per_unit:,.2f} per pack from {effective_from}."
                 if updated_count > 0:
                     msg += f' Proactively applied to {updated_count} existing transactions.'
                 messages.success(request, msg)
@@ -161,9 +161,9 @@ def new_commission(request):
                 _config_changed(user,f'pricing:commission_config:{cfg.pk}',
                                 {'kind':'commission','channel':channel,'material':material_type,'product_size':product_size})
                 log_action(request, user, 'pricing', 'SET_COMMISSION',
-                           f'Commission: {channel}/{material_type}/{product_size} = {commission_pct}% from {effective_from}',
+                           f'Commission set for {material_type}: {commission_pct}% from {effective_from}',
                            'CommissionConfig', cfg.pk)
-                messages.success(request, f'Commission saved: {commission_pct}% for {material_type.title()} {product_size} ({channel}) from {effective_from}.')
+                messages.success(request, f'Commission saved: {commission_pct}% for the sales team on {material_type.title()} 10 kg packs from {effective_from}.')
                 return redirect('pricing:commissions')
         except Exception as e:
             error = f'Error: {str(e)}'
@@ -284,9 +284,9 @@ def new_target(request):
                         payload={'target_qty':target_qty,'material':material_type,'target_type':target_type,
                                  'month':month,'week':week,'year':year})
                 log_action(request, user, 'pricing', 'SET_TARGET',
-                           f'Target: {sm.full_name} | {material_type}/{product_size} | {target_type} {week or month}/{year} = {target_qty} sacks',
+                           f'Target: {sm.full_name} | {material_type} | {target_type} {week or month}/{year} = {target_qty} packs',
                            'SalesTarget', obj.pk)
-                messages.success(request, f'Target {"updated" if not created else "set"}: {sm.full_name} → {target_qty} sacks of {material_type} {product_size} for {target_type} {week or month}/{year}.')
+                messages.success(request, f'Target {"updated" if not created else "set"}: {sm.full_name} → {target_qty} packs of {material_type.title()} (10 kg) for {target_type} {week or month}/{year}.')
                 return redirect('pricing:targets')
         except Exception as e:
             error = f'Error: {str(e)}'
@@ -407,7 +407,7 @@ def new_packaging_cost(request):
                 )
                 _config_changed(user,f'pricing:packaging_cost:{cost.pk}',{'kind':'packaging_cost'})
                 log_action(request, user, 'pricing', 'SET_PACKAGING_COST',
-                           f'Set Packaging Costs (Global): Sack=₦{cost_per_sack}, Nylon=₦{nylon_cost_per_piece}',
+                           f'Set packaging costs: per pack=₦{cost_per_sack}, nylon per pack=₦{nylon_cost_per_piece}',
                            'PackagingCostConfig', cost.pk)
 
                 # Retroactive update for produced batches
@@ -507,7 +507,7 @@ def new_labour_cost(request):
 
                 _config_changed(user,f'pricing:labour_cost:{cost.pk}',{'kind':'labour_cost'})
                 log_action(request, user, 'pricing', 'SET_LABOUR_COST',
-                           f'Set Labour Cost (Global): ₦{labour_cost_per_sack}. Auto-updated {updated_count} milling records.',
+                           f'Set labour cost per pack: ₦{labour_cost_per_sack}. Auto-updated {updated_count} milling records.',
                            'LabourCostConfig', cost.pk)
                 
                 msg = f'General labour cost updated from {effective_from}.'

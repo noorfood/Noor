@@ -3,22 +3,22 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">SALES RECORD</div><h1>Main sales record</h1></div></div>
 <section class="panel"><div class="table-scroll"><table>
-<thead><tr><th>S/N</th><th>Date</th><th>Sales person</th><th>Channel</th><th>Material and size</th><th class="number">Qty</th>{% if current_user.role == 'sales_manager' or show_money %}<th class="number">Total price (₦)</th><th class="number">Money paid (₦)</th><th class="number">Still owed (₦)</th>{% endif %}<th>Status</th><th>Actions</th></tr></thead>
+<thead><tr><th>S/N</th><th>Date</th><th>Sales person</th><th>Sold by</th><th>Material and size</th><th class="number">Qty</th>{% if current_user.role == 'sales_manager' or show_money %}<th class="number">Total price (₦)</th><th class="number">Money paid (₦)</th><th class="number">Still owed (₦)</th>{% endif %}<th>Status</th><th>Actions</th></tr></thead>
 <tbody>
 {% for sale in sales %}
 <tr>
 <td>{{ forloop.counter }}</td>
 <td><strong>{{ sale.date }}</strong></td>
 <td>{{ sale.display_person }}</td>
-<td><span class="status-pill">{{ sale.get_channel_display }}</span></td>
-<td><span class="status-pill">{{ sale.get_material_type_display|upper }}</span> <strong>{{ sale.product_size }}</strong></td>
+<td><span class="status-pill">{% if sale.channel == 'company' %}Company direct sale{% elif sale.channel == 'sales_manager' %}Sales manager{% elif sale.channel == 'promoter' %}Sales promoter{% elif sale.channel == 'driver' %}Vehicle driver{% else %}{{ sale.get_channel_display }}{% endif %}</span></td>
+<td><span class="status-pill">{{ sale.get_material_type_display }}</span> <strong>{% if sale.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</strong></td>
 <td class="number"><strong>{{ sale.qty_sold }}</strong></td>
 {% if current_user.role == 'sales_manager' or show_money %}
 <td class="number">₦{{ sale.net_payable|floatformat:0 }}</td>
 <td class="number">₦{{ sale.total_paid|floatformat:0 }}</td>
 <td class="number">{% if sale.amount_outstanding > 0 %}₦{{ sale.amount_outstanding|floatformat:0 }}{% else %}All paid{% endif %}</td>
 {% endif %}
-<td><span class="status-pill">{{ sale.get_status_display }}</span></td>
+<td><span class="status-pill">{% if sale.status == 'pending' %}Goods not yet given{% elif sale.status == 'issued' %}Goods given{% elif sale.status == 'paid' %}Fully paid{% elif sale.status == 'partial' %}Part paid{% else %}{{ sale.get_status_display }}{% endif %}</span></td>
 <td><a class="button button-secondary" href="{% url 'sales:receipt' sale.pk %}">Receipt</a>{% if sale.amount_outstanding > 0 and current_user.role == 'sales_manager' %} <a class="button button-primary" href="{% url 'sales:record_payment' sale.pk %}">Pay</a>{% endif %}</td>
 </tr>
 {% empty %}

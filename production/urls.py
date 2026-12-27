@@ -10,7 +10,7 @@ urlpatterns = [
     path('list/', views.list_batches, name='list'),
     path('outstanding/', views.outstanding_view, name='outstanding'),
     path('returns/new/', views.initiate_return, name='initiate_return'),
-    path('thresholds/', views.manage_thresholds, name='thresholds'),
+    path('thresholds/', views.legacy_thresholds_redirect, name='thresholds'),
     path('transfer/<int:issuance_id>/acknowledge/', views.acknowledge_transfer, name='acknowledge_transfer'),
     path('packaging/issue/', views.issue_to_store, name='issue_to_store'),
 ]

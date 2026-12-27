@@ -2,10 +2,10 @@
 {% block content %}<div class="page-heading"><div><div class="eyebrow">PRICES &amp; COSTS</div><h1>Set price</h1></div></div>
 {% if error %}<div class="field-error" role="alert">{{ error }}</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Details</h2></div><form method="post" novalidate>{% csrf_token %}<div class="form-grid">
-<div class="field"><label for="id_channel">Channel *</label><select id="id_channel" name="channel" required>{% for val, label in channel_choices %}<option value="{{ val }}">{{ label }}</option>{% endfor %}</select></div>
+<div class="field"><label for="id_channel">Price for *</label><select id="id_channel" name="channel" required>{% for val, label in channel_choices %}<option value="{{ val }}">{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="id_material_type">Material *</label><select id="id_material_type" name="material_type" required>{% for val, label in material_choices %}<option value="{{ val }}">{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label>Package size</label><span>10kg</span></div>
-<div class="field"><label for="id_price_per_unit">Price per unit (₦) *</label><input type="number" id="id_price_per_unit" name="price_per_unit" required min="0" step="0.01"></div>
+<div class="field"><label>Pack size</label><span>10 kg</span></div>
+<div class="field"><label for="id_price_per_unit">Price per pack (₦) *</label><input type="number" id="id_price_per_unit" name="price_per_unit" required min="0" step="0.01"></div>
 <div class="field"><label for="id_effective_from">Effective from *</label><input type="date" id="id_effective_from" name="effective_from" value="{{ today }}" required></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3"></textarea></div>
 </div><div class="form-actions"><button class="button button-primary" type="submit">Save price</button><a class="button button-quiet" href="{% url 'pricing:list' %}">Back to pricing</a></div></form></section>

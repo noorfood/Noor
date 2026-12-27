@@ -8,7 +8,10 @@ ALWAYS_HIDE = {"password", "password_hash", "plain_password", "profit", "margin"
                "profit_margin", "gross_profit", "net_profit", "public_key", "pin_hash",
                "challenge_sha256", "expected_signature_sha256", "key_fingerprint", "csv_text",
                "push_token", "jti_hash", "refresh_token", "access_token",
-               "signing_secret", "device_secret", "secret_key", "api_key"}
+               "signing_secret", "device_secret", "secret_key", "api_key",
+               # Milling has no machine field and warehouse deliveries are
+               # typed-name only: neither identifier reaches staff output.
+               "machine", "machine_id", "warehouse_id", "biometric_enabled"}
 MD_ONLY = {"landed_cost", "landed_cost_per_bag", "cost_per_bag", "total_cost"}
 MANAGER_ONLY = {"flag_level", "counts_differ", "flag_reason", "loss_pct", "loss_kg", "loss_weight_kg",
                 "expected_loss_pct", "normal_max_loss_pct", "warning_max_loss_pct",
@@ -32,9 +35,74 @@ def _clean(v, role):
     if isinstance(v, list): return [_clean(x, role) for x in v]
     return _val(v)
 
+LABELS = {"pending": "Pending", "waiting": "Waiting",
+          "pending_md": "Waiting for MD", "pending_gm": "Waiting for GM",
+          "received": "Part received", "in_progress": "In Progress",
+          "needs_review": "Needs review", "returned_confirmed": "Return confirmed",
+          "confirm_return": "Confirm return", "recorded": "Recorded",
+          "normal": "Normal", "full": "Paid in full", "part": "Part paid",
+          "partial": "Part paid", "partially_received": "Part received",
+          "closed": "Closed", "accepted": "Accepted", "confirmed": "Confirmed",
+          "rejected": "Rejected", "returned": "Returned",
+          "disputed": "Disputed", "resolved": "Resolved",
+          "approved": "Approved", "active": "Active",
+          "suspended": "Suspended", "dismissed": "Dismissed",
+          "cash": "Cash", "transfer": "Transfer", "mixed": "Cash and transfer",
+          "wheat": "Wheat", "maize": "Maize", "promoter": "Promoter",
+          "driver": "Driver", "morning": "Morning",
+          "afternoon": "Afternoon", "night": "Night",
+          "sales_to_gm": "Sales manager to GM", "gm_to_md": "GM to MD",
+          "exact": "Exact", "shortfall": "Shortfall", "over": "Over",
+          "warning": "Warning", "critical": "Critical", "ok": "Normal",
+          "final": "Final", "raw": "Raw store", "finished": "Finished store",
+          "pending_count": "Waiting for count",
+          "pending_md_review": "Waiting for MD",
+          "recount_requested": "Recount requested", "applied": "Applied",
+          "assign": "Assign", "change": "Change", "swap": "Swap",
+          "remove_role": "Remove role", "remove_staff": "Remove staff",
+          "resolve_conflict": "Resolve conflict",
+          "signed_out": "Signed out", "ready": "Ready"}
+
+
+def plain_label(value):
+    v = str(value or "").strip()
+    return LABELS.get(v.lower(), v.replace("_", " ").strip().title())
+
+
+def _plain_note(note):
+    """Strip legacy [warning]/[critical]/[ok] tier prefixes for staff."""
+    import re
+    return re.sub(r"^\s*\[(warning|critical|ok|needs_review)\]\s*",
+                  "", str(note or ""), flags=re.I).strip()
+
+
+def _tier_of(note, review_status=""):
+    import re
+    m = re.match(r"^\s*(?:\[(warning|critical)\]|(warning|critical)\s*:)",
+                 str(note or ""), flags=re.I)
+    if m:
+        return (m.group(1) or m.group(2)).lower()
+    return "needs_review" if review_status == "needs_review" else "ok"
+
+
+def _add_labels(out):
+    for field in ("status", "material", "material_type", "payment_status",
+                  "payment_method", "payment_type", "review_status",
+                  "flag_level", "channel", "member_type", "route", "method",
+                  "confirmation_flag", "cost_status", "shift", "store_type",
+                  "sales_user_type", "return_type", "action", "kind",
+                  "product_size"):
+        if out.get(field) not in (None, ""):
+            out.setdefault(field + "_label", plain_label(out[field]))
+    if out.get("unit") not in (None, ""):
+        out["unit_label"] = "₦" if str(out["unit"]).lower() in (
+            "naira", "ngn", "₦") else plain_label(out["unit"])
+    return out
+
+
 def serialize(obj, role=None, user=None):
     if obj is None: return None
-    if isinstance(obj, dict): return _clean(obj, role)
+    if isinstance(obj, dict): return _add_labels(_clean(obj, role))
     out = {}
     for f in obj._meta.concrete_fields:
         name = f.name
@@ -49,7 +117,31 @@ def serialize(obj, role=None, user=None):
         merged["generic_record"] = True
         from .qr import payload_for_obj
         merged["qr_payload"] = payload_for_obj(obj)
-        return _clean(merged, role)
+        _uid = getattr(user, "pk", user)
+        _owner = getattr(obj, "owner_id", None)
+        merged["direction"] = ("outgoing" if _uid and _uid == _owner
+                               else "oversight")
+        _st = str(obj.status or "recorded")
+        if _st in ("pending", "needs_review", "partially_received") and \
+                obj.kind == "stock-adjustments" and role == "md":
+            merged["viewer_status"] = "waiting"
+            merged["status_label"] = "Waiting"
+        elif _st == "pending_gm":
+            merged["viewer_status"] = "waiting" if role == "gm" else "pending"
+            merged["status_label"] = "Waiting" if role == "gm" else "Pending"
+        elif _st == "pending_md":
+            merged["viewer_status"] = "waiting" if role == "md" else "pending"
+            merged["status_label"] = ("Waiting for MD" if role == "md"
+                                      else "Pending")
+        elif _st in ("pending", "needs_review"):
+            merged["viewer_status"] = _st
+            merged["status_label"] = plain_label(_st)
+        else:
+            merged["viewer_status"] = _st
+            merged["status_label"] = plain_label(_st)
+        if "review_note" in merged:
+            merged["review_note"] = _plain_note(merged["review_note"])
+        return _add_labels(_clean(merged, role))
     if obj.__class__.__name__ == "Notification":
         _pl = obj.payload or {}
         out["resource"] = _pl.get("resource", "")
@@ -58,6 +150,19 @@ def serialize(obj, role=None, user=None):
     if "expected_company_amount" in out and "commission_amount" in out:
         out["gross_amount"] = out.get("total") or out.get("total_sale_value")
         out["commission_retained"] = out["commission_amount"]
+    if obj.__class__.__name__ == "WarehouseDelivery":
+        # Typed warehouse_name is the name everywhere; the FK id is
+        # legacy/optional and null for typed-name deliveries.
+        _typed = (getattr(obj, "warehouse_name", "") or "").strip()
+        if not _typed and getattr(obj, "warehouse_id", None):
+            try:
+                _typed = obj.warehouse.name
+            except Exception:
+                _typed = ""
+        out["warehouse_name"] = _typed
+        out.pop("warehouse", None)
+        out["receiver_name"] = obj.supply_to
+        out["receiver_phone"] = obj.supply_to_phone
     if obj.__class__.__name__ == "DirectSalePayment":
         try:
             _paid = decimal.Decimal(str(obj.total_received)).quantize(
@@ -133,68 +238,102 @@ def serialize(obj, role=None, user=None):
             "date": r.date.isoformat() if r.date else None,
             "is_final": bool(r.is_final),
             "return_type": "final" if r.is_final else "partial",
+            "return_type_label": "Final" if r.is_final else "Partial",
             "reason": getattr(r, "reason", "") or "",
             "received_by": r.received_by_id,
             "created_at": r.created_at.isoformat() if r.created_at else None,
         } for r in _returns]
     if obj.__class__.__name__ in ("MillingRecord", "PackagingRecord"):
         _note = getattr(obj, "review_note", "") or ""
-        _lvl = ("critical" if _note.startswith("[critical]")
-                else "warning" if _note.startswith("[warning]")
-                else "needs_review" if obj.review_status == "needs_review"
-                else "ok")
-        out["flag_level"] = _lvl
+        if obj.__class__.__name__ == "PackagingRecord":
+            # Packaging tier removed (owner 2026-12-27): flour is locked
+            # packs x pack size, so packaging is always normal, even
+            # for legacy rows flagged under the old tier.
+            _lvl = "ok"
+            out["review_status"] = "normal"
+            out["flag_level"] = "normal"
+        else:
+            _lvl = _tier_of(_note, obj.review_status)
+            if obj.review_status in ("approved", "rejected", "normal",
+                                     "pending"):
+                _lvl = "ok"
+            out["flag_level"] = _lvl
+            if obj.review_status == "pending":
+                out["review_status"] = "normal"
         out["flagged_for_gm"] = _lvl == "warning"
         out["flagged_for_md"] = _lvl == "critical"
-        if obj.review_status == "pending":
-            out["review_status"] = "normal"
+        out["review_note"] = _plain_note(_note)
     if obj.__class__.__name__ == "MoneyHandover":
         out["expected_basis"] = "cumulative_outstanding"
         out["expected_label"] = "Expected (all outstanding sales)"
         out["expected_note"] = ("Expected is all outstanding company money "
                                 "from this sender, not only the last sale.")
-    # Owner 2026-12-26: pending reads differently per viewer -- the
-    # sender sees "Pending" (not yet accepted), the receiver sees
-    # "Waiting" (waiting for their acknowledgement).
+    # Pending reads differently per viewer: the sender sees Pending,
+    # the person who must act sees Waiting.
     _sender_id = next((getattr(obj, a, None) for a in
-                       ("sent_by_id", "sender_id", "recorded_by_id")
+                       ("sent_by_id", "sender_id", "recorded_by_id",
+                        "issued_by_id", "requested_by_id", "officer_id",
+                        "owner_id", "created_by_id")
                        if getattr(obj, a, None)), None)
     _receiver_id = next((getattr(obj, a, None) for a in
                          ("recipient_id", "receiver_id")
                          if getattr(obj, a, None)), None)
-    if _sender_id or _receiver_id:
-        _uid = getattr(user, "pk", user)
-        out["direction"] = ("outgoing" if _uid and _uid == _sender_id else
-                            "incoming" if _uid and _uid == _receiver_id else
-                            "oversight")
-        _st = getattr(obj, "status", "") or ""
-        if _st == "pending_md":
-            # GM recorded it: Pending. MD must confirm: Waiting for MD.
-            out["viewer_status"] = "waiting" if role == "md" else "pending"
-            out["status_label"] = "Waiting for MD" if role == "md" else "Pending"
-        elif _st == "pending":
-            out["viewer_status"] = ("waiting" if out["direction"] == "incoming"
-                                    else "pending")
-        elif _st in ("returned", "rejected"):
-            out["viewer_status"] = ("confirm_return"
-                                    if out["direction"] == "outgoing"
-                                    else "returned")
-        else:
-            out["viewer_status"] = _st
-        if "status_label" not in out:
-            out["status_label"] = _LABELS.get(
-                out["viewer_status"],
-                out["viewer_status"].replace("_", " ").title())
-    if not out.get("viewer_status"):
-        _fallback = (getattr(obj, "status", "") or
-                     out.get("payment_status") or
+    _uid = getattr(user, "pk", user)
+    out["direction"] = ("outgoing" if _uid and _uid == _sender_id else
+                        "incoming" if _uid and _uid == _receiver_id else
+                        "oversight")
+    _st = str(getattr(obj, "status", "") or "")
+    _cls = obj.__class__.__name__
+    # (class, status) -> role that must act and sees Waiting.
+    _actor_role = {
+        ("OperationalExpense", "pending"): "md",
+        ("WarehouseDelivery", "pending"): "gm",
+        ("BranCollection", "pending_gm"): "gm",
+        ("RecordCorrection", "pending"): "md",
+        ("DirectSalePayment", "pending_md"): "md",
+        ("RoleChangeRequest", "pending_md_review"): "md",
+        ("RoleChangeRequest", "pending_count"): "gm",
+        ("RoleChangeRequest", "recount_requested"): "gm",
+    }.get((_cls, _st))
+    if _actor_role:
+        _waiting = role == _actor_role and _uid != _sender_id
+        out["viewer_status"] = "waiting" if _waiting else "pending"
+        out["status_label"] = (
+            "Waiting for MD" if _waiting and _cls == "DirectSalePayment"
+            else "Waiting" if _waiting else "Pending")
+        if _waiting:
+            out["direction"] = "incoming"
+    elif _st == "pending_md":
+        out["viewer_status"] = "waiting" if role == "md" else "pending"
+        out["status_label"] = "Waiting for MD" if role == "md" else "Pending"
+    elif _st == "pending_gm":
+        out["viewer_status"] = "waiting" if role == "gm" else "pending"
+        out["status_label"] = "Waiting" if role == "gm" else "Pending"
+    elif _st == "pending":
+        out["viewer_status"] = ("waiting" if out["direction"] == "incoming"
+                                else "pending")
+        out["status_label"] = plain_label(out["viewer_status"])
+    elif _st in ("returned", "rejected") and _cls in (
+            "ProductionTransfer", "FinishedHandover", "SalesGoodsHandover",
+            "MoneyHandover"):
+        out["viewer_status"] = ("confirm_return"
+                                if out["direction"] == "outgoing"
+                                else "returned")
+        out["status_label"] = plain_label(out["viewer_status"])
+    elif _st == "partial":
+        out["viewer_status"] = "partial"
+        out["status_label"] = "Part received"
+    elif _st:
+        out["viewer_status"] = _st
+        out["status_label"] = plain_label(_st)
+    else:
+        _fallback = (out.get("payment_status") or
                      getattr(obj, "payment_type", "") or
                      out.get("review_status") or "recorded")
         out["viewer_status"] = str(_fallback)
-        out["status_label"] = _LABELS.get(
-            out["viewer_status"],
-            out["viewer_status"].replace("_", " ").title())
-        out.setdefault("direction", "outgoing" if _sender_id else "oversight")
+        out["status_label"] = plain_label(out["viewer_status"])
+    if "review_note" in out:
+        out["review_note"] = _plain_note(out["review_note"])
     # Records keep the actor who held the role when the record was
     # made, even after that person is reassigned or removed.
     try:
@@ -237,4 +376,4 @@ def serialize(obj, role=None, user=None):
                        "over_received_bags", "returns"):
                 if _k in out:
                     cleaned[_k] = out[_k]
-    return cleaned
+    return _add_labels(cleaned)

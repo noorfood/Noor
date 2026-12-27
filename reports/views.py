@@ -419,7 +419,7 @@ def store_report(request):
     })
 
 
-@role_required('md')
+@role_required('manager', 'md')
 def sales_report(request):
     """Sales record report.
 
@@ -614,7 +614,7 @@ def sales_report(request):
 @role_required('manager', 'md', 'store_officer')
 @store_type_required('raw')
 def bran_sales_report(request):
-    """Full historical view of Brand (bran) sales with filtering and totals.
+    """Full historical view of bran sales with filtering and totals.
     Also shows the bran balance: bran received from milling minus bran
     sold. The raw store officer records both, so he sees this too."""
     user = get_current_user(request)
@@ -846,7 +846,7 @@ def company_flow(request):
     fg_out = fg_maize_out + fg_wheat_out
     fg_bal = fg_maize_bal + fg_wheat_bal
 
-    # Stage 5: Brand Sales & Byproducts
+    # Stage 5: Bran Sales & Byproducts
     brand_sales = _filter_date(BrandSale.objects.all())
     total_brand_sacks = brand_sales.aggregate(t=Sum('qty_sacks'))['t'] or 0
     brand_sales_value = float(brand_sales.aggregate(t=Sum('total_amount'))['t'] or 0)
@@ -1160,7 +1160,7 @@ def md_insights(request):
     w_colls_list = [weekly_chart_data[w]['colls'] for w in weeks_list]
     w_sales_list = [weekly_chart_data[w]['sales'] for w in weeks_list]
 
-    # 5. Brand Recovery (Filtered)
+    # 5. Bran Recovery (Filtered)
     brand_qs = BrandSale.objects.all()
     if date_from_obj: brand_qs = brand_qs.filter(date__gte=date_from_obj)
     if date_to_obj:   brand_qs = brand_qs.filter(date__lte=date_to_obj)
@@ -1216,7 +1216,6 @@ def md_insights(request):
     return render(request, 'reports/md_insights.html', context)
 
 
-@role_required('md')
 @role_required('manager', 'md')
 def md_ledger(request):
     """
@@ -1614,22 +1613,42 @@ def weekly_summary(request):
 
     # 3. Deliveries per warehouse this week
     deliveries = WarehouseDelivery.objects.filter(date__gte=week_start, date__lte=week_end)
-    per_warehouse = deliveries.values('warehouse__name').annotate(
+    per_warehouse = deliveries.values('warehouse_name').annotate(
         count=Count('id'), qty=Sum('quantity'),
-    ).order_by('warehouse__name')
+    ).order_by('warehouse_name')
     deliveries_total = deliveries.aggregate(t=Sum('quantity'))['t'] or 0
 
     # 4. Key stock movements this week (records dated in the week)
     def _tot(qs, field):
         return qs.aggregate(t=Sum(field))['t'] or 0
+    # Real lane (bag_stock/commerce) first: this is the live record.
+    # Legacy-lane rows are labelled as such and never added to the
+    # real-lane figures.
+    from bag_stock.models import (CleaningJob, CleaningReturn,
+        ProductionTransfer, MillingRecord, PackagingRecord,
+        FinishedHandover, SalesGoodsHandover)
+    from commerce.models import ReportedSale, MoneyHandover, MoneyHandoverReceipt
+    _wk = dict(date__gte=week_start, date__lte=week_end)
     movements = [
-        ('Raw materials received (bags)', _tot(RawMaterialReceipt.objects.filter(date__gte=week_start, date__lte=week_end), 'num_bags')),
-        ('Raw materials issued to cleaning (bags)', _tot(RawMaterialIssuance.objects.filter(date__gte=week_start, date__lte=week_end), 'num_bags_issued')),
-        ('Clean bags received (bags)', _tot(CleanRawReceipt.objects.filter(date__gte=week_start, date__lte=week_end), 'num_bags')),
-        ('Bags milled', _tot(MillingBatch.objects.filter(date__gte=week_start, date__lte=week_end), 'bags_milled_new')),
-        ('Sacks packaged (10kg)', _tot(PackagingBatch.objects.filter(date__gte=week_start, date__lte=week_end), 'qty_10kg')),
-        ('Finished sacks received into store', _tot(FinishedGoodsReceipt.objects.filter(date__gte=week_start, date__lte=week_end), 'qty_received')),
-        ('Finished sacks issued from store', _tot(FinishedGoodsIssuance.objects.filter(date__gte=week_start, date__lte=week_end), 'qty_issued')),
+        ('Bags sent for cleaning', _tot(CleaningJob.objects.filter(**_wk), 'issued_bags')),
+        ('Clean bags received back', _tot(CleaningReturn.objects.filter(**_wk), 'clean_bags')),
+        ('Clean bags handed to production (accepted)', _tot(ProductionTransfer.objects.filter(status='accepted', **_wk), 'bags')),
+        ('Bags milled', _tot(MillingRecord.objects.filter(**_wk), 'bags')),
+        ('Packs packaged', _tot(PackagingRecord.objects.filter(**_wk), 'packs')),
+        ('Finished packs received by finished store', _tot(FinishedHandover.objects.filter(**_wk), 'received_packs')),
+        ('Packs handed to sales manager (received)', _tot(SalesGoodsHandover.objects.filter(status='received', **_wk), 'packs')),
+        ('Packs sold by sales manager', _tot(ReportedSale.objects.filter(**_wk), 'packs')),
+        ('Sales value reported by sales manager', _tot(ReportedSale.objects.filter(**_wk), 'total')),
+        ('Money handovers sent to GM', _tot(MoneyHandover.objects.filter(route='sales_to_gm', **_wk), 'amount')),
+        ('Money handovers sent to MD', _tot(MoneyHandover.objects.filter(route='gm_to_md', **_wk), 'amount')),
+        ('Money confirmed received (handovers)', _tot(MoneyHandoverReceipt.objects.filter(created_at__date__gte=week_start, created_at__date__lte=week_end), 'amount')),
+        ('Raw materials received (bags)', _tot(RawMaterialReceipt.objects.filter(**_wk), 'num_bags')),
+        ('Legacy records: raw issued to cleaning (bags)', _tot(RawMaterialIssuance.objects.filter(**_wk), 'num_bags_issued')),
+        ('Legacy records: clean bags received (bags)', _tot(CleanRawReceipt.objects.filter(**_wk), 'num_bags')),
+        ('Legacy records: bags milled', _tot(MillingBatch.objects.filter(**_wk), 'bags_milled_new')),
+        ('Legacy records: sacks packaged (10kg)', _tot(PackagingBatch.objects.filter(**_wk), 'qty_10kg')),
+        ('Legacy records: finished sacks received into store', _tot(FinishedGoodsReceipt.objects.filter(**_wk), 'qty_received')),
+        ('Legacy records: finished sacks issued from store', _tot(FinishedGoodsIssuance.objects.filter(**_wk), 'qty_issued')),
     ]
 
     # 5. Staff performance: what each person did this week — what they

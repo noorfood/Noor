@@ -71,6 +71,70 @@ def _deactivate_devices(user_id):
     return _device_call("deactivate_user_devices", user_id)[1]
 
 
+def _unread_count(user):
+    """Unread attention badge (core definition; no phantom FYI/read_at)."""
+    try:
+        from .notifications import unread_count
+        return unread_count(user.pk)
+    except Exception:
+        return Notification.objects.filter(
+            user_id=user.pk, is_read=False, read_at__isnull=True).count()
+
+
+def _notifications_catch_up(request, user, role):
+    """GET notifications list body + catch_up meta (offline reconnect).
+
+    Attention rows only (suppressed FYI kinds never shown/counted),
+    newest first. ``?unread=1`` = unread only. ``?since=`` = only rows
+    after that point: a notification id (preferred, exact) or an ISO
+    datetime/date (exclusive; naive = Africa/Lagos server time).
+    Returns (items, catch_up_meta) or (None, error_response).
+    """
+    from .notifications import attention_notifications
+    qs = attention_notifications(user.pk)
+    unread_only = str(request.GET.get("unread")
+                      or request.GET.get("unread_only") or "").strip().lower() \
+        in ("1", "true", "yes", "y")
+    if unread_only:
+        qs = qs.filter(is_read=False, read_at__isnull=True)
+    since_raw = str(request.GET.get("since")
+                    or request.GET.get("since_id") or "").strip()
+    if since_raw:
+        if since_raw.isdigit():
+            qs = qs.filter(id__gt=int(since_raw))
+        else:
+            from datetime import datetime, time as _time
+            from django.utils import timezone as _tz
+            from django.utils.dateparse import parse_date, parse_datetime
+            dt = parse_datetime(since_raw[:-1] + "+00:00"
+                                if since_raw.endswith(("Z", "z"))
+                                else since_raw)
+            if dt is None:
+                d = parse_date(since_raw)
+                if d is not None:
+                    dt = datetime.combine(d, _time.min)
+            if dt is None:
+                return None, err(
+                    422, "validation_failed",
+                    "since must be a notification id or an ISO date/time.",
+                    {"since": ["Use the last notification id you saw, "
+                               "or an ISO date/time."]})
+            if _tz.is_naive(dt):
+                dt = _tz.make_aware(dt)
+            qs = qs.filter(created_at__gt=dt)
+    total = qs.count()
+    rows = list(qs[:500])
+    latest = attention_notifications(user.pk).first()
+    unread = _unread_count(user)
+    meta = {"since": since_raw or None, "unread_only": unread_only,
+            "total": total, "unread_count": unread,
+            "notifications_unread": unread,
+            "latest_id": latest.pk if latest else None,
+            "latest_created_at": (latest.created_at.isoformat()
+                                  if latest and latest.created_at else None)}
+    return [serialize(o, role, user=user) for o in rows], meta
+
+
 def _user_by_id(uid):
     if uid in (None, ""):
         return None
@@ -193,7 +257,7 @@ def _notify_credit_blocked(ep, data, user, role):
     payload = {"resource": ep["resource"], "amount": str(amount),
                "customer": data.get("customer_id") or data.get("customer")}
     _notify("credit_blocked", actor=user, sender=user, receiver=user,
-            extra_users=(user,), extra_roles=("gm",), reference=reference,
+            extra_users=(user,), extra_roles=("md",), reference=reference,
             dedupe_suffix=digest, payload=payload)
     _notify("credit_override_requested", actor=user, sender=user, receiver=None,
             extra_roles=("md",), reference=reference,
@@ -225,7 +289,7 @@ def _notify_create(ep, data, user, role, obj):
                         if getattr(handover, "sender_id", None) == user.pk
                         else _user_by_id(getattr(handover, "sender_id", None)))
         _notify("correction_requested", actor=user, sender=user,
-                receiver=receiver, extra_roles=("md", "gm"), reference=ref,
+                receiver=receiver, extra_roles=("md",), reference=ref,
                 dedupe_suffix="requested", payload=payload)
     elif res in ("prices", "commissions", "cost-rates", "credit-limits",
                  "thresholds"):
@@ -241,9 +305,9 @@ def _notify_create(ep, data, user, role, obj):
                     dedupe_suffix=f"set:{_tz.now().isoformat()}",
                     payload={**payload, "target_qty": data.get("target_qty")})
     elif res == "direct-sales":
-        _notify("direct_sale_recorded", actor=user, sender=user, receiver=None,
-                extra_roles=("md",), reference=ref, dedupe_suffix="recorded",
-                payload=payload)
+        _notify("direct_sale_waiting_md", actor=user, sender=user,
+                receiver=None, extra_roles=("md",), reference=ref,
+                dedupe_suffix="waiting_md", payload=payload)
     elif res == "reported-sales":
         _notify("team_event", actor=user, sender=user, receiver=None,
                 extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
@@ -274,7 +338,7 @@ def _notify_create(ep, data, user, role, obj):
                 .exclude(pk=getattr(obj, "pk", None))[:200])
         if duplicate:
             _notify("merge_suggestion", actor=user, sender=user, receiver=user,
-                    extra_users=(user,), extra_roles=("gm",), reference=ref,
+                    extra_users=(user,), extra_roles=("md",), reference=ref,
                     dedupe_suffix="duplicate_phone",
                     payload={**payload, "phone": phone})
     elif res == "daily-records":
@@ -345,7 +409,7 @@ def _notify_action(ep, action, data, user, role, pid, parent, created=None):
                 reference=ref, dedupe_suffix="accepted", payload=payload)
     elif action == "dispute":
         _notify("handover_disputed", actor=user, sender=sender, receiver=user,
-                extra_roles=("gm", "md"), reference=ref, dedupe_suffix="disputed",
+                extra_roles=("gm",), reference=ref, dedupe_suffix="disputed",
                 payload=payload)
     elif action == "resolve":
         receiver = _receiver_of(parent, data)
@@ -399,7 +463,7 @@ def _notify_action(ep, action, data, user, role, pid, parent, created=None):
             received_n = packs_n = None
         if data.get("dispute") or (data.get("is_final") and received_n is not None
                                    and packs_n is not None and received_n < packs_n):
-            ev, extra = "handover_disputed", ("md",)
+            ev, extra = "handover_disputed", ("gm",)
         elif data.get("is_final") or (received_n is not None and packs_n is not None
                                       and received_n >= packs_n):
             ev, extra = "handover_accepted", ()
@@ -435,6 +499,13 @@ def _notify_action(ep, action, data, user, role, pid, parent, created=None):
                 extra_users=(sender,) if sender else (), reference=ref,
                 dedupe_suffix=f"decided:{data.get('decision', '')}",
                 payload={**payload, "decision": data.get("decision")})
+    elif action == "decision" and res == "stock-adjustments":
+        _notify("stock_adjustment_decided", actor=user, sender=sender,
+                receiver=sender,
+                extra_users=(sender,) if sender else (), reference=ref,
+                dedupe_suffix=f"decided:{data.get('decision', '')}",
+                payload={**payload, "record_id": pid,
+                         "decision": data.get("decision")})
     elif action == "decision":
         _notify("team_event", actor=user, sender=sender, receiver=user,
                 extra_users=(sender,) if sender else (), reference=ref,
@@ -515,7 +586,7 @@ def generic_qs(ep, user, role):
     qs = ApiRecord.objects.filter(kind=ep["resource"])
     if role not in ("md", "gm"):
         qs = qs.filter(owner_id=user.pk) if ep["resource"] not in (
-            "customers", "cleaners", "suppliers", "machines", "products", "pack-sizes") else qs
+            "customers", "cleaners", "suppliers", "products", "pack-sizes") else qs
     return qs[:500]
 
 
@@ -547,8 +618,10 @@ def create_bound(model, payload, user, parent_id=None):
         payload.setdefault("counted_at", timezone.now().isoformat())
         if not str(payload.get("scope") or "").strip():
             payload["scope"] = "Store shelves"
-    if model.__name__ == "SalesPerson" and not payload.get("channel"):
-        payload["channel"] = "promoter"
+    if model.__name__ == "SalesPerson" and \
+            str(payload.get("channel") or "").lower() not in ("promoter", "driver"):
+        raise ValidationError({"channel": [
+            "Choose whether this member is a promoter or a driver."]})
     if model.__name__ == "BranReceipt":
         # Bran given from production, recorded by store officer: accept
         # app field names, store canonical model fields.
@@ -657,7 +730,7 @@ def _bind_handover_recipient(ep, data, user, role):
         if recip is None:
             return err(422, "validation_failed", "Recipient not found.",
                        {"recipient": ["Recipient not found."]})
-        if recip.pk == user.pk or A.role_of(recip) not in targets \
+        if recip.pk == user.pk or not (set(A.roles_of(recip)) & set(targets)) \
                 or A.user_status(recip) != "active":
             return err(422, "validation_failed",
                        f"Recipient must be an active {label}.",
@@ -665,7 +738,8 @@ def _bind_handover_recipient(ep, data, user, role):
         data["recipient_id"] = recip.pk
         return None
     candidates = [u for u in A.user_model().objects.filter(status="active")
-                  if u.pk != user.pk and A.role_of(u) in targets]
+                  if u.pk != user.pk
+                  and set(A.roles_of(u)) & set(targets)]
     if len(candidates) == 1:
         data["recipient_id"] = candidates[0].pk
         return None
@@ -677,7 +751,7 @@ def _bind_handover_recipient(ep, data, user, role):
                {"recipient": [f"Choose which {label} receives this."]})
 
 
-NAME_RESOURCES = ("suppliers", "cleaners", "customers", "machines",
+NAME_RESOURCES = ("suppliers", "cleaners", "customers",
                   "warehouses", "products", "pack-sizes")
 
 
@@ -688,7 +762,7 @@ def _normalise_name_payload(ep, data):
     if ep["resource"] not in NAME_RESOURCES:
         return None, None
     for alias in ("full_name", "company_name", "customer_name",
-                  "supplier_name", "cleaner_name", "machine_name",
+                  "supplier_name", "cleaner_name",
                   "warehouse_name", "title"):
         if not data.get("name") and data.get(alias):
             data["name"] = data[alias]
@@ -851,7 +925,13 @@ def enforce_action(ep, data, user, role, pid, action):
         E.check_version(obj.version, data.get("version", data.get("if_match")))
     sender = getattr(obj, "sent_by_id", None) or getattr(obj, "sender_id", None) or getattr(obj, "recorded_by_id", None)
     receiver = getattr(obj, "recipient_id", None) or getattr(obj, "receiver_id", None)
-    if action in ("accept","dispute","verify","resolve","return","reject") and receiver:
+    if action in ("accept","dispute","resolve","return","reject") and \
+            ep["resource"] in ("production-handovers", "finished-handovers",
+                               "sales-handovers", "direct-sales-issues",
+                               "money-handovers"):
+        # Missing recipient is a plain 422, never a silent pass.
+        E.validate_sender_receiver(sender, receiver, user.pk, action)
+    elif action in ("accept","dispute","verify","resolve","return","reject") and receiver:
         E.validate_sender_receiver(sender, receiver, user.pk, action)
     # Owner 2026-12-26: rejecting/returning a handover requires a reason;
     # the goods/money stay with the sender and the sender is notified.
@@ -1052,7 +1132,10 @@ def special(request, ep, user, role, params):
         _deactivate_devices(user.pk)
         return ok({"status": "signed_out"})
     if path == "/api/v1/auth/me/":
-        return ok(A.public_user(user))
+        me = A.public_user(user)
+        me["notifications_unread"] = _unread_count(user)
+        me["unread_count"] = me["notifications_unread"]
+        return ok(me)
     if path == "/api/v1/auth/password/change/":
         # Force-shown after MD create/reset, but staff may keep the
         # MD-set password: {"action": "skip"} (or {"skip": true}) clears
@@ -1090,8 +1173,8 @@ def special(request, ep, user, role, params):
                 "/api/v1/auth/password/reentry/"):
         # Signing removed (owner 2026-12-27): legacy endpoints are
         # harmless no-ops so old app builds do not hang.
-        return ok({"signed": True, "signing_required": False,
-                   "method": "none"})
+        return ok({"signed": False, "signing_required": False,
+                   "message": "Records submit directly."})
     if path == "/api/v1/commissions/statement/":
         # Retained-at-sale (owner 2026-12-25): no statement to approve or
         # pay. This returns what the seller retained and what expected
@@ -1120,27 +1203,29 @@ def aggregate(request, ep, user, role, params):
         if ep["resource"] == "dashboards":
             data["figures"] = _AG.dashboard_figures(role, user)
         elif _path.startswith("/api/v1/stock/"):
-            data["balances"] = _AG.stock_balances()
+            data["balances"] = _AG.stock_balances(role, user, _path)
             data["figures"] = data["balances"]
         elif _path == "/api/v1/money/summary/":
-            data["figures"] = _AG.money_summary()
+            data["figures"] = _AG.money_summary(role, user)
         elif _path.startswith("/api/v1/money/trace/"):
             data["figures"] = _AG.money_trace(params.get("sale") or params.get("id"))
         elif _path == "/api/v1/oversight/aged/":
-            data["figures"] = _AG.aged_handovers()
+            data["figures"] = _AG.aged_handovers(role, user)
         elif _path.startswith("/api/v1/oversight/custodians/"):
             data["figures"] = _AG.custodian_figures(params.get("id"))
         elif _path in ("/api/v1/oversight/", "/api/v1/decisions/", "/api/v1/settings/"):
-            data["figures"] = _AG.oversight_counts()
+            data["figures"] = _AG.oversight_counts(role, user)
         elif _path == "/api/v1/customers/balances/":
-            data["figures"] = _AG.customer_balances()
+            data["figures"] = _AG.customer_balances(role, user)
             data["balances"] = data["figures"]["customers"]
         elif _path.startswith("/api/v1/customers/") and _path.endswith("/balance/"):
-            _bal = _AG.customer_balances()
+            _bal = _AG.customer_balances(role, user)
             _cid = str(params.get("id") or "")
             data["figures"] = {"customer": next(
                 (c for c in _bal["customers"] if str(c["customer_id"]) == _cid), None),
-                "total_outstanding": _bal["total_outstanding"], "basis": _bal["basis"]}
+                **({"total_outstanding": _bal["total_outstanding"]}
+                   if "total_outstanding" in _bal else {}),
+                "basis": _bal["basis"]}
         elif ep["resource"] == "handovers-incoming":
             data["figures"] = _AG.incoming_handovers(user)
             data.update(data["figures"])
@@ -1166,16 +1251,20 @@ def aggregate(request, ep, user, role, params):
             data["messages"] = [serialize(o, role, user=user) for o in _notes]
             data["figures"] = {"message_count": len(data["messages"])}
         elif ep["resource"] == "bran":
-            data["figures"] = {"stock": _AG.stock_balances()["raw_store"]}
+            data["figures"] = {"stock": _AG.stock_balances(role, user).get("raw_store", {})}
         elif ep["resource"] == "ledger":
-            data["figures"] = {"stock": _AG.stock_balances()}
+            data["figures"] = {"stock": _AG.stock_balances(role, user)}
     except Exception:
         _log.exception("computed aggregate failed for %s", ep["path"])
     if ep["resource"] == "dashboards":
-        waiting = ApiRecord.objects.filter(status__in=("pending","needs_review","partially_received")).count()
-        data.update({"custody_summary": {"records": ApiRecord.objects.count()},
+        _rec_qs = ApiRecord.objects.all()
+        if role not in ("md", "gm"):
+            _rec_qs = _rec_qs.filter(owner_id=user.pk)
+        waiting = _rec_qs.filter(status__in=("pending","needs_review","partially_received")).count()
+        data.update({"custody_summary": {"records": _rec_qs.count()},
                      "actions_waiting": waiting,
-                     "quick_counts": {"notifications_unread": Notification.objects.filter(user_id=user.pk, is_read=False).count()},
+                     "quick_counts": {"notifications_unread": _unread_count(user),
+                                  "unread_count": _unread_count(user)},
                      "daily_record_status": "recorded" if ApiRecord.objects.filter(kind="daily-records", owner_id=user.pk).exists() else "unknown"})
     if model is not None:
         try:
@@ -1184,6 +1273,16 @@ def aggregate(request, ep, user, role, params):
                 qs = model.objects.filter(sales_manager_id=user.pk).order_by("-pk")[:500]
             if ep["path"].endswith("/thread/") and str(params.get("id") or "").isdigit():
                 qs = model.objects.filter(pk=params["id"])
+            if role not in ("md", "gm"):
+                _fields = {f.name for f in model._meta.concrete_fields}
+                for _f in ("recorded_by", "sent_by", "sender", "officer",
+                            "issued_by", "received_by", "requested_by",
+                            "sales_manager", "owner"):
+                    if _f in _fields:
+                        qs = [o for o in qs
+                              if getattr(o, _f + "_id", None) == user.pk
+                              or getattr(o, "recipient_id", None) == user.pk]
+                        break
             data["count"] = qs.count()
             data["latest"] = [serialize(o, role, user=user) for o in qs[:10]]
         except Exception:
@@ -1266,6 +1365,12 @@ def _audit_api(request, ep, user, role, params, response):
 @csrf_exempt
 def dispatch(request, ep, **params):
     method = request.method
+    # Machines list/name-adding removed (owner 2026-12-27): milling has
+    # no machine field. Plain 410, nothing created or listed.
+    if ep.get("resource") == "machines" or \
+            ep["path"].startswith("/api/v1/machines"):
+        return err(410, "machines_removed",
+                   "Machines are no longer used. Milling has no machine field.")
     if method != ep["method"]:
         return err(405, "method_not_allowed", f"Use {ep['method']}.")
     user = role = None
@@ -1280,6 +1385,13 @@ def dispatch(request, ep, **params):
         if code:
             return err(401 if code != "account_suspended" else 403, code,
                        "Sign in required." if code == "authentication_required" else "Token or account is not valid.")
+        # A permanent holder covering another role may use both roles'
+        # endpoints; act in the role this endpoint belongs to.
+        _roles = A.roles_of(user)
+        if ep["roles"] and role not in ep["roles"]:
+            _match = [r for r in _roles if r in ep["roles"]]
+            if _match:
+                role = _match[0]
         # role gate: writes strict; reads also allow md/gm oversight (MD cannot submit operational records)
         allowed = ep["roles"]
         if allowed and role not in allowed:
@@ -1295,7 +1407,7 @@ def dispatch(request, ep, **params):
                 "cost-rates", "targets", "thresholds") or \
                 ep["path"].startswith("/api/v1/custody/staff/")
             oversight = method == "GET" and (
-                role == "md" or (role == "gm" and not md_only_read))
+                "md" in _roles or ("gm" in _roles and not md_only_read))
             if not oversight:
                 _audit_api(request, ep, user, role, params,
                            err(403, "forbidden_role", "refused"))
@@ -1383,9 +1495,51 @@ def dispatch(request, ep, **params):
 
 
 def _direct_sale_price(material, size_label, on):
-    """MD-set company/direct price; None when the MD has not set one."""
+    """MD-set company/direct price; None when the MD has not set one.
+
+    Robust to stored/client spellings (channel direct/gm/company,
+    material case, size '10 kg'/'10.0') via PriceConfig normalisation,
+    and to a price whose start date is still in the future: the app
+    shows that price as locked from prices/, so saving must find the
+    same price instead of claiming the MD set none."""
     PriceConfig = apps.get_model("pricing.PriceConfig")
-    return PriceConfig.get_active_price("company", material, size_label, on)
+    return PriceConfig.get_active_price(
+        "company", material, size_label, on, allow_future=True)
+
+
+def _normalise_price(data):
+    """Price create (MD): store the canonical row whatever spelling
+    the client sent, so prices/ display and direct-sale lookup agree.
+    Accepts channel aliases (direct/gm/company direct/sales manager),
+    material/material_type, size variants, price aliases and
+    effective-date aliases. Idempotent."""
+    from pricing.models import (normalize_price_channel,
+                                normalize_price_material,
+                                normalize_price_size)
+    channel = data.get("channel") or data.get("price_for") \
+        or data.get("channel_type")
+    if channel not in (None, ""):
+        data["channel"] = normalize_price_channel(channel)
+    material = data.get("material_type") or data.get("material")
+    if material not in (None, ""):
+        data["material_type"] = normalize_price_material(material)
+    size = data.get("product_size") or data.get("pack_size") \
+        or data.get("pack_size_kg") or data.get("size")
+    if size not in (None, ""):
+        data["product_size"] = normalize_price_size(size)
+    if data.get("price_per_unit") in (None, ""):
+        for _a in ("price", "unit_price", "price_per_pack"):
+            if data.get(_a) not in (None, ""):
+                data["price_per_unit"] = data[_a]
+                break
+    if data.get("effective_from") in (None, ""):
+        for _a in ("starts_on", "start_date", "effective_date", "date"):
+            if data.get(_a) not in (None, ""):
+                data["effective_from"] = str(data[_a])[:10]
+                break
+    elif data.get("effective_from"):
+        data["effective_from"] = str(data["effective_from"])[:10]
+    return None
 
 
 def _normalise_direct_sale(data):
@@ -1395,15 +1549,17 @@ def _normalise_direct_sale(data):
     full/part and the balance owing. Returns an error response or None.
     """
     from decimal import Decimal as _D, InvalidOperation as _Inv
-    material = str(data.get("material_type") or data.get("material")
-                   or "").lower()
-    if material:
-        data["material_type"] = material
-    size = str(data.get("product_size") or "10kg").lower()
-    if size in ("10", "10.0", "10.00"):
-        size = "10kg"
-    elif size in ("1", "1.0", "1.00"):
-        size = "1kg"
+    from pricing.models import (normalize_price_material,
+                                normalize_price_size)
+    material = normalize_price_material(
+        data.get("material_type") or data.get("material") or "")
+    if material not in ("wheat", "maize"):
+        return err(422, "validation_failed", "Check the fields.",
+                   {"material": ["Choose wheat or maize."]})
+    data["material_type"] = material
+    size = normalize_price_size(
+        data.get("product_size") or data.get("pack_size")
+        or data.get("pack_size_kg") or "10kg")
     data["product_size"] = size
     if not data.get("buyer_name") and (data.get("customer_name")
                                        or data.get("customer")):
@@ -1447,40 +1603,186 @@ def _normalise_direct_sale(data):
     paid = _amt(data.get("amount_paid", data.get("amount_received",
                                                  data.get("paid"))))
     method = str(data.get("payment_method") or data.get("method")
-                 or "").lower()
-    if paid is not None:
-        if method not in ("cash", "transfer"):
+                 or data.get("_payment_method") or "").lower()
+    pay_status = str(data.get("payment_status")
+                     or data.get("payment_type") or "").lower()
+    if pay_status in ("part", "partially_paid", "part_paid"):
+        pay_status = "partial"
+    # Explicit payment only: amount_paid + method + full/part, or an
+    # explicit cash/transfer split (which states method and amount).
+    _split = cash is not None or transfer is not None
+    if paid is not None and not _split:
+        if method not in ("cash", "transfer", "mixed"):
             return err(422, "validation_failed", "Check the fields.",
                        {"payment_method": ["Choose cash or transfer."]})
+        if pay_status not in ("full", "partial"):
+            return err(422, "validation_failed", "Check the fields.",
+                       {"payment_status": [
+                           "Say whether payment is full or part."]})
         if paid < 0 or paid > total:
             return err(422, "validation_failed", "Check the fields.",
                        {"amount_paid": ["Paid cannot be more than the total."]})
-        cash = paid if method == "cash" else _D("0")
-        transfer = paid if method == "transfer" else _D("0")
-    else:
+        if method == "mixed":
+            if cash is None or transfer is None or cash + transfer != paid:
+                return err(422, "validation_failed", "Check the fields.",
+                           {"payment_method": [
+                               "Enter the cash and transfer amounts."]})
+        else:
+            cash = paid if method == "cash" else _D("0")
+            transfer = paid if method == "transfer" else _D("0")
+    elif _split:
         cash = cash or _D("0")
         transfer = transfer or _D("0")
+        if cash < 0 or transfer < 0:
+            return err(422, "validation_failed", "Check the fields.",
+                       {"amount_paid": ["Enter the amount paid."]})
         paid = cash + transfer
         if paid > total:
             return err(422, "validation_failed", "Check the fields.",
                        {"amount_paid": ["Paid cannot be more than the total."]})
         method = ("cash" if cash and not transfer else
                   "transfer" if transfer and not cash else
-                  "mixed" if cash and transfer else "")
+                  "mixed" if cash and transfer else method)
+        if not method:
+            return err(422, "validation_failed", "Check the fields.",
+                       {"payment_method": ["Choose cash or transfer."]})
+        if not pay_status:
+            pay_status = "full" if paid == total else "partial"
+    else:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"amount_paid": ["Enter the amount paid."],
+                    "payment_method": ["Choose cash or transfer."],
+                    "payment_status": ["Say whether payment is full or part."]})
+    balance = (total - paid).quantize(_D("0.01"))
+    if pay_status == "full" and balance != 0:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"payment_status": [
+                       "Full payment must cover the whole total."]})
+    if pay_status == "partial" and balance == 0:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"payment_status": [
+                       "This amount pays the whole total. Choose full."]})
     data["amount_received_cash"] = str(cash.quantize(_D("0.01")))
     data["amount_received_transfer"] = str(transfer.quantize(_D("0.01")))
-    balance = (total - paid).quantize(_D("0.01"))
     data["balance"] = str(balance)
+    data["payment_status"] = pay_status
     data["payment_type"] = "full" if balance == 0 else "partial"
     data["_payment_method"] = method
     data["_amount_paid"] = str(paid.quantize(_D("0.01")))
     return None
 
 
+def _normalise_reported_sale(data):
+    """Reported sale: material/packs explicit, unit price stamped from
+    the MD sales-manager price -- a client unit_price is never trusted."""
+    from decimal import Decimal as _D
+    from pricing.models import (normalize_price_material,
+                                normalize_price_size)
+    material = normalize_price_material(
+        data.get("material") or data.get("material_type") or "")
+    if material not in ("wheat", "maize"):
+        return err(422, "validation_failed", "Check the fields.",
+                   {"material": ["Choose wheat or maize."]})
+    data["material"] = material
+    try:
+        packs = int(data.get("packs", data.get("qty_sold",
+                                                 data.get("quantity"))))
+        if packs <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return err(422, "validation_failed", "Check the fields.",
+                   {"packs": ["Enter the packs sold."]})
+    data["packs"] = packs
+    size_raw = (data.get("pack_size_kg") or data.get("pack_size")
+                or data.get("product_size") or "10")
+    size_label = normalize_price_size(
+        size_raw if str(size_raw).endswith("kg") else f"{size_raw}kg")
+    try:
+        size_kg = _D(size_label.replace("kg", ""))
+    except Exception:
+        size_kg = _D("10"); size_label = "10kg"
+    data["pack_size_kg"] = str(size_kg)
+    on = data.get("date") or date.today().isoformat()
+    try:
+        on_date = date.fromisoformat(str(on)[:10])
+    except ValueError:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"date": ["Enter a valid date."]})
+    data["date"] = on_date.isoformat()
+    PriceConfig = apps.get_model("pricing.PriceConfig")
+    price = PriceConfig.get_active_price(
+        "sales_manager", material, size_label, on_date, allow_future=True)
+    if price is None or _D(str(price)) <= 0:
+        return err(422, "sales_manager_price_not_set",
+                   "The MD has not set the sales manager price for this "
+                   "material yet. Ask the MD to set the sales manager price.",
+                   {"material": ["Price not set by MD."]})
+    price = _D(str(price)).quantize(_D("0.01"))
+    data["unit_price"] = str(price)
+    data["total"] = str((price * packs).quantize(_D("0.01")))
+    return None
+
+
+def _stamp_team_pricing(data, material, require_price):
+    """Stamp SM price + sales-team commission on distribution/result
+    creates; client price/commission figures are never trusted.
+    Returns error response or None."""
+    from .team_sales import price_not_set, sm_commission_pct, sm_price
+    from decimal import Decimal as _D
+    on_raw = data.get("date") or date.today().isoformat()
+    try:
+        on = date.fromisoformat(str(on_raw)[:10])
+    except ValueError:
+        on = date.today()
+    data["date"] = on.isoformat()
+    price = sm_price(material, on) if material else None
+    if require_price and (price is None or _D(str(price)) <= 0):
+        return price_not_set(material)
+    price = _D(str(price or 0)).quantize(_D("0.01"))
+    if price > 0:
+        data["unit_price"] = str(price)
+        data["unit_price_piece"] = str((price / 10).quantize(_D("0.01")))
+    else:
+        # No MD price yet: projection stays zero on the model default;
+        # a zero unit_price in the payload would trip positivity checks.
+        data.pop("unit_price", None)
+        data.pop("unit_price_piece", None)
+    data["commission_pct"] = str(sm_commission_pct(material, on))
+    for _k in ("commission_amount", "expected_return", "gross_value",
+               "net_due_to_company", "expected_company_amount"):
+        data.pop(_k, None)
+        data.pop(f"{_k}_id", None)
+    return None
+
+
+def _normalise_distribution(data):
+    """Team give: member/material/qty aliases + SM pricing stamp.
+    Goods can be given before the MD sets a price (projection is then
+    zero); the sale itself is blocked until the price exists."""
+    for _a in ("team_member_id", "member_id", "salesperson_id",
+               "person_id"):
+        if not data.get("sales_person_id") and data.get(_a):
+            data["sales_person_id"] = data[_a]
+    if isinstance(data.get("sales_person"), dict):
+        data["sales_person_id"] = data["sales_person"].get("id")
+    material = str(data.get("material_type") or data.get("material")
+                   or "").strip().lower()
+    if material:
+        data["material_type"] = material
+    if data.get("qty_given") is None:
+        for _a in ("packs", "quantity", "qty"):
+            if data.get(_a) is not None:
+                data["qty_given"] = data[_a]
+                break
+    return _stamp_team_pricing(data, material, require_price=False)
+
+
 def _normalise_warehouse_delivery(data, user):
-    """Owner 2026-12-26 warehouse fields: driver name/phone, quantity,
-    material, warehouse/state, receiver name/phone. Aliases accepted;
-    warehouse may be named instead of id (created/reused by name)."""
+    """Warehouse delivery: typed warehouse name + state, driver and
+    receiver name/phone, material and quantity are all explicit.
+    A warehouse_id is ignored entirely -- there is no warehouse picker
+    and no Warehouse record is required, created or linked. A bare
+    string "warehouse" is a typed name. Idempotent."""
     if not data.get("supply_to") and (data.get("receiver_name")
                                       or data.get("receiver")):
         data["supply_to"] = data.get("receiver_name") or data.get("receiver")
@@ -1490,43 +1792,134 @@ def _normalise_warehouse_delivery(data, user):
                                    or data.get("phone"))
     if not data.get("driver_name") and data.get("driver"):
         data["driver_name"] = data["driver"]
-    if not data.get("material_type") and data.get("material"):
-        data["material_type"] = str(data["material"]).lower()
+    if not data.get("driver_phone") and data.get("driver_phone_number"):
+        data["driver_phone"] = data["driver_phone_number"]
+    from pricing.models import normalize_price_material, normalize_price_size
+    material = normalize_price_material(
+        data.get("material_type") or data.get("material") or "")
     if data.get("quantity") is None:
         for _a in ("qty", "packs", "bags"):
             if data.get(_a) is not None:
                 data["quantity"] = data[_a]
                 break
-    size = str(data.get("product_size") or "10kg").lower()
-    data["product_size"] = "1kg" if size in ("1", "1kg") else "10kg"
-    if not data.get("delivery_name"):
-        data["delivery_name"] = str(
-            data.get("warehouse_name") or data.get("state")
-            or "Warehouse delivery")[:200]
-    wid = data.get("warehouse_id", data.get("warehouse"))
-    if isinstance(wid, dict):
-        wid = wid.get("id")
-    if wid in (None, "") and (data.get("warehouse_name")
-                              or data.get("state")):
-        Warehouse = apps.get_model("finished_store.Warehouse")
-        name = str(data.get("warehouse_name")
-                   or f"{data.get('state')} Warehouse").strip()
-        wh, _created = Warehouse.objects.get_or_create(
-            name=name, defaults={"state": str(data.get("state") or ""),
-                                 "created_by_id": user.pk})
-        if data.get("state") and not wh.state:
-            wh.state = str(data["state"])
-            wh.save(update_fields=["state"])
-        data["warehouse_id"] = wh.pk
-    elif wid not in (None, ""):
-        data["warehouse_id"] = wid
-        if not data.get("state"):
-            Warehouse = apps.get_model("finished_store.Warehouse")
-            wh = Warehouse.objects.filter(pk=wid).first() \
-                if str(wid).isdigit() else None
-            if wh is not None and wh.state:
-                data["state"] = wh.state
+    data["product_size"] = normalize_price_size(
+        data.get("product_size") or data.get("pack_size")
+        or data.get("pack_size_kg") or "10kg")
+    if data["product_size"] not in ("10kg", "1kg"):
+        data["product_size"] = "10kg"
+    typed_name = str(data.get("warehouse_name")
+                     or data.get("warehouse_typed_name") or "").strip()
+    wh = data.get("warehouse")
+    if isinstance(wh, dict):
+        typed_name = typed_name or str(wh.get("name") or "").strip()
+    elif isinstance(wh, str) and wh.strip() and not wh.strip().isdigit():
+        typed_name = typed_name or wh.strip()
+    # warehouse_id / numeric warehouse: ignored, never linked or filled.
+    data["warehouse_id"] = None
+    data.pop("warehouse", None)
+    data["warehouse_name"] = typed_name[:200]
+    if data.get("state"):
+        data["state"] = str(data["state"]).strip()[:100]
+    fields = {}
+    if material not in ("wheat", "maize"):
+        fields["material"] = ["Choose wheat or maize."]
+    else:
+        data["material_type"] = material
+    if not typed_name:
+        fields["warehouse_name"] = ["Type the warehouse name."]
+    if not str(data.get("state") or "").strip():
+        fields["state"] = ["Enter the state."]
+    if not str(data.get("driver_name") or "").strip():
+        fields["driver_name"] = ["Enter the driver name."]
+    if not str(data.get("driver_phone") or "").strip():
+        fields["driver_phone"] = ["Enter the driver phone."]
+    if not str(data.get("supply_to") or "").strip():
+        fields["receiver_name"] = ["Enter the receiver name."]
+    if not str(data.get("supply_to_phone") or "").strip():
+        fields["receiver_phone"] = ["Enter the receiver phone."]
+    try:
+        qty = int(data.get("quantity"))
+        if qty <= 0 or str(qty) != str(data.get("quantity")).strip():
+            raise ValueError
+        data["quantity"] = qty
+    except (TypeError, ValueError):
+        fields["quantity"] = ["Enter the quantity."]
+    if fields:
+        return err(422, "validation_failed", "Check the fields.", fields)
+    if not str(data.get("delivery_name") or "").strip():
+        data["delivery_name"] = typed_name[:200]
     return None
+
+
+def _resolve_dispute(ep, pid, data, user, role, parent):
+    """Dispute resolution must say where custody goes: accepted moves
+    it to the receiver exactly once; returned leaves it with the
+    sender. Anything else leaves the record disputed (422)."""
+    res = ep["resource"]
+    if parent is None:
+        return err(404, "not_found", "Record not found.")
+    if not getattr(parent, "recipient_id", None):
+        return err(422, "missing_receiver",
+                   "Choose the receiver for this handover.",
+                   {"recipient": ["Choose the receiver."]})
+    if str(getattr(parent, "status", "")).lower() not in (
+            "disputed", "needs_review", "review"):
+        return err(409, "invalid_transition",
+                   "This handover is not in dispute.")
+    outcome = str(data.get("outcome") or data.get("decision")
+                  or data.get("resolution") or "").strip().lower()
+    reason = str(data.get("reason") or data.get("note") or "").strip()
+    sender = getattr(parent, "sent_by", None) or getattr(
+        parent, "sender", None) or getattr(parent, "recorded_by", None)
+    if outcome in ("received", "accept", "accepted", "confirm",
+                   "confirmed"):
+        if res == "money-handovers":
+            return err(422, "validation_failed",
+                       "Record the money receipt to confirm this handover.",
+                       {"outcome": ["Record the receipt instead."]})
+        from .custody import (accept_finished_handover,
+                              accept_production_handover,
+                              accept_sales_handover)
+        if res == "production-handovers":
+            accept_production_handover(parent)
+            parent.status = "accepted"
+        elif res == "finished-handovers":
+            move = max(0, (parent.packs or 0)
+                       - (parent.received_packs or 0)
+                       - (parent.returned_packs or 0))
+            if move:
+                accept_finished_handover(parent, move)
+            parent.received_packs = (parent.received_packs or 0) + move
+            parent.status = "accepted"
+            parent.save(update_fields=["status", "received_packs"])
+        else:
+            accept_sales_handover(parent)
+            parent.status = "received"
+            parent.save(update_fields=["status"])
+        event = "handover_accepted"
+    elif outcome in ("returned", "return", "reject", "rejected"):
+        if not reason:
+            return err(422, "validation_failed", "Check the fields.",
+                       {"reason": ["Write the reason for returning."]})
+        parent.status = "returned"
+        parent.save(update_fields=["status"])
+        event = "handover_returned"
+    else:
+        return err(422, "validation_failed", "Check the fields.",
+                   {"outcome": [
+                       "Say whether the goods were received or returned."]})
+    rec = make_generic(ep, {**data, "outcome": outcome}, user, role,
+                       status=parent.status)
+    _notify(event, actor=user, sender=sender,
+            receiver=getattr(parent, "recipient", None),
+            extra_users=tuple(x for x in (sender,) if x),
+            reference=f"api:{res}:{pid}",
+            dedupe_suffix=f"dispute:{outcome}",
+            payload={"resource": res, "record_id": pid,
+                     "action": "dispute_resolved"})
+    out = serialize(parent, role, user=user)
+    out["event_id"] = rec.id; out["locked"] = True
+    return ok(out, 200)
 
 
 def _confirm_return(ep, pid, data, user, role):
@@ -1607,6 +2000,14 @@ def handle(request, ep, user, role, params):
     if ep.get("source") == "custody-batch":
         from .custody import handle_custody
         return handle_custody(request, ep, user, role, params, data)
+    # Team members/sales (owner 2026-12-27): picker list carries goods
+    # in hand; team sale stamps SM price/commission server-side.
+    if ep["path"].startswith("/api/v1/team-sales/") or \
+            ep["path"].startswith("/api/v1/team-members/"):
+        from .team_sales import team_members, team_sales
+        if ep["path"].startswith("/api/v1/team-sales/"):
+            return team_sales(request, ep, user, role, params, data)
+        return team_members(request, ep, user, role, params, data)
     if ep.get("source") == "v2-gaps":
         from .gaps import handle_v2
         _v2 = handle_v2(request, ep, user, role, params, data)
@@ -1626,7 +2027,7 @@ def handle(request, ep, user, role, params):
         return special(request, ep, user, role, params)
     if ep["path"] in ("/api/v1/receipts/{code}/", "/api/v1/receipts/{ref}/"):
         from .gaps import receipt_lookup
-        found = receipt_lookup(pid, full=user is not None)
+        found = receipt_lookup(pid, full=user is not None, user=user, role=role)
         if found == "invalid":
             return err(422, "invalid_qr",
                        "This QR code is not a genuine Noor receipt.")
@@ -1661,25 +2062,44 @@ def handle(request, ep, user, role, params):
             if "biometric_enabled" in data: dev.biometric_enabled = data["biometric_enabled"]
             if "platform" in data: dev.platform = data["platform"]
             dev.save()
-            return ok(serialize(dev, role))
+            out = serialize(dev, role)
+            out["notifications_unread"] = _unread_count(user)
+            out["unread_count"] = out["notifications_unread"]
+            # Registering re-sent push for recent unread (core); report it.
+            out["catch_up"] = getattr(dev, "catch_up", None)
+            return ok(out)
         dev, _created = Device.objects.get_or_create(user_id=user.pk, device_id=device_id)
-        return ok(serialize(dev, role))
+        out = serialize(dev, role)
+        out["notifications_unread"] = _unread_count(user)
+        out["unread_count"] = out["notifications_unread"]
+        return ok(out)
     if ep["resource"] == "notifications":
         if ep["path"].endswith("read-all/"):
             from django.utils import timezone as _tz
-            Notification.objects.filter(user_id=user.pk, is_read=False).update(is_read=True, read_at=_tz.now())
+            # All rows incl. legacy suppressed FYI, so no phantom remains.
+            marked = Notification.objects.filter(
+                user_id=user.pk, is_read=False).update(
+                    is_read=True, read_at=_tz.now())
             prefs = _save_preferences(user, data["preferences"]) \
                 if isinstance(data.get("preferences"), dict) else _get_preferences(user)
-            return ok({"status": "all_read", "unread_count": 0, "preferences": prefs})
+            unread = _unread_count(user)  # recount, never assume
+            return ok({"status": "all_read", "unread_count": unread,
+                       "notifications_unread": unread,
+                       "marked_read": marked, "preferences": prefs})
         if kind == "action":
             n = Notification.objects.filter(pk=pid, user_id=user.pk).first()
             if not n: return err(404, "not_found", "Notification not found.")
             from django.utils import timezone as _tz
-            n.is_read = True; n.read_at = _tz.now(); n.save(update_fields=["is_read", "read_at"])
+            if not n.is_read:
+                n.is_read = True
+                if n.read_at is None:
+                    n.read_at = _tz.now()
+                n.save(update_fields=["is_read", "read_at"])
             out = serialize(n, role)
             if isinstance(data.get("preferences"), dict):
                 out["preferences"] = _save_preferences(user, data["preferences"])
-            out["unread_count"] = Notification.objects.filter(user_id=user.pk, is_read=False).count()
+            out["unread_count"] = _unread_count(user)
+            out["notifications_unread"] = out["unread_count"]
             return ok(out)
     if ep["resource"] == "attachments" and method == "POST":
         f = request.FILES.get("file")
@@ -1702,8 +2122,8 @@ def handle(request, ep, user, role, params):
         csv_text, row_count = build_export_csv(report, data)
         if csv_text is None:
             return err(422, "validation_failed",
-                       "Unknown report. Use weekly, sales, production, deliveries, money or expenses.",
-                       {"report": ["Unknown report."]})
+                       "Choose a report to export.",
+                       {"report": ["Choose a report."]})
         job = ExportJob.objects.create(requested_by=user.pk, report=report,
                                        fmt="csv", params=data, status="ready",
                                        csv_text=csv_text)
@@ -1713,11 +2133,22 @@ def handle(request, ep, user, role, params):
             payload={"report": job.report, "rows": row_count}, owner_id=user.pk, owner_role=role)
         return ok(out, 201)
 
+    if ep["resource"] == "warehouses":
+        # Typed warehouse name on each delivery wins: no picker list,
+        # no create/edit. List stays an empty list for old app builds.
+        if kind == "list":
+            return ok([], count=0, next_cursor=None, limit=0)
+        return err(422, "warehouse_typed_name",
+                   "Type the warehouse name on each delivery. "
+                   "There is no warehouse list to choose from.")
     if kind == "list":
         if ep["resource"] == "staff" and role != "md":
             return err(403, "forbidden_role", "Staff list is for the MD only.")
+        _catch_up = None
         if ep["resource"] == "notifications":
-            items = [serialize(o, role, user=user) for o in Notification.objects.filter(user_id=user.pk)[:500]]
+            items, _catch_up = _notifications_catch_up(request, user, role)
+            if items is None:
+                return _catch_up
         elif model is not None:
             try:
                 _qs = filtered_qs(request, model)
@@ -1758,8 +2189,18 @@ def handle(request, ep, user, role, params):
                      filtered_qs(request, model)]
         page, meta = paginate(request, items)
         if ep["resource"] == "notifications":
-            meta["unread_count"] = Notification.objects.filter(user_id=user.pk, is_read=False).count()
+            meta["unread_count"] = _unread_count(user)
+            meta["notifications_unread"] = meta["unread_count"]
             meta["preferences"] = _get_preferences(user)
+            if _catch_up is not None:
+                _catch_up["returned"] = len(page)
+                _catch_up["next_cursor"] = meta.get("next_cursor")
+                _catch_up["has_more"] = bool(
+                    meta.get("next_cursor")
+                    or _catch_up["total"] > len(items))
+                _catch_up["unread_count"] = meta["unread_count"]
+                _catch_up["notifications_unread"] = meta["unread_count"]
+                meta["catch_up"] = _catch_up
         return ok(page, **meta)
 
     if kind == "detail":
@@ -1788,12 +2229,34 @@ def handle(request, ep, user, role, params):
     if kind in ("create", "config_write"):
         # Normalise first so credit/money checks see server figures
         # (locked direct price, derived balance), not client claims.
+        if method == "POST" and data.get("credit_amount") is not None:
+            # Credit block is reported before field validation so the
+            # MD alert fires even on an incomplete credit sale.
+            try:
+                enforce_write(ep, data, user, role)
+            except E.ApiError as e:
+                if e.code in ("credit_limit_exceeded",
+                              "credit_override_forbidden"):
+                    _notify_credit_blocked(ep, data, user, role)
+                    return err(e.status, e.code, e.message, e.fields)
         if ep["resource"] == "direct-sales" and method == "POST":
             _ds_err = _normalise_direct_sale(data)
             if _ds_err is not None:
                 return _ds_err
         if ep["resource"] == "warehouse-deliveries" and method == "POST":
-            _normalise_warehouse_delivery(data, user)
+            _wh_err = _normalise_warehouse_delivery(data, user)
+            if _wh_err is not None:
+                return _wh_err
+        if ep["resource"] == "reported-sales" and method == "POST":
+            _rs_err = _normalise_reported_sale(data)
+            if _rs_err is not None:
+                return _rs_err
+        if ep["resource"] == "prices" and method == "POST":
+            _normalise_price(data)
+        if ep["resource"] == "distributions" and method == "POST":
+            _dist_err = _normalise_distribution(data)
+            if _dist_err is not None:
+                return _dist_err
         try: enforce_write(ep, data, user, role)
         except E.ApiError as e:
             if e.code in ("credit_limit_exceeded", "credit_override_forbidden"):
@@ -1826,19 +2289,24 @@ def handle(request, ep, user, role, params):
                        "target_hit_at"):
                 data.pop(_k, None)
                 data.pop(f"{_k}_id", None)
-        if ep["resource"] == "reported-sales" and not data.get("total"):
-            try:
-                from decimal import Decimal as _D
-                data["total"] = str((_D(str(data.get("unit_price") or 0))
-                                     * int(data.get("packs") or 0)))
-            except Exception:
-                pass
         if ep["resource"] == "direct-sales" and method == "POST":
             _ds_err = _normalise_direct_sale(data)
             if _ds_err is not None:
                 return _ds_err
         if ep["resource"] == "warehouse-deliveries" and method == "POST":
-            _normalise_warehouse_delivery(data, user)
+            _wh_err = _normalise_warehouse_delivery(data, user)
+            if _wh_err is not None:
+                return _wh_err
+        if ep["resource"] == "reported-sales" and method == "POST":
+            _rs_err = _normalise_reported_sale(data)
+            if _rs_err is not None:
+                return _rs_err
+        if ep["resource"] == "prices" and method == "POST":
+            _normalise_price(data)
+        if ep["resource"] == "distributions" and method == "POST":
+            _dist_err = _normalise_distribution(data)
+            if _dist_err is not None:
+                return _dist_err
         if method == "POST":
             _name_err, _existing_name = _normalise_name_payload(ep, data)
             if _name_err is not None:
@@ -1885,11 +2353,29 @@ def handle(request, ep, user, role, params):
                 if ep["resource"] == "targets":
                     from .target_rewards import target_out
                     out = target_out(obj, role)
+                if ep["resource"] == "distributions":
+                    from .team_sales import member_out
+                    _person = apps.get_model(
+                        "sales.SalesPerson").objects.filter(
+                        pk=obj.sales_person_id).first()
+                    out["price_channel"] = "sales_manager"
+                    out["commission_channel"] = "sales_team"
+                    if _person is not None:
+                        out["member"] = member_out(_person)
+                        out["goods_in_hand"] = out["member"]["goods_in_hand"]
+                if ep["resource"] == "prices":
+                    out["price_channel"] = obj.channel
                 if ep["resource"] == "direct-sales":
                     out["amount_paid"] = data.get("_amount_paid")
                     out["payment_method"] = data.get("_payment_method") or None
                     out["payment_status"] = ("full" if obj.payment_type == "full"
                                              else "part")
+                    out["payment_status_label"] = (
+                        "Paid in full" if obj.payment_type == "full"
+                        else "Part paid")
+                    out["payment_method_label"] = (
+                        out["payment_method"] or "").title() or None
+                    out["material_label"] = (obj.material_type or "").title()
                     out["price_locked"] = True
                 return ok(out, 201 if method == "POST" else 200)
             except ValidationError as e:
@@ -1907,11 +2393,17 @@ def handle(request, ep, user, role, params):
         if ep["resource"] == "warehouse-deliveries" and action == "verify" and \
                 str(data.get("decision") or "").lower() in ("rejected", "reject", "not_verified"):
             return err(422, "validation_failed",
-                       "Use POST /warehouse-deliveries/{id}/reject/ to reject a delivery.",
-                       {"decision": ["Use the reject endpoint."]})
+                       "Reject this delivery with a reason instead.",
+                       {"decision": ["Write the reason for rejecting."]})
         _pm, _parent_before = parent_obj(ep, pid)
         if _parent_before is None and str(pid).isdigit():
             _parent_before = ApiRecord.objects.filter(kind=ep["resource"], pk=pid).first()
+        if action == "resolve" and ep["resource"] in (
+                "production-handovers", "finished-handovers",
+                "sales-handovers", "direct-sales-issues",
+                "money-handovers"):
+            return _resolve_dispute(ep, pid, data, user, role,
+                                    _parent_before)
         # Idempotent actions: a queued/retried accept/reject/verify
         # whose desired end state already happened is success, not a
         # Needs-attention conflict, and custody never moves twice.
@@ -1928,6 +2420,9 @@ def handle(request, ep, user, role, params):
                 _out = serialize(_parent_before, role, user=user)
                 _out["idempotent"] = True; _out["locked"] = True
                 return ok(_out, 200)
+        if ep["resource"] == "distributions" and action == "results" \
+                and str(data.get("qty_sold")) in ("0", "0.0"):
+            data.pop("qty_sold", None)  # returns-only result is valid
         try:
             enforce_write(ep, data, user, role)
             from .stage2 import validate_positive as _vp
@@ -1936,7 +2431,10 @@ def handle(request, ep, user, role, params):
                 _rt = str(data.get("return_type") or data.get("type") or "").strip().lower()
                 if _rt in ("final", "partial"):
                     data["is_final"] = _rt == "final"
-                elif isinstance(data.get("is_final"), str):
+                elif isinstance(data.get("is_final"), str) and \
+                        data["is_final"].strip().lower() in (
+                            "true", "1", "yes", "final",
+                            "false", "0", "no", "partial"):
                     data["is_final"] = data["is_final"].strip().lower() in ("true", "1", "yes", "final")
                 if not data.get("reason") and data.get("note"):
                     data["reason"] = data["note"]
@@ -1945,6 +2443,12 @@ def handle(request, ep, user, role, params):
                 if _job is None:
                     raise E.ApiError(404, "not_found", "Cleaning job not found.")
                 check_cleaning_return(_job, data)
+                if _rt not in ("final", "partial") and \
+                        not isinstance(data.get("is_final"), bool):
+                    raise E.ApiError(
+                        422, "validation_failed", "Check the fields.",
+                        {"return_type": [
+                            "Say whether this return is partial or final."]})
             if ep["resource"] == "distributions" and action == "results":
                 from .stage2 import check_team_result
                 _dm, _dist = parent_obj(ep, pid) if False else (None, None)
@@ -1954,6 +2458,59 @@ def handle(request, ep, user, role, params):
                 if _dist is None:
                     raise E.ApiError(404, "not_found", "Distribution not found.")
                 check_team_result(_dist, data)
+                # Member/material come from the distribution, price and
+                # commission from the SM config (owner 2026-12-27):
+                # promoter/driver figures from the client are ignored.
+                data["sales_person_id"] = _dist.sales_person_id
+                data["material_type"] = _dist.material_type
+                data.setdefault("qty_sold", 0)
+                data.setdefault("qty_returned", 0)
+                _stamp_err = _stamp_team_pricing(
+                    data, _dist.material_type,
+                    require_price=bool(int(data.get("qty_sold") or 0)))
+                if _stamp_err is not None:
+                    return _stamp_err
+                from decimal import Decimal as _D2
+                _gross = _D2(str(data.get("unit_price") or 0)) \
+                    * int(data.get("qty_sold") or 0)
+                _expected = _gross - (_gross * _D2(
+                    str(data.get("commission_pct") or 0))
+                    / _D2("100")).quantize(_D2("0.01"))
+                _pay = str(data.get("payment_status")
+                           or data.get("payment_type") or "").lower()
+                _amt = next((data[n] for n in (
+                    "amount_received", "money_received", "amount_paid")
+                    if data.get(n) not in (None, "")), None)
+                if _amt is not None and data.get("amount_returned") is None:
+                    data["amount_returned"] = _amt
+                if _pay == "full":
+                    data["amount_returned"] = str(_expected)
+                elif _pay in ("partial", "part") \
+                        and data.get("amount_returned") is None:
+                    raise E.ApiError(
+                        422, "validation_failed", "Check the fields.",
+                        {"amount_received": [
+                            "Enter the money received for a partial "
+                            "payment."]})
+                elif _pay not in ("full", "partial", "part") and \
+                        _expected > 0 and \
+                        data.get("amount_returned") is None:
+                    raise E.ApiError(
+                        422, "validation_failed", "Check the fields.",
+                        {"payment_status": [
+                            "Say whether payment is full or partial."]})
+                elif _pay and _pay not in ("full", "partial", "part"):
+                    raise E.ApiError(
+                        422, "validation_failed", "Check the fields.",
+                        {"payment_status": ["Choose full or partial."]})
+                if data.get("amount_returned") is not None and _D2(
+                        str(data["amount_returned"])) > _expected:
+                    raise E.ApiError(
+                        422, "payment_exceeds_company_due",
+                        "Money received cannot be more than the company "
+                        "amount due after commission.",
+                        {"amount_received": [
+                            f"Company due is {_expected:.2f}."]})
             if action in ("accept","dispute","verify","resolve") and ep["resource"] not in ("staff","notifications"):
                 _m,_o = parent_obj(ep, pid)
                 if _m is not None and _o is None: raise E.ApiError(404,"not_found","Record not found.")
@@ -2060,6 +2617,26 @@ def handle(request, ep, user, role, params):
                 _after_action(ep, action, data, user, role, pid, obj)
                 _notify_action(ep, action, data, user, role, pid, _parent_before, created=obj)
                 out = serialize(obj, role, user=user)
+                if ep["resource"] == "distributions" and action == "results":
+                    from .custody import money_in_hand, money_str
+                    from .team_sales import member_out
+                    out["price_channel"] = "sales_manager"
+                    out["commission_channel"] = "sales_team"
+                    out["company_due"] = money_str(obj.net_due_to_company)
+                    out["expected_company_amount"] = out["company_due"]
+                    out["amount_received"] = money_str(obj.amount_returned)
+                    out["payment_status"] = (
+                        "full" if obj.amount_returned
+                        >= obj.net_due_to_company else "partial")
+                    out["money_in_hand"] = money_str(
+                        money_in_hand(user, role))
+                    out["sales_balance"] = out["money_in_hand"]
+                    _person = apps.get_model(
+                        "sales.SalesPerson").objects.filter(
+                        pk=obj.sales_person_id).first()
+                    if _person is not None:
+                        out["member"] = member_out(_person)
+                        out["goods_in_hand"] = out["member"]["goods_in_hand"]
                 if ep["resource"] == "money-handovers" and action == "receipts":
                     _pm2, _parent2 = parent_obj(ep, pid)
                     if _parent2 is not None:
@@ -2245,12 +2822,12 @@ def _close_cleaning_job(user, role, data, pid):
     job.status = "closed"
     job.save(update_fields=["status", "counts_differ"])
     if job.counts_differ:
-        # Recorded, never blocked. One notification each to GM + MD
-        # (matrix recipients); dedupe makes repeat closes harmless.
+        # Recorded, never blocked. Final shortfall/over is critical:
+        # MD only, never GM as well.
         if True:
             _notify("cleaning_count_difference", actor=user,
                     sender=getattr(job, "issued_by", None),
-                    receiver=user,
+                    receiver=None, extra_roles=("md",),
                     reference=f"api:cleaning-jobs:{job.pk}",
                     dedupe_suffix="count_difference",
                     payload={"resource": "cleaning-jobs", "record_id": job.pk, "cleaner": getattr(job, "cleaner", ""),
@@ -2297,9 +2874,10 @@ def _after_action(ep, action, data, user, role, pid, obj):
                     job.counts_differ = clean_total > job.issued_bags
                     job.save(update_fields=["status", "counts_differ"])
                     if job.counts_differ:
+                        # Over-received is critical: MD only.
                         _notify("cleaning_count_difference", actor=user,
                                 sender=getattr(job, "issued_by", None),
-                                receiver=user,
+                                receiver=None, extra_roles=("md",),
                                 reference=f"api:cleaning-jobs:{job.pk}",
                                 dedupe_suffix=f"over_received:{clean_total}",
                                 payload={"resource": "cleaning-jobs", "record_id": job.pk, "cleaner": job.cleaner,

@@ -3,15 +3,15 @@
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Production dashboard</h1></div><div>
 {% if current_user.is_production_officer %}
-<a class="button button-primary" href="{% url 'production:record_milling' %}">Record milling</a>
-<a class="button button-primary" href="{% url 'production:record_packaging' %}">Record packaging</a>
-<a class="button button-secondary" href="{% url 'production:issue_to_store' %}">Issue sacks to store</a>
+<a class="button button-primary" href="{% url 'operations:milling' %}">Record milling</a>
+<a class="button button-primary" href="{% url 'operations:packaging' %}">Record packaging</a>
+<a class="button button-secondary" href="{% url 'production:issue_to_store' %}">Send packs to store</a>
 {% endif %}
 <a class="button button-secondary" href="{% url 'production:outstanding' %}">Outstanding bags</a>
 <a class="button button-secondary" href="{% url 'production:list' %}">Production records</a>
 </div></div>
 {% if current_user.is_production_officer and pending_transfers %}
-<div class="notice" role="status">{{ pending_transfers|length }} transfers waiting for confirmation. <a href="{% url 'production:outstanding' %}">Confirm now</a></div>
+<div class="notice" role="status">{{ pending_transfers|length }} handovers waiting for you. <a href="{% url 'production:outstanding' %}">Accept now</a></div>
 {% endif %}
 {% if current_user.is_production_officer and outstanding_total and outstanding_total > 0 %}
 <div class="notice" role="status">{{ outstanding_total }} bags waiting to be milled.</div>
@@ -26,27 +26,27 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">FLOOR</span><h2>Floor balances</h2></div></div>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags</span></div><span class="metric-value">{{ balance_maize|default:0 }}</span><span class="metric-label">Bags in hand</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize powder</span></div><span class="metric-value">{{ powder_maize|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize flour</span></div><span class="metric-value">{{ powder_maize|floatformat:1 }} kg</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags</span></div><span class="metric-value">{{ balance_wheat|default:0 }}</span><span class="metric-label">Bags in hand</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat powder</span></div><span class="metric-value">{{ powder_wheat|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat flour</span></div><span class="metric-value">{{ powder_wheat|floatformat:1 }} kg</span></div>
 </div></section>
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">SACKS</span><h2>Sacks in hand and in transit</h2></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">PACKS</span><h2>Packs in hand and in transit</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize sacks in hand</span></div><span class="metric-value">{{ sacks_hand_maize }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize sacks in transit</span></div><span class="metric-value">{{ sacks_transit_maize }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat sacks in hand</span></div><span class="metric-value">{{ sacks_hand_wheat }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat sacks in transit</span></div><span class="metric-value">{{ sacks_transit_wheat }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize packs in hand</span></div><span class="metric-value">{{ sacks_hand_maize }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize packs in transit</span></div><span class="metric-value">{{ sacks_transit_maize }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat packs in hand</span></div><span class="metric-value">{{ sacks_hand_wheat }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat packs in transit</span></div><span class="metric-value">{{ sacks_transit_wheat }}</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PERIOD</span><h2>Period performance</h2></div></div>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Bags milled</span></div><span class="metric-value">{{ period_milled_bags }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Sacks packaged</span></div><span class="metric-value">{{ period_packaged_sacks }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Packs packaged</span></div><span class="metric-value">{{ period_packaged_sacks }}</span></div>
 </div></section>
 {% endif %}
 {% if all_user_stats %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TEAM</span><h2>Production team</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>Production officer</th><th class="number">Maize bags</th><th class="number">Wheat bags</th><th class="number">Milled in period</th><th class="number">Packaged in period</th><th class="number">Sacks in hand</th><th class="number">Sacks in transit</th><th class="number">Maize powder kg</th><th class="number">Wheat powder kg</th></tr></thead>
+<thead><tr><th>Production officer</th><th class="number">Maize bags</th><th class="number">Wheat bags</th><th class="number">Milled in period</th><th class="number">Packaged in period</th><th class="number">Packs in hand</th><th class="number">Packs in transit</th><th class="number">Maize flour kg</th><th class="number">Wheat flour kg</th></tr></thead>
 <tbody>
 {% for stat in all_user_stats %}
 <tr>

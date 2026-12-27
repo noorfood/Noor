@@ -31,19 +31,19 @@
 <tr><td><strong>Wheat</strong></td><td class="number">{{ wheat_value|floatformat:0 }}</td><td class="number">{{ wheat_received|floatformat:0 }}</td><td class="number">{{ wheat_outstanding|floatformat:0 }}</td></tr>
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TEAM SALES</span><h2>Sales results</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales person / Date</th><th>Material</th><th class="number">Bags sold</th><th class="number">Net due (₦)</th><th class="number">Money returned (₦)</th></tr></thead>
+<thead><tr><th>Sales person / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Net due (₦)</th><th class="number">Money returned (₦)</th></tr></thead>
 <tbody>
 {% for r in promoter_sales %}
-<tr><td class="cell-main"><strong>{{ r.sales_person.name }}</strong><span>{{ r.date }} · By {{ r.recorded_by.full_name }}</span></td><td><span class="status-pill">{{ r.material_type|upper }}</span></td><td class="number">{{ r.equivalent_sacks_sold|floatformat:1 }}</td><td class="number">{{ r.net_due_to_company|floatformat:0 }}</td><td class="number">{{ r.amount_returned|floatformat:0 }}</td></tr>
+<tr><td class="cell-main"><strong>{{ r.sales_person.name }}</strong><span>{{ r.date }} · By {{ r.recorded_by.full_name }}</span></td><td><span class="status-pill">{{ r.get_material_type_display }}</span></td><td class="number">{{ r.equivalent_sacks_sold|floatformat:1 }}</td><td class="number">{{ r.net_due_to_company|floatformat:0 }}</td><td class="number">{{ r.amount_returned|floatformat:0 }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No team sales match the current filter.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">DIRECT SALES</span><h2>Factory-gate sales</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Customer / Date</th><th>Material</th><th class="number">Bags sold</th><th class="number">Total value (₦)</th><th class="number">Received (₦)</th><th class="number">Outstanding (₦)</th></tr></thead>
+<thead><tr><th>Customer / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Total value (₦)</th><th class="number">Received (₦)</th><th class="number">Outstanding (₦)</th></tr></thead>
 <tbody>
 {% for d in direct_sales %}
-<tr><td class="cell-main"><strong>{{ d.buyer_name }}</strong><span>{{ d.date }}</span></td><td><span class="status-pill">{{ d.material_type|upper }}</span></td><td class="number">{{ d.qty_sold }}</td><td class="number">{{ d.total_sale_value|floatformat:0 }}</td><td class="number">{{ d.total_received|floatformat:0 }}</td><td class="number">{{ d.outstanding|floatformat:0 }}</td></tr>
+<tr><td class="cell-main"><strong>{{ d.buyer_name }}</strong><span>{{ d.date }}</span></td><td><span class="status-pill">{{ d.get_material_type_display }}</span></td><td class="number">{{ d.qty_sold }}</td><td class="number">{{ d.total_sale_value|floatformat:0 }}</td><td class="number">{{ d.total_received|floatformat:0 }}</td><td class="number">{{ d.outstanding|floatformat:0 }}</td></tr>
 {% empty %}
 <tr><td colspan="6" class="empty-state">No direct sales match the current filter.</td></tr>
 {% endfor %}
@@ -52,7 +52,7 @@
 <thead><tr><th>Person / Date</th><th>Material / Size</th><th class="number">Quantity</th><th class="number">Net payable (₦)</th><th class="number">Paid (₦)</th><th class="number">Outstanding (₦)</th><th>Status</th></tr></thead>
 <tbody>
 {% for r in sales %}
-<tr><td class="cell-main"><strong>{{ r.display_person }}</strong><span>{{ r.date }}</span></td><td><span class="status-pill">{{ r.material_type|upper }}</span> {{ r.product_size }}</td><td class="number">{{ r.qty_sold }}</td><td class="number">{{ r.net_payable|floatformat:0 }}</td><td class="number">{{ r.total_paid|floatformat:0 }}</td><td class="number">{{ r.amount_outstanding|floatformat:0 }}</td><td><span class="status-pill">{{ r.status|upper }}</span></td></tr>
+<tr><td class="cell-main"><strong>{{ r.display_person }}</strong><span>{{ r.date }}</span></td><td><span class="status-pill">{{ r.get_material_type_display }}</span> {% if r.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</td><td class="number">{{ r.qty_sold }}</td><td class="number">{{ r.net_payable|floatformat:0 }}</td><td class="number">{{ r.total_paid|floatformat:0 }}</td><td class="number">{{ r.amount_outstanding|floatformat:0 }}</td><td><span class="status-pill">{% if r.status == 'pending' %}Goods not yet given{% elif r.status == 'issued' %}Goods given{% elif r.status == 'paid' %}Fully paid{% elif r.status == 'partial' %}Part paid{% else %}{{ r.get_status_display }}{% endif %}</span></td></tr>
 {% empty %}
 <tr><td colspan="7" class="empty-state">No sales records match the current filter.</td></tr>
 {% endfor %}

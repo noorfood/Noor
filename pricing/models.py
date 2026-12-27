@@ -1,7 +1,88 @@
+import datetime as _dt
+import re as _re
+from decimal import Decimal as _Decimal, InvalidOperation as _InvalidOperation
+
+from django.core.exceptions import ValidationError
 from django.db import models
 from accounts.models import User
 from finished_store.models import PRODUCT_SIZE_CHOICES, CHANNEL_CHOICES
 from procurement.models import MATERIAL_CHOICES
+
+
+# Price rows have reached the server spelled several ways (app segment
+# values, website labels, older rows): "direct"/"gm" for the company
+# price, "sales_team"/"Sales Manager" for the SM price, "Maize",
+# "10 kg"/"10.0". The app's locked-price display already tolerates
+# those spellings, so the server lookup must too -- otherwise the form
+# shows the MD price and saving then claims the MD never set one.
+_CHANNEL_ALIASES = {
+    "company": "company", "company_direct": "company",
+    "direct": "company", "direct_sale": "company",
+    "direct_sales": "company", "gm": "company",
+    "general_manager": "company", "manager": "company",
+    "sales_manager": "sales_manager", "sales_team": "sales_manager",
+    "sm": "sales_manager", "sales": "sales_manager",
+    # Owner 2026-12-27: promoters/drivers use the sales-manager price;
+    # no separate promoter/driver price exists or is stored.
+    "promoter": "sales_manager", "driver": "sales_manager",
+    "team": "sales_manager", "team_member": "sales_manager",
+}
+_MATERIAL_ALIASES = {
+    "maize": "maize", "corn": "maize", "wheat": "wheat",
+}
+
+
+def _squash(value):
+    return _re.sub(r"[\s\-]+", "_", str(value or "").strip().lower())
+
+
+def normalize_price_channel(value):
+    """Canonical price channel, or the squashed input if unknown."""
+    key = _squash(value)
+    return _CHANNEL_ALIASES.get(key, key)
+
+
+def normalize_price_material(value):
+    """Canonical material ('maize'/'wheat'), or squashed input."""
+    key = _squash(value)
+    for prefix, canon in (("maize", "maize"), ("corn", "maize"),
+                          ("wheat", "wheat")):
+        if key == prefix or key.startswith(prefix + "_"):
+            return canon
+    return _MATERIAL_ALIASES.get(key, key)
+
+
+def normalize_price_size(value):
+    """Canonical pack size label: 10, '10.0', '10 kg', '10000g' all
+    become '10kg'; 1/'1.0' become '1kg'. Unknown input is returned
+    squashed so it simply matches nothing."""
+    if value in (None, ""):
+        return "10kg"
+    if isinstance(value, (int, float, _Decimal)):
+        num = _Decimal(str(value))
+    else:
+        m = _re.match(r"^\s*(\d+(?:\.\d+)?)\s*(kg|g)?\s*$",
+                      str(value).strip().lower())
+        if not m:
+            return _squash(value)
+        try:
+            num = _Decimal(m.group(1))
+        except _InvalidOperation:
+            return _squash(value)
+        if m.group(2) == "g":
+            num = num / 1000
+    if num <= 0:
+        return _squash(value)
+    label = format(num.normalize(), "f") if num == num.to_integral_value() \
+        else format(num.normalize(), "f")
+    return f"{label}kg"
+
+
+def _size_kg(label):
+    try:
+        return _Decimal(str(label).replace("kg", ""))
+    except _InvalidOperation:
+        return None
 
 # CommissionConfig channel choices — who earns commission on sales under the SM
 COMMISSION_CHANNEL_CHOICES = [
@@ -31,22 +112,82 @@ class PriceConfig(models.Model):
         return (f"Price | {self.channel}/{self.material_type}/{self.product_size} "
                 f"| ₦{self.price_per_unit} | From {self.effective_from}")
 
+    def save(self, *args, **kwargs):
+        if self.price_per_unit is None or _Decimal(str(self.price_per_unit)) <= 0:
+            raise ValidationError('Enter a price greater than zero.')
+        # New/edited rows are stored canonically whatever spelling the
+        # client sent, so prices/ and every lookup agree.
+        self.channel = normalize_price_channel(self.channel)
+        self.material_type = normalize_price_material(self.material_type)
+        self.product_size = normalize_price_size(self.product_size)
+        super().save(*args, **kwargs)
+
     @classmethod
-    def get_active_price(cls, channel, material_type, product_size, sale_date):
-        """Return the correct price for a given channel, material, size, and date."""
-        query_size = '10kg' if product_size == '1kg' else product_size
-        config = cls.objects.filter(
-            channel=channel,
-            material_type=material_type,
-            product_size=query_size,
-            effective_from__lte=sale_date
-        ).order_by('-effective_from').first()
-        
-        if config:
-            if product_size == '1kg' and config.product_size == '10kg':
-                return config.price_per_unit / 10
-            return config.price_per_unit
-        return None
+    def get_active_price(cls, channel, material_type, product_size,
+                         sale_date, allow_future=False):
+        """Price for channel/material/size on a date, or None.
+
+        Channel, material and size are matched after normalisation on
+        BOTH sides, so rows stored as 'direct'/'Maize'/'10 kg' (older
+        clients, website labels) are found by a 'company'/'maize'/
+        '10kg' lookup and vice versa. A price for another pack size
+        scales (1kg request against a 10kg price divides by 10, as
+        before; the reverse multiplies). Latest effective_from on or
+        before the date wins; same-day ties prefer the exact size,
+        then the most recently created row.
+
+        allow_future (direct-sale path only): when the only price the
+        MD has set starts after the sale date -- e.g. set today in the
+        app with tomorrow's start date, which the app still displays
+        as the locked price -- fall back to the latest such price
+        instead of reporting 'MD has not set a price'. Other callers
+        keep strict effective dating for historical lookups.
+        """
+        want_channel = normalize_price_channel(channel)
+        want_material = normalize_price_material(material_type)
+        want_size = normalize_price_size(product_size)
+        want_kg = _size_kg(want_size)
+        if isinstance(sale_date, _dt.datetime):
+            on = sale_date.date()
+        elif isinstance(sale_date, _dt.date):
+            on = sale_date
+        else:
+            try:
+                on = _dt.date.fromisoformat(str(sale_date)[:10])
+            except (TypeError, ValueError):
+                on = _dt.date.today()
+        candidates = []
+        # Price configs are a handful of MD-set rows; matching in
+        # Python is what makes stored spelling variants findable.
+        for row in cls.objects.all():
+            if normalize_price_channel(row.channel) != want_channel:
+                continue
+            if normalize_price_material(row.material_type) != want_material:
+                continue
+            if row.price_per_unit is None or row.price_per_unit <= 0:
+                continue
+            row_size = normalize_price_size(row.product_size)
+            row_kg = _size_kg(row_size)
+            if not row_kg or not want_kg:
+                continue
+            eff = row.effective_from
+            if isinstance(eff, _dt.datetime):
+                eff = eff.date()
+            if eff is None:
+                continue
+            candidates.append((eff, row_size == want_size, row.pk or 0,
+                               row, row_kg))
+        if not candidates:
+            return None
+        effective = [c for c in candidates if c[0] <= on]
+        pool = effective or (candidates if allow_future else [])
+        if not pool:
+            return None
+        _eff, _exact, _pk, row, row_kg = max(
+            pool, key=lambda c: (c[0], c[1], c[2]))
+        if row_kg == want_kg:
+            return row.price_per_unit
+        return row.price_per_unit * want_kg / row_kg
 
 
 class CommissionConfig(models.Model):
@@ -75,6 +216,18 @@ class CommissionConfig(models.Model):
         return (f"Commission | {self.channel}/{self.material_type}/{self.product_size} "
                 f"| {self.commission_pct}% | From {self.effective_from}")
 
+    def save(self, *args, **kwargs):
+        pct = _Decimal(str(self.commission_pct)) if self.commission_pct is not None else None
+        if pct is None or pct < 0 or pct > 100:
+            raise ValidationError('Commission percentage must be between 0 and 100.')
+        self.commission_pct = pct
+        # One commission rate for the whole sales team (SM, promoters,
+        # drivers): any channel spelling stores as sales_team.
+        self.channel = "sales_team"
+        self.material_type = normalize_price_material(self.material_type)
+        self.product_size = normalize_price_size(self.product_size)
+        super().save(*args, **kwargs)
+
     @classmethod
     def get_active_pct(cls, channel, material_type, product_size, sale_date):
         """Return the active commission % for a channel/material/size on a given date."""
@@ -86,7 +239,7 @@ class CommissionConfig(models.Model):
             product_size=query_size,
             effective_from__lte=sale_date
         ).order_by('-effective_from').first()
-        return float(config.commission_pct) if config else 0.0
+        return _Decimal(str(config.commission_pct)) if config else _Decimal('0')
 
 
 class SalesTarget(models.Model):
@@ -156,36 +309,28 @@ class SalesTarget(models.Model):
 
     @property
     def actual_qty(self):
-        """Calculate verified sacks sold for this target's criteria."""
-        from sales.models import SalesRecord
-        
-        filters = {
-            'recorded_by': self.sales_manager,
-            'material_type': self.material_type,
-            'product_size': self.product_size,
-            'date__year': self.year,
-            'status__in': ['issued', 'paid', 'partial']
-        }
-        
-        if self.target_type == 'weekly' and self.week:
-            filters['date__week'] = self.week
-        elif self.month:
-            filters['date__month'] = self.month
-            
-        legacy = SalesRecord.objects.filter(**filters).aggregate(total=models.Sum('qty_sold'))['total'] or 0
-        # Real lane (bag_stock/commerce): reported sales in the period.
-        try:
-            from decimal import Decimal as _D
-            from commerce.models import ReportedSale
-            start, end = self.period_bounds()
-            size = _D(str(self.product_size).replace('kg', '') or '10')
-            real = ReportedSale.objects.filter(
-                recorded_by_id=self.sales_manager_id, material=self.material_type,
-                pack_size_kg=size, date__gte=start, date__lte=end,
-            ).aggregate(total=models.Sum('packs'))['total'] or 0
-        except Exception:
-            real = 0
-        return legacy + real
+        """Packs sold for this target, real lane only.
+
+        ReportedSale (bag_stock/commerce lane) is the live sales
+        record. The legacy SalesRecord lane is not added: the same
+        sale can exist in both during migration, and adding them
+        double-counted progress toward the target.
+        """
+        from commerce.models import ReportedSale
+        from sales.models import SalesResult
+        start, end = self.period_bounds()
+        size = _Decimal(str(self.product_size).replace('kg', '') or '10')
+        own = ReportedSale.objects.filter(
+            recorded_by_id=self.sales_manager_id, material=self.material_type,
+            pack_size_kg=size, date__gte=start, date__lte=end,
+        ).aggregate(total=models.Sum('packs'))['total'] or 0
+        # Team sales recorded by this manager are real-lane too and
+        # are different packs from his own reported sales.
+        team = SalesResult.objects.filter(
+            recorded_by_id=self.sales_manager_id, material_type=self.material_type,
+            is_corrected=False, date__gte=start, date__lte=end,
+        ).aggregate(total=models.Sum('qty_sold'))['total'] or 0
+        return own + team
 
     @property
     def performance_pct(self):
@@ -215,13 +360,18 @@ class PackagingCostConfig(models.Model):
     def __str__(self):
         return f"Global Packaging Cost | ₦{self.cost_per_sack} | From {self.effective_from}"
 
+    def save(self, *args, **kwargs):
+        if self.cost_per_sack is None or _Decimal(str(self.cost_per_sack)) <= 0:
+            raise ValidationError('Enter a packaging cost greater than zero.')
+        if self.nylon_cost_per_piece is None or _Decimal(str(self.nylon_cost_per_piece)) <= 0:
+            raise ValidationError('Enter a nylon cost greater than zero.')
+        super().save(*args, **kwargs)
+
     @classmethod
     def get_active_config(cls, date):
-        """Return the active config object on a given date. Falls back to earliest if none found."""
-        config = cls.objects.filter(effective_from__lte=date).order_by('-effective_from').first()
-        if config:
-            return config
-        return cls.objects.order_by('effective_from').first()
+        """Config in force on a date, or None. A future-dated config
+        is never applied early and no cost is invented."""
+        return cls.objects.filter(effective_from__lte=date).order_by('-effective_from').first()
 
 class CleaningCostConfig(models.Model):
     """MD-only configuration for material-specific cleaning fees."""
@@ -239,16 +389,18 @@ class CleaningCostConfig(models.Model):
     def __str__(self):
         return f"Cleaning Cost | {self.material_type} | ₦{self.cleaning_cost_per_bag} | From {self.effective_from}"
 
+    def save(self, *args, **kwargs):
+        if self.cleaning_cost_per_bag is None or _Decimal(str(self.cleaning_cost_per_bag)) <= 0:
+            raise ValidationError('Enter a cleaning cost greater than zero.')
+        super().save(*args, **kwargs)
+
     @classmethod
     def get_active_config(cls, material_type, date):
-        """Return the active cleaning config for a material on a given date. Falls back to earliest if none found."""
-        config = cls.objects.filter(
+        """Cleaning config in force on a date, or None (no fallback)."""
+        return cls.objects.filter(
             material_type=material_type,
             effective_from__lte=date
         ).order_by('-effective_from').first()
-        if config:
-            return config
-        return cls.objects.filter(material_type=material_type).order_by('effective_from').first()
 
 class LabourCostConfig(models.Model):
     """MD-only configuration for the global labour cost per sold sack."""
@@ -268,17 +420,19 @@ class LabourCostConfig(models.Model):
     def __str__(self):
         return f"Labour Cost | ₦{self.labour_cost_per_sack} | From {self.effective_from}"
 
+    def save(self, *args, **kwargs):
+        if self.labour_cost_per_sack is None or _Decimal(str(self.labour_cost_per_sack)) <= 0:
+            raise ValidationError('Enter a labour cost greater than zero.')
+        super().save(*args, **kwargs)
+
     @classmethod
     def get_active_config(cls, date):
-        """Return the active labour config on a given date. Falls back to earliest if none found."""
+        """Labour config in force on a date, or None (no fallback)."""
         if not date:
             return None
-        config = cls.objects.filter(
+        return cls.objects.filter(
             effective_from__lte=date
         ).order_by('-effective_from').first()
-        if config:
-            return config
-        return cls.objects.order_by('effective_from').first()
 
 class OperationalExpense(models.Model):
     """General operational expenses recorded by the MD for P&L tracking."""
@@ -297,6 +451,11 @@ class OperationalExpense(models.Model):
     class Meta:
         db_table = 'pricing_expense'
         ordering = ['-date', '-created_at']
+
+    def save(self, *args, **kwargs):
+        if self.amount is None or _Decimal(str(self.amount)) <= 0:
+            raise ValidationError('Enter an expense amount greater than zero.')
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Expense | {self.date} | {self.description} | ₦{self.amount}"
