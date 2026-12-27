@@ -198,28 +198,18 @@ def _keep_mine(data):
 
 
 def direct_sale_decision(user, role, data, pid, approve):
+    """Legacy confirm/reject route. Owner 2026-12-27: GM direct sales
+    need no review or approval and are Completed on save, so there is
+    nothing to decide; answer with the completed record, unchanged."""
     model = _model("sales.DirectSalePayment")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Direct sale not found.")
-    desired = "confirmed" if approve else "rejected"
-    if obj.status == desired:
-        return ok({**serialize(obj, role), "idempotent": True})
-    if obj.status != "pending_md" and not _keep_mine(data):
-        return err(409, "invalid_transition", f"Direct sale is already {obj.status}.",
-                   {"current_status": [obj.status]})
-    obj.status = "confirmed" if approve else "rejected"
-    obj.confirmed_by_id = user.pk; obj.confirmed_at = timezone.now()
-    if data.get("note") or data.get("md_notes"):
-        obj.md_notes = str(data.get("note") or data.get("md_notes"))
-    obj.save(update_fields=["status", "confirmed_by", "confirmed_at", "md_notes"])
-    sender = A.user_model().objects.filter(pk=obj.recorded_by_id).first()
-    _notify("direct_sale_decided", actor=user, sender=sender, receiver=sender,
-            extra_users=(sender,) if sender else (),
-            reference=f"api:direct-sales:{obj.pk}",
-            dedupe_suffix=f"decision:{obj.status}",
-            payload={"resource": "direct-sales", "decision": obj.status})
-    return ok(serialize(obj, role))
+    if obj.status != "completed":
+        obj.status = "completed"
+        obj.save(update_fields=["status"])
+    return ok({**serialize(obj, role), "idempotent": True,
+               "decision_required": False})
 
 
 def expense_decision(user, role, data, pid, approve):

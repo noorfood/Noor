@@ -65,7 +65,9 @@ __all__ = [
     "users_for_role", "notify_event", "notify_user", "notify_roles",
     "register_device", "unregister_device", "deactivate_user_devices",
     "attention_notifications", "unread_notifications", "unread_count",
-    "resend_unread_push",
+    "resend_unread_push", "notification_needs_action",
+    "resolve_decided_notifications", "mark_notification_read",
+    "mark_all_notifications_read",
 ]
 
 #: Recipient tokens usable in MATRIX entries.
@@ -135,10 +137,11 @@ MATRIX = {
         ["sender"], True, "money",
         "Direct sale money confirmed",
         "Direct sale money was confirmed.", "direct_sale_detail"),
+    # Legacy kind only: GM direct sales complete on save, so this is
+    # never sent and legacy rows are suppressed/not needs-action.
     "direct_sale_waiting_md": _e(
-        ["md"], True, "sales", "Direct sale waiting for MD",
-        "A direct sale is waiting for the MD to confirm it.",
-        "direct_sale_detail"),
+        ["md"], True, "sales", "Direct sale completed",
+        "A direct sale was completed.", "direct_sale_detail"),
     "direct_sale_decided": _e(
         ["sender"], True, "sales", "Direct sale decided",
         "A direct sale was decided.", "direct_sale_detail"),
@@ -282,7 +285,7 @@ SUPPRESSED_EVENTS = frozenset({
     "team_event", "production_recorded", "finished_recorded",
     "direct_sale_recorded", "target_progress", "config_changed",
     "commission_statement_ready", "commission_payable", "credit_warning",
-    "bran_event",
+    "bran_event", "direct_sale_waiting_md", "direct_sale_decided",
 })
 
 #: Events where a reviewer (MD, or GM where the matrix says GM) must act
@@ -298,11 +301,124 @@ REVIEWER_DECISION_EVENTS = frozenset({
     "credit_override_requested", "credit_blocked", "merge_suggestion",
     "warehouse_waiting_verification", "bran_confirm_needed",
     "damaged_decision_needed", "discrepancy",
-    "cleaning_count_difference", "direct_sale_waiting_md",
+    "cleaning_count_difference",
 })
 #: accounts.User.role values that may review/decide the events above.
 _REVIEWER_ROLES = ("md", "manager")
 
+
+
+#: Waiting/decision notification kinds: once the underlying record is
+#: decided (approved/rejected/confirmed/accepted/returned/verified...),
+#: the notification no longer needs action, whatever its read state.
+WAITING_KINDS = frozenset({
+    "money_waiting", "handover_waiting", "correction_requested",
+    "expense_approval_needed", "warehouse_waiting_verification",
+    "bran_confirm_needed", "needs_review", "direct_sale_waiting_md",
+    "credit_override_requested", "credit_blocked",
+    "damaged_decision_needed", "discrepancy", "merge_suggestion",
+    "cleaning_count_difference", "cleaning_return_waiting",
+    "returns_waiting", "ageing_reminder", "ageing_escalation",
+})
+# resource -> (model, undecided statuses). Anything else = decided.
+_UNDECIDED = {
+    "money-handovers": ("commerce.MoneyHandover", {"pending", "review"}),
+    "expenses": ("pricing.OperationalExpense", {"pending"}),
+    "corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
+    "record-corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
+    "record_correction": ("api_v1.RecordCorrection", {"pending", "approved"}),
+    "production-handovers": ("bag_stock.ProductionTransfer", {"pending", "partial", "disputed"}),
+    "finished-handovers": ("bag_stock.FinishedHandover", {"pending", "partial", "disputed"}),
+    "sales-handovers": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed"}),
+    "direct-sales-issues": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed"}),
+    "warehouse-deliveries": ("finished_store.WarehouseDelivery", {"pending"}),
+    "bran-collections": ("api_v1.BranCollection", {"pending_gm", "pending"}),
+    "bran_collection": ("api_v1.BranCollection", {"pending_gm", "pending"}),
+    "stock-adjustments": ("api_v1.ApiRecord", {"pending"}),
+    "cleaning-jobs": ("bag_stock.CleaningJob", {"in_progress", "pending", "received"}),
+    "milling-records": ("bag_stock.MillingRecord", {"needs_review"}),
+    "packaging-records": ("bag_stock.PackagingRecord", {"needs_review"}),
+    # Direct sales are Completed on save: no status is undecided.
+    "direct-sales": ("sales.DirectSalePayment", set()),
+    "direct_sale": ("sales.DirectSalePayment", set()),
+}
+
+def _record_ref(notification):
+    pl = notification.payload or {}
+    resource = str(pl.get("resource") or "")
+    rid = pl.get("record_id")
+    if (not resource or rid is None) and notification.reference:
+        parts = str(notification.reference).split(":")
+        if len(parts) >= 3 and parts[0] == "api":
+            resource = resource or parts[1]
+            rid = rid if rid is not None else parts[2]
+    return resource, rid
+
+def notification_record_status(notification):
+    """Current status of the record a waiting notification points at,
+    or None when unknown/not a waiting kind."""
+    if notification.kind not in WAITING_KINDS:
+        return None
+    resource, rid = _record_ref(notification)
+    spec = _UNDECIDED.get(resource)
+    if not spec or rid is None:
+        return None
+    from django.apps import apps
+    try:
+        model = apps.get_model(spec[0])
+        obj = model.objects.filter(pk=rid).first()
+    except Exception:
+        return None
+    if obj is None:
+        return None  # unknown target: never hide blindly
+    return str(getattr(obj, "status", "") or
+               getattr(obj, "review_status", "") or "")
+
+def notification_needs_action(notification):
+    """True only while the underlying record still awaits a decision.
+    Reading a notification never changes this; deciding the record does."""
+    if notification.kind not in WAITING_KINDS:
+        return False
+    resource, _rid = _record_ref(notification)
+    spec = _UNDECIDED.get(resource)
+    status = notification_record_status(notification)
+    if status is None:
+        return True  # unknown target: keep visible, never hide blindly
+    return status in spec[1]
+
+def resolve_decided_notifications(user_id):
+    """Mark waiting notifications whose record is already decided as
+    read, so Needs-action lists and the unread badge drop them at once.
+    Undecided items are untouched. Returns how many were resolved."""
+    if user_id is None:
+        return 0
+    resolved = 0
+    qs = Notification.objects.filter(
+        user_id=user_id, kind__in=WAITING_KINDS, is_read=False)
+    for n in qs.iterator():
+        if not notification_needs_action(n):
+            n.is_read = True
+            if n.read_at is None:
+                n.read_at = timezone.now()
+            n.save(update_fields=["is_read", "read_at"])
+            resolved += 1
+    return resolved
+
+def mark_notification_read(notification):
+    """Opening a notification marks only it read. No decision is made."""
+    if not notification.is_read or notification.read_at is None:
+        notification.is_read = True
+        if notification.read_at is None:
+            notification.read_at = timezone.now()
+        notification.save(update_fields=["is_read", "read_at"])
+    return notification
+
+def mark_all_notifications_read(user_id):
+    """Read All: every row read, no record decided. Undecided items
+    still needs_action until the responsible person acts."""
+    return Notification.objects.filter(
+        user_id=user_id, is_read=False).update(
+            is_read=True, read_at=timezone.now())
 
 def attention_notifications(user_id):
     """Queryset of a user's attention notifications, newest first.
@@ -328,6 +444,7 @@ def unread_count(user_id):
     auth/me, custody and dashboard alike."""
     if user_id is None:
         return 0
+    resolve_decided_notifications(user_id)
     return unread_notifications(user_id).count()
 #: Call-site extra_roles may only widen to these roles per event; any other
 #: extra role is ignored so a create/issue can never broadcast to a team.

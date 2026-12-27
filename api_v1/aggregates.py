@@ -226,8 +226,9 @@ def money_summary(role=None, user=None):
         },
         "direct_sales": {"total_value": _s(_sum(Direct, "total_sale_value")),
                          "balance_owed": _s(_sum(Direct, "balance")),
-                         "pending_md_count": _count(Direct, status="pending_md"),
-                         "confirmed_count": _count(Direct, status="confirmed")},
+                         "outstanding_balance": _s(_sum(Direct, "balance")),
+                         "completed_count": _count(Direct),
+                         "partial_count": _count(Direct, balance__gt=0)},
         "expenses": ({"approved_total": _s(_sum(Expense, "amount", status="approved", recorded_by_id=user.pk)),
                       "pending_total": _s(_sum(Expense, "amount", status="pending", recorded_by_id=user.pk)),
                       "pending_count": _count(Expense, status="pending", recorded_by_id=user.pk)}
@@ -297,7 +298,6 @@ def aged_handovers(role=None, user=None):
         ("sales_handovers", "bag_stock.SalesGoodsHandover", ("pending", "disputed")),
         ("money_handovers", "commerce.MoneyHandover", ("pending", "review")),
         ("warehouse_deliveries", "finished_store.WarehouseDelivery", ("pending",)),
-        ("direct_sales_pending_md", "sales.DirectSalePayment", ("pending_md",)),
         ("expenses_pending", "pricing.OperationalExpense", ("pending",)),
         ("cleaning_jobs_open", "bag_stock.CleaningJob", ("in_progress", "needs_review")),
         ("bran_collections", "api_v1.BranCollection", ("pending_gm",)),
@@ -320,7 +320,6 @@ def aged_handovers(role=None, user=None):
                                  "requested_by_id", "officer_id", "owner_id")}
                     _reviewer = {"warehouse_deliveries": "gm",
                                  "bran_collections": "gm",
-                                 "direct_sales_pending_md": "md",
                                  "expenses_pending": "md",
                                  "corrections": "md"}.get(name)
                     if user.pk not in _parties and role != _reviewer:
@@ -469,22 +468,50 @@ def report_figures(path, user, role, params=None):
     # company-flow / reports index = report summary. Owner
     # 2026-12-26: handovers live here (daily/weekly/monthly/all),
     # visible to MD and GM — not a separate daily report.
-    period = str((params or {}).get("period") or "all").lower()
+    # Owner 2026-12-27: opens on today; week/month/custom options.
+    # "all" stays available for older clients that ask for it.
+    params = params or {}
+    period = str(params.get("period") or "today").lower()
+    error = None
     if period in ("daily", "today", "day"):
-        start = end = today
+        period, start, end = "today", today, today
     elif period in ("weekly", "week"):
-        start, end = week_start, today
+        period, start, end = "week", week_start, today
     elif period in ("monthly", "month"):
-        start, end = today.replace(day=1), today
+        period, start, end = "month", today.replace(day=1), today
+    elif period == "custom":
+        def _d(*keys):
+            for k in keys:
+                if params.get(k):
+                    return date.fromisoformat(str(params[k])[:10])
+            return None
+        try:
+            start = _d("start", "date_from", "from", "period_start")
+            end = _d("end", "date_to", "to", "period_end")
+            if start is None or end is None:
+                raise ValueError("missing")
+            if end < start:
+                start, end = end, start
+        except ValueError:
+            period, start, end = "today", today, today
+            error = "Choose a valid start and end date."
+    elif period == "all":
+        start, end = None, None
     else:
-        period, start, end = "all", None, None
-    return {"period": period,
-            "period_start": start.isoformat() if start else None,
-            "period_end": end.isoformat() if end else None,
-            "stock": stock_balances(role, user), "money": money_summary(role, user),
-            "aged_buckets": aged_handovers(role, user)["buckets"],
-            **period_handovers(start, end, user=user, role=role),
-            "factory": factory_activity(start, end, user=user, role=role)}
+        period, start, end = "today", today, today
+    summary = report_summary(start, end, user, role, params)
+    out = {"period": period,
+           "period_start": start.isoformat() if start else None,
+           "period_end": end.isoformat() if end else None,
+           "period_options": ["today", "week", "month", "custom"],
+           "stock": stock_balances(role, user),
+           "money": money_summary(role, user),
+           "aged_buckets": aged_handovers(role, user)["buckets"],
+           **period_handovers(start, end, user=user, role=role),
+           **summary}
+    if error:
+        out["error"] = error
+    return out
 
 
 # ------------------------------------------- full factory summary ----
@@ -617,6 +644,372 @@ def _section(spec, start, end, user, role, cache):
                 else str(v)
         out["rows"].append(row)
     return out
+
+
+
+# --------------------------------------- report summary redesign ----
+# Owner 2026-12-27: report summary opens on today (week/month/custom
+# options), summary cards on top (maize/wheat separate), tapping a card
+# opens its records, history grouped by date (collapsed), search +
+# filters (role/material/record type/status), ~20 records per page
+# with next/previous, record tap opens its receipt. Totals cover the
+# whole selected period / filtered set, never only the current page.
+
+_SECTION_RESOURCE = {
+    "raw_receipts": "raw-receipts", "cleaning_jobs": "cleaning-jobs",
+    "cleaning_returns": "cleaning-jobs",
+    "clean_to_production": "production-handovers",
+    "milling": "milling-records", "packaging": "packaging-records",
+    "finished_handovers": "finished-handovers",
+    "sales_handovers": "sales-handovers",
+    "team_distributions": "distributions", "team_results": "distributions",
+    "reported_sales": "reported-sales", "direct_sales": "direct-sales",
+    "money_handovers": "money-handovers", "bran_receipts": "bran",
+    "bran_collections": "bran-collections", "bran_sales": "bran",
+    "expenses": "expenses", "warehouse_deliveries": "warehouse-deliveries",
+    "store_counts": "store-counts", "corrections": "record-corrections",
+    "money_corrections": "corrections",
+}
+_SECTION_LABEL = {
+    "raw_receipts": "Raw purchase", "cleaning_jobs": "Sent to clean",
+    "cleaning_returns": "Clean bags received",
+    "clean_to_production": "Clean to production", "milling": "Milling",
+    "packaging": "Packaging", "finished_handovers": "Finished handover",
+    "sales_handovers": "Sales handover",
+    "team_distributions": "Given to team", "team_results": "Team sales",
+    "reported_sales": "Sale", "direct_sales": "Direct sale",
+    "money_handovers": "Money handover", "bran_receipts": "Bran received",
+    "bran_collections": "Bran collection", "bran_sales": "Bran sale",
+    "expenses": "Expense", "warehouse_deliveries": "Warehouse delivery",
+    "store_counts": "Store count", "corrections": "Correction",
+    "money_corrections": "Money correction",
+}
+_CATEGORIES = {
+    "purchases": ("raw_receipts",),
+    "production": ("cleaning_jobs", "cleaning_returns",
+                   "clean_to_production", "milling", "packaging"),
+    "sales": ("team_distributions", "team_results", "reported_sales",
+              "direct_sales", "bran_collections", "bran_sales"),
+    "expenses": ("expenses",),
+    "stock": ("finished_handovers", "sales_handovers",
+              "warehouse_deliveries", "store_counts", "bran_receipts"),
+    "handovers": ("clean_to_production", "finished_handovers",
+                  "sales_handovers", "money_handovers",
+                  "warehouse_deliveries", "bran_collections"),
+    "money": ("money_handovers",),
+    "corrections": ("corrections", "money_corrections"),
+}
+_ROLE_ALIASES = {"manager": "gm", "general_manager": "gm",
+                 "procurement": "raw_store", "raw": "raw_store",
+                 "finished": "finished_store",
+                 "finished_goods_store": "finished_store",
+                 "production_officer": "production",
+                 "sales": "sales_manager"}
+
+
+def _report_records(start, end, user, role):
+    """Every factory record in the period as one flat, tappable list.
+    MD/GM see all; other roles only their own (same scoping as the
+    factory sections). No row cap: pagination happens after filters,
+    and totals are computed over this whole set."""
+    from .serializers import plain_label
+    cache = {}
+    records = []
+    for spec in _SECTION_SPECS:
+        (key, label, date_field, mat_field, actor_fields, sum_fields,
+         extra) = spec
+        if role == "production" and key.startswith("bran"):
+            continue
+        model = _m(label)
+        if model is None:
+            continue
+        qs = model.objects.all()
+        lookup = date_field + ("__date" if date_field.endswith("_at") else "")
+        if start:
+            qs = qs.filter(**{lookup + "__gte": start})
+        if end:
+            qs = qs.filter(**{lookup + "__lte": end})
+        if role not in ("md", "gm") and user is not None and actor_fields:
+            from django.db.models import Q
+            q = Q()
+            for f in actor_fields:
+                q |= Q(**{f: user.pk})
+            qs = qs.filter(q)
+        resource = _SECTION_RESOURCE.get(key, key.replace("_", "-"))
+        for obj in qs.order_by("-pk").iterator():
+            d = getattr(obj, date_field, None)
+            day = (d.date() if hasattr(d, "date") and not isinstance(d, date)
+                   else d)
+            material = (getattr(obj, mat_field, None) if mat_field else
+                        getattr(getattr(obj, "job", None), "material", None))
+            material = str(material).lower() if material else None
+            if key == "direct_sales":
+                status = "completed"  # completes on save, no review
+            else:
+                status = str(getattr(obj, "status", "") or
+                             getattr(obj, "review_status", "") or "recorded")
+            actor = (_person(getattr(obj, actor_fields[0], None), cache,
+                             getattr(obj, "created_at", None))
+                     if actor_fields else None)
+            fields = {}
+            for f in sum_fields:
+                fields[f] = _s(getattr(obj, f, 0))
+            for f in extra:
+                v = getattr(obj, f, "")
+                if f == "warehouse_name" and not str(v or "").strip():
+                    v = getattr(obj, "display_warehouse_name", "") or ""
+                if role != "md" and f in ("total_cost", "cost_status"):
+                    continue
+                fields[f] = (v if isinstance(v, (str, int, bool))
+                             or v is None else str(v))
+            if role != "md":
+                fields.pop("total_cost", None)
+            name = ""
+            for f in ("buyer_name", "buyer", "supplier", "customer_name",
+                      "cleaner", "description", "warehouse_name",
+                      "supply_to"):
+                if fields.get(f):
+                    name = str(fields[f]); break
+            rec = {
+                "id": obj.pk, "record_id": obj.pk,
+                "record_type": key, "type": key,
+                "type_label": _SECTION_LABEL.get(key, plain_label(key)),
+                "resource": resource,
+                "receipt_path": f"/api/v1/{resource}/{obj.pk}/",
+                "deep_link": f"noor://{resource}/{obj.pk}",
+                "reference": getattr(obj, "reference", None) or
+                f"{resource[:3].upper()}-{obj.pk}",
+                "date": day.isoformat() if day else None,
+                "created_at": (obj.created_at.isoformat()
+                               if getattr(obj, "created_at", None) else None),
+                "material": material,
+                "material_label": plain_label(material) if material else None,
+                "status": status, "status_label": plain_label(status),
+                "actor": actor,
+                "actor_name": (actor or {}).get("full_name", ""),
+                "actor_role": (actor or {}).get("role"),
+                "title": " · ".join(x for x in (
+                    _SECTION_LABEL.get(key, plain_label(key)),
+                    plain_label(material) if material else "", name) if x),
+                "fields": fields,
+            }
+            if key == "direct_sales":
+                owing = Decimal(str(getattr(obj, "balance", 0) or 0))
+                rec["payment_status"] = "partial" if owing > 0 else "full"
+                rec["payment_status_label"] = "Partial" if owing > 0 else "Full"
+                rec["outstanding_balance"] = _s(owing)
+                rec["needs_action"] = False
+            records.append(rec)
+    records.sort(key=lambda r: (r["date"] or "", r["created_at"] or "",
+                                r["record_id"]), reverse=True)
+    return records
+
+
+def _stock_by_material():
+    out = {}
+    for mat in ("maize", "wheat"):
+        raw = (_sum(_m("procurement.RawMaterialReceipt"), "num_bags",
+                    material_type=mat)
+               - _sum(_m("bag_stock.CleaningJob"), "issued_bags",
+                      material=mat))
+        clean = (_sum(_m("bag_stock.CleaningReturn"), "clean_bags",
+                      job__material=mat)
+                 - _sum(_m("bag_stock.ProductionTransfer"), "bags",
+                        material=mat, status="accepted"))
+        flour = (_sum(_m("bag_stock.MillingRecord"), "powder_kg",
+                      material=mat)
+                 - _sum(_m("bag_stock.PackagingRecord"), "powder_used_kg",
+                        material=mat))
+        finished = (_sum(_m("bag_stock.PackagingRecord"), "packs",
+                         material=mat)
+                    - _sum(_m("bag_stock.SalesGoodsHandover"), "packs",
+                           material=mat, status__in=("received", "resolved"))
+                    - _sum(_m("finished_store.WarehouseDelivery"),
+                           "quantity", material_type=mat, status="accepted"))
+        out[mat] = {"raw_bags": _s(raw), "clean_bags": _s(clean),
+                    "flour_kg": _s(flour), "finished_packs": _s(finished)}
+    return out
+
+
+def _summary_cards(factory, role, user):
+    act = factory["activity"]
+
+    def sec(k):
+        return act.get(k, {"count": 0, "totals": {}, "by_material": {}})
+
+    def mat(k, fields):
+        out = {}
+        for m in ("maize", "wheat"):
+            row = sec(k)["by_material"].get(m, {})
+            out[m] = {"count": row.get("count", 0),
+                      **{f: row.get(f, "0.00") for f in fields}}
+        return out
+
+    def merge(*parts):
+        out = {}
+        for m in ("maize", "wheat"):
+            row = {"count": 0}
+            for part in parts:
+                for k, v in part[m].items():
+                    if k == "count":
+                        row["count"] += v
+                    else:
+                        row[k] = _s(Decimal(row.get(k, "0")) + Decimal(v))
+            out[m] = row
+        return out
+
+    purchases = {"key": "purchases", "label": "Purchases",
+                 "count": sec("raw_receipts")["count"],
+                 "bags": sec("raw_receipts")["totals"].get("num_bags", "0.00"),
+                 "by_material": mat("raw_receipts", ("num_bags",)),
+                 "filter": {"category": "purchases"}}
+    if role == "md":
+        purchases["total_cost"] = sec("raw_receipts")["totals"].get(
+            "total_cost", "0.00")
+        for m in ("maize", "wheat"):
+            purchases["by_material"][m]["total_cost"] = (
+                sec("raw_receipts")["by_material"].get(m, {})
+                .get("total_cost", "0.00"))
+    production = {
+        "key": "production", "label": "Production",
+        "count": sec("milling")["count"] + sec("packaging")["count"],
+        "bags_milled": sec("milling")["totals"].get("bags", "0.00"),
+        "flour_kg": sec("milling")["totals"].get("powder_kg", "0.00"),
+        "packs": sec("packaging")["totals"].get("packs", "0.00"),
+        "by_material": merge(mat("milling", ("bags", "powder_kg")),
+                             mat("packaging", ("packs", "powder_used_kg"))),
+        "filter": {"category": "production"}}
+    rep, direct, team = sec("reported_sales"), sec("direct_sales"), sec("team_results")
+    sales = {
+        "key": "sales", "label": "Sales",
+        "count": rep["count"] + direct["count"] + team["count"],
+        "packs": _s(Decimal(rep["totals"].get("packs", "0"))
+                    + Decimal(direct["totals"].get("qty_sold", "0"))
+                    + Decimal(team["totals"].get("qty_sold", "0"))),
+        "total_value": _s(Decimal(rep["totals"].get("total", "0"))
+                          + Decimal(direct["totals"].get("total_sale_value", "0"))
+                          + Decimal(team["totals"].get("gross_value", "0"))),
+        "direct_sales_total": direct["totals"].get("total_sale_value", "0.00"),
+        "direct_outstanding_balance": direct["totals"].get("balance", "0.00"),
+        "by_material": merge(
+            mat("reported_sales", ("packs", "total")),
+            mat("direct_sales", ("qty_sold", "total_sale_value", "balance")),
+            mat("team_results", ("qty_sold", "gross_value"))),
+        "filter": {"category": "sales"}}
+    expenses = {"key": "expenses", "label": "Expenses",
+                "count": sec("expenses")["count"],
+                "amount": sec("expenses")["totals"].get("amount", "0.00"),
+                "by_status": sec("expenses").get("by_status", {}),
+                "filter": {"category": "expenses"}}
+    stock = {"key": "stock", "label": "Stock",
+             "count": sec("store_counts")["count"],
+             "positions": factory["stock_positions"],
+             "by_material": _stock_by_material(),
+             "filter": {"category": "stock"}}
+    return [purchases, production, sales, expenses, stock]
+
+
+def report_summary(start, end, user, role, params):
+    """Cards + grouped, filtered, paginated records for one period.
+    Card/section totals cover the full period; record totals cover
+    the full filtered set. Only `records`/`groups` are one page."""
+    factory = factory_activity(start, end, user=user, role=role)
+    all_records = _report_records(start, end, user, role)
+    q = str(params.get("q") or params.get("search") or "").strip().lower()
+    want_role = str(params.get("role") or params.get("staff_role")
+                    or "").strip().lower()
+    want_role = _ROLE_ALIASES.get(want_role, want_role)
+    want_mat = str(params.get("material") or params.get("material_type")
+                   or "").strip().lower()
+    want_type = str(params.get("record_type") or params.get("type")
+                    or "").strip().lower().replace("-", "_")
+    want_cat = str(params.get("category") or "").strip().lower()
+    want_status = str(params.get("status") or "").strip().lower()
+
+    def keep(r):
+        if want_cat and r["record_type"] not in _CATEGORIES.get(want_cat, ()):
+            return False
+        if want_type and r["record_type"] != want_type:
+            return False
+        if want_mat and r["material"] != want_mat:
+            return False
+        if want_role and (r["actor_role"] or "") != want_role:
+            return False
+        if want_status and r["status"] != want_status and                 r["status_label"].lower() != want_status:
+            return False
+        if q:
+            hay = " ".join(str(x or "") for x in (
+                r["title"], r["reference"], r["record_type"],
+                r["type_label"], r["material"], r["status"],
+                r["status_label"], r["actor_name"], r["actor_role"],
+                r["record_id"],
+                " ".join(str(v) for v in r["fields"].values()))).lower()
+            if q not in hay:
+                return False
+        return True
+
+    filtered = [r for r in all_records if keep(r)]
+    try:
+        page = max(1, int(params.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(params.get("page_size")
+                        or params.get("per_page") or 20)
+    except (TypeError, ValueError):
+        page_size = 20
+    page_size = min(100, max(1, page_size))
+    total = len(filtered)
+    total_pages = max(1, -(-total // page_size))
+    page = min(page, total_pages)
+    page_records = filtered[(page - 1) * page_size: page * page_size]
+    groups = []
+    for r in page_records:
+        if not groups or groups[-1]["date"] != r["date"]:
+            groups.append({"date": r["date"],
+                           "label": r["date"] or "No date",
+                           "collapsed": True, "count": 0, "records": []})
+        groups[-1]["records"].append(r)
+        groups[-1]["count"] += 1
+    # Full filtered-set totals (not the page), plus full-period cards.
+    by_type, by_status, by_material = {}, {}, {}
+    for r in filtered:
+        by_type[r["record_type"]] = by_type.get(r["record_type"], 0) + 1
+        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+        if r["material"]:
+            by_material[r["material"]] = by_material.get(r["material"], 0) + 1
+    cards = _summary_cards(factory, role, user)
+    return {
+        "summary_cards": cards,
+        "cards": {c["key"]: c for c in cards},
+        "filters": {"q": q or None, "role": want_role or None,
+                    "material": want_mat or None,
+                    "record_type": want_type or None,
+                    "category": want_cat or None,
+                    "status": want_status or None,
+                    "roles": sorted({r["actor_role"] for r in all_records
+                                     if r["actor_role"]}),
+                    "materials": ["maize", "wheat"],
+                    "record_types": sorted({r["record_type"]
+                                            for r in all_records}),
+                    "categories": sorted(_CATEGORIES),
+                    "statuses": sorted({r["status"] for r in all_records})},
+        "records": page_records,
+        "groups": groups,
+        "grouped_by_date": groups,
+        "pagination": {"page": page, "page_size": page_size,
+                       "total_records": total, "total_pages": total_pages,
+                       "has_next": page < total_pages,
+                       "has_previous": page > 1,
+                       "next_page": page + 1 if page < total_pages else None,
+                       "previous_page": page - 1 if page > 1 else None},
+        "totals": {"records": total, "period_records": len(all_records),
+                   "by_type": by_type, "by_status": by_status,
+                   "by_material": by_material,
+                   "basis": "Totals cover all records in the selected "
+                            "period and filters, not only this page."},
+        "factory": factory,
+    }
 
 
 def factory_activity(start=None, end=None, user=None, role=None):

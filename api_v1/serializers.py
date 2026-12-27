@@ -43,6 +43,7 @@ LABELS = {"pending": "Pending", "waiting": "Waiting",
           "normal": "Normal", "full": "Paid in full", "part": "Part paid",
           "partial": "Part paid", "partially_received": "Part received",
           "closed": "Closed", "accepted": "Accepted", "confirmed": "Confirmed",
+          "completed": "Completed",
           "rejected": "Rejected", "returned": "Returned",
           "disputed": "Disputed", "resolved": "Resolved",
           "approved": "Approved", "active": "Active",
@@ -147,6 +148,17 @@ def serialize(obj, role=None, user=None):
         out["resource"] = _pl.get("resource", "")
         out["record_id"] = _pl.get("record_id")
         out["action"] = _pl.get("action", "")
+        try:
+            from .notifications import (notification_needs_action,
+                                        notification_record_status)
+            out["needs_action"] = notification_needs_action(obj)
+            out["record_status"] = notification_record_status(obj)
+            out["decided"] = bool(
+                obj.kind and out["record_status"] is not None
+                and not out["needs_action"])
+        except Exception:
+            out["needs_action"] = False
+            out["decided"] = False
     if "expected_company_amount" in out and "commission_amount" in out:
         out["gross_amount"] = out.get("total") or out.get("total_sale_value")
         out["commission_retained"] = out["commission_amount"]
@@ -176,7 +188,12 @@ def serialize(obj, role=None, user=None):
             else "transfer" if obj.amount_received_transfer and not obj.amount_received_cash
             else "mixed" if obj.amount_received_cash and obj.amount_received_transfer
             else None)
-        out["payment_status"] = "full" if obj.payment_type == "full" else "part"
+        # Completed on save; payment shown separately (Partial + owing).
+        out["status"] = "completed"
+        _owing = obj.balance or 0
+        out["payment_status"] = "partial" if _owing > 0 else "full"
+        out["payment_status_label"] = "Partial" if _owing > 0 else "Full"
+        out["outstanding_balance"] = format(_owing, ".2f")
         out["price_locked"] = True
     # Owner 2026-12-26: a corrected record shows edited with old + new
     # values on the same receipt.
@@ -284,13 +301,14 @@ def serialize(obj, role=None, user=None):
                         "oversight")
     _st = str(getattr(obj, "status", "") or "")
     _cls = obj.__class__.__name__
+    if _cls == "DirectSalePayment":
+        _st = "completed"  # even for a legacy pending_md/confirmed row
     # (class, status) -> role that must act and sees Waiting.
     _actor_role = {
         ("OperationalExpense", "pending"): "md",
         ("WarehouseDelivery", "pending"): "gm",
         ("BranCollection", "pending_gm"): "gm",
         ("RecordCorrection", "pending"): "md",
-        ("DirectSalePayment", "pending_md"): "md",
         ("RoleChangeRequest", "pending_md_review"): "md",
         ("RoleChangeRequest", "pending_count"): "gm",
         ("RoleChangeRequest", "recount_requested"): "gm",

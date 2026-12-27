@@ -419,15 +419,15 @@ class HandoverWorkflowTests(TestCase):
         ProductionTransfer.objects.filter(pk=old.pk).update(
             created_at=timezone.now() - timedelta(days=40))
         for user in ("md1", "gm1"):
-            for period, expect in (("daily", True), ("weekly", True),
-                                   ("monthly", True), ("all", True)):
+            for period, expect in (("daily", "today"), ("weekly", "week"),
+                                   ("monthly", "month"), ("all", "all")):
                 rep = self.get(user, f"/api/v1/reports/?period={period}")
                 self.assertEqual(rep.status_code, 200, rep.content)
                 fig = rep.json()["data"]["figures"]
                 ids = {(x["type"], x["id"]) for x in fig["handovers"]}
                 self.assertIn(("production-handovers", hid), ids,
                               (user, period))
-                self.assertEqual(fig["period"], period)
+                self.assertEqual(fig["period"], expect)
                 self.assertEqual(fig["handover_count"],
                                  len(fig["handovers"]))
                 self.assertIn("handovers_by_status", fig)
@@ -477,7 +477,7 @@ class HandoverWorkflowTests(TestCase):
                       {"material": "maize", "packs": 8,
                        "pack_size_kg": "10", "powder_used_kg": "84"})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["data"]["flag_level"], "ok")
+        self.assertEqual(r.json()["data"]["flag_level"], "normal")  # packaging tier removed
         self.assertFalse(r.json()["data"]["flagged_for_md"])
         self.assertEqual(str(r.json()["data"]["powder_used_kg"]), "80")
 
@@ -576,7 +576,11 @@ class HandoverWorkflowTests(TestCase):
         self.assertEqual(d["total_sale_value"], "15000.00")
         self.assertEqual(d["amount_paid"], "10000.00")
         self.assertEqual(d["payment_method"], "transfer")
-        self.assertEqual(d["payment_status"], "part")
+        self.assertEqual(d["payment_status"], "partial")
+        self.assertEqual(d["payment_status_label"], "Partial")
+        self.assertEqual(d["status"], "completed")
+        self.assertEqual(d["status_label"], "Completed")
+        self.assertEqual(d["outstanding_balance"], "5000.00")
         self.assertEqual(d["balance"], "5000.00")
         sale = DirectSalePayment.objects.get(pk=d["id"])
         self.assertEqual(sale.amount_received_transfer, Decimal("10000"))

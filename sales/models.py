@@ -517,24 +517,22 @@ class SalesManagerPayment(models.Model):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# DirectSalePayment — GM records factory-gate / company sales
-# The MD must review and confirm or reject each record.
+# DirectSalePayment — GM records factory-gate / company sales.
+# Owner 2026-12-27: a saved GM direct sale is complete immediately;
+# there is no MD review or approval. Part payment is shown separately
+# as payment Partial with the outstanding balance.
 # ─────────────────────────────────────────────────────────────────────────────
 
 class DirectSalePayment(models.Model):
     """
-    Recorded by the General Manager (role=manager) when a customer comes directly
-    to the factory to purchase goods. The MD reviews and confirms the record.
-
-    Flow:
-      1. GM records sale → status=pending_md
-      2. MD confirms → status=confirmed  (financial record is finalized)
-      3. MD rejects  → status=rejected   (GM must correct and re-submit)
+    Recorded by the General Manager (role=manager) when a customer comes
+    directly to the factory to purchase goods. Saving completes the sale:
+    status is always ``completed``. If the customer paid only part, that
+    is payment information (``payment_type='partial'`` + ``balance``),
+    never a review state.
     """
     DIRECT_SALE_STATUS = [
-        ('pending_md', 'Pending MD Confirmation'),
-        ('confirmed', 'Confirmed by MD'),
-        ('rejected', 'Rejected by MD'),
+        ('completed', 'Completed'),
     ]
 
     date = models.DateField()
@@ -578,8 +576,8 @@ class DirectSalePayment(models.Model):
     )
     notes = models.TextField(blank=True)
 
-    # MD confirmation
-    status = models.CharField(max_length=15, choices=DIRECT_SALE_STATUS, default='pending_md')
+    # Completed on save; no review/approval state exists.
+    status = models.CharField(max_length=15, choices=DIRECT_SALE_STATUS, default='completed')
     confirmed_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='direct_sales_confirmed',
@@ -608,6 +606,10 @@ class DirectSalePayment(models.Model):
         self.commission_pct = Decimal('0.00')
         self.commission_amount = Decimal('0.00')
         self.expected_company_amount = self.total_sale_value
+        # Owner 2026-12-27: always Completed, whatever a client or a
+        # legacy row says. Payment full/partial follows the balance.
+        self.status = 'completed'
+        self.payment_type = 'partial' if Decimal(str(self.balance or 0)) > 0 else 'full'
         super().save(*args, **kwargs)
 
     @property

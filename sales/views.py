@@ -48,14 +48,14 @@ def get_gm_direct_money_outstanding(user):
     from sales.models import DirectSalePayment, DirectSaleFollowUpPayment, GMRemittance
     base = DirectSalePayment.objects.filter(
         recorded_by=user,
-        status__in=['pending_md', 'confirmed'],
+        status__in=['completed', 'pending_md', 'confirmed'],
     ).aggregate(
         cash=Sum('amount_received_cash'),
         transfer=Sum('amount_received_transfer'),
     )
     follow = DirectSaleFollowUpPayment.objects.filter(
         sale__recorded_by=user,
-        sale__status__in=['pending_md', 'confirmed'],
+        sale__status__in=['completed', 'pending_md', 'confirmed'],
     ).aggregate(t=Sum('amount'))['t'] or 0
     received = (float(base['cash'] or 0) + float(base['transfer'] or 0)
                 + float(follow))
@@ -121,7 +121,7 @@ def get_company_goods_holding(user, material_type, size='10kg'):
 
     total_direct_sold = DirectSalePayment.objects.filter(
         material_type=material_type, product_size=size,
-        status__in=['pending_md', 'confirmed'],
+        status__in=['completed', 'pending_md', 'confirmed'],
         recorded_by=user
     ).aggregate(t=Sum('qty_sold'))['t'] or 0
 
@@ -153,7 +153,7 @@ def get_gm_goods_holding(material_type, size='10kg'):
 
     total_direct_sold = DirectSalePayment.objects.filter(
         material_type=material_type, product_size=size,
-        status__in=['pending_md', 'confirmed']
+        status__in=['completed', 'pending_md', 'confirmed']
     ).aggregate(t=Sum('qty_sold'))['t'] or 0
 
     total_sold += total_direct_sold
@@ -1680,7 +1680,7 @@ def record_direct_sale(request):
                                f'Recorded direct sale of {qty_sold} x {material_type} packs for ₦{sale.total_sale_value:,.0f}',
                                'DirectSalePayment', sale.pk)
                     
-                    success_msg = f'Direct sale #{sale.pk} recorded and confirmed.'
+                    success_msg = f'Direct sale #{sale.pk} recorded and completed.'
                     if sale.balance > 0:
                         success_msg += f' Balance remaining: ₦{sale.balance:,.0f}. Added to Outstanding Balances.'
                     holding_now = get_company_goods_holding(user, material_type, product_size)
@@ -1735,10 +1735,10 @@ def md_confirm_direct_sale(request, pk):
 
 @role_required('manager', 'md')
 def outstanding_balances(request):
-    """List only confirmed direct sales with a balance above zero."""
+    """List completed direct sales with a balance above zero (Partial)."""
     user = get_current_user(request)
     owing = DirectSalePayment.objects.filter(
-        status='confirmed', balance__gt=0,
+        balance__gt=0,
     ).order_by('date', 'created_at')
     total = sum(float(s.balance) for s in owing)
     return render(request, 'sales/outstanding_balances.html', {
@@ -1776,8 +1776,8 @@ def outstanding_customer(request, pk):
     if request.method == 'POST':
         if user.role != 'manager':
             return redirect('sales:outstanding_balances')
-        if sale.status != 'confirmed':
-            error = 'No payment can be recorded against a rejected sale.'
+        if sale.balance <= 0:
+            error = 'This sale has no outstanding balance.'
             return render(request, 'sales/outstanding_customer.html', {
                 'current_user': user, 'sale': sale, 'history': history,
                 'error': error,
@@ -1847,7 +1847,7 @@ def record_gm_remittance(request):
 
             # Calculate cash available: outstanding minus any pending (unconfirmed) remittances
             gm_pending = float(GMRemittance.objects.filter(
-                recorded_by=user, status='pending_md'
+                recorded_by=user, status='completed'
             ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
             cash_available = max(0.0, outstanding - gm_pending)
 
@@ -1883,7 +1883,7 @@ def record_gm_remittance(request):
 
     # Calculate pending and available for display
     gm_pending_display = float(GMRemittance.objects.filter(
-        recorded_by=user, status='pending_md'
+        recorded_by=user, status='completed'
     ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
     cash_available_display = max(0.0, outstanding - gm_pending_display)
 

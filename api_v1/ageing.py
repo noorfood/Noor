@@ -67,8 +67,6 @@ SOURCES = [
      "warehouse-deliveries", GM, "status"),
     ("expense", "pricing", "OperationalExpense", ("pending",), MD,
      "expenses", MD, "status"),
-    ("direct_sale", "sales", "DirectSalePayment", ("pending_md",), MD,
-     "direct-sales", MD, "status"),
     ("bran_collection", "api_v1", "BranCollection", ("pending_gm",), GM,
      "bran-collections", GM, "status"),
     ("correction", "api_v1", "RecordCorrection", ("pending",), MD,

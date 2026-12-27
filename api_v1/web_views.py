@@ -79,11 +79,8 @@ def decisions_home(request):
                              Expense.objects.filter(status="pending",
                                                     recorded_by_id=user.pk)
                              ).order_by("-date")[:50],
-        "direct_pending": (Direct.objects.filter(status="pending_md")
-                           if role == "md" else
-                           Direct.objects.filter(status="pending_md",
-                                                 recorded_by_id=user.pk)
-                           ).order_by("-date")[:50],
+        # Direct sales complete on save: never a decision queue.
+        "direct_pending": Direct.objects.none(),
         "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],
         "stock_adjustments": ApiRecord.objects.filter(
             kind="stock-adjustments",
@@ -151,22 +148,9 @@ def _handle_post(request, user, role):
             messages.success(request, f"Expense {obj.status}.")
         else:
             messages.error(request, "That expense is not waiting.")
-    elif action in ("direct_confirm", "direct_reject") and role == "md":
-        Direct = apps.get_model("sales", "DirectSalePayment")
-        obj = Direct.objects.filter(pk=pk, status="pending_md").first()
-        if obj:
-            obj.status = "confirmed" if action == "direct_confirm" else "rejected"
-            obj.confirmed_by_id = user.pk; obj.confirmed_at = timezone.now()
-            obj.md_notes = note; obj.save()
-            sender = _user_by_id(obj.recorded_by_id)
-            _notify("direct_sale_decided", actor=user, sender=sender,
-                    receiver=sender,
-                    extra_users=(sender,) if sender else (),
-                    reference=f"api:direct-sales:{obj.pk}",
-                    dedupe_suffix=f"decision:{obj.status}",
-                    payload={"resource": "direct-sales", "record_id": obj.pk,
-                             "decision": obj.status})
-            messages.success(request, f"Direct sale {obj.status}.")
+    elif action in ("direct_confirm", "direct_reject"):
+        messages.info(request, "Direct sales are completed when the GM "
+                               "saves them. There is nothing to decide.")
     elif action == "warehouse_reject" and role == "gm":
         if not note.strip():
             messages.error(request, "Write the reason for rejecting.")

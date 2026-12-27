@@ -278,10 +278,11 @@ class GapTests(TestCase):
         self.assertEqual(r.status_code, 201, r.content)
         sale = self.get("md1", f"/api/v1/direct-sales/{dsid}/").json()["data"]
         self.assertEqual(sale["balance"], "2500.00")
+        # No review/approval: legacy confirm/reject change nothing.
         r = self.post("md1", f"/api/v1/direct-sales/{dsid}/confirm/", {})
-        self.assertEqual(r.json()["data"]["status"], "confirmed")
-        self.assertEqual(self.post("md1", f"/api/v1/direct-sales/{dsid}/reject/",
-                                   {}).status_code, 409)
+        self.assertEqual(r.json()["data"]["status"], "completed")
+        r = self.post("md1", f"/api/v1/direct-sales/{dsid}/reject/", {})
+        self.assertEqual(r.json()["data"]["status"], "completed")
         # expense: recorder cannot decide, other party can
         r = self.post("gm1", "/api/v1/expenses/", {"description": "Fuel", "amount": "5000"})
         eid = r.json()["data"]["id"]

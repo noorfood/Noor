@@ -305,9 +305,7 @@ def _notify_create(ep, data, user, role, obj):
                     dedupe_suffix=f"set:{_tz.now().isoformat()}",
                     payload={**payload, "target_qty": data.get("target_qty")})
     elif res == "direct-sales":
-        _notify("direct_sale_waiting_md", actor=user, sender=user,
-                receiver=None, extra_roles=("md",), reference=ref,
-                dedupe_suffix="waiting_md", payload=payload)
+        pass  # GM direct sale completes on save: no review notification.
     elif res == "reported-sales":
         _notify("team_event", actor=user, sender=user, receiver=None,
                 extra_roles=("gm",), reference=ref, dedupe_suffix="recorded",
@@ -513,7 +511,7 @@ def _notify_action(ep, action, data, user, role, pid, parent, created=None):
                 payload={**payload, "decision": data.get("decision")})
     elif action == "payments":
         _notify("team_event", actor=user, sender=user, receiver=None,
-                extra_roles=("md",) if res == "direct-sales" else ("gm",),
+                extra_roles=("gm",),
                 reference=ref, dedupe_suffix=f"payment:{created_pk}",
                 payload=payload)
     elif action == "results":
@@ -1231,10 +1229,7 @@ def aggregate(request, ep, user, role, params):
             data.update(data["figures"])
         elif _path.startswith("/api/v1/reports/"):
             _params = dict(params or {})
-            if request.GET.get("date"):
-                _params["date"] = request.GET["date"]
-            if request.GET.get("period"):
-                _params["period"] = request.GET["period"]
+            _params.update({k: v for k, v in request.GET.items()})
             data["figures"] = _AG.report_figures(_path, user, role, _params)
         elif _path.startswith("/api/v1/team-members/"):
             data["figures"] = _AG.team_ledger(params.get("id"))
@@ -1666,6 +1661,7 @@ def _normalise_direct_sale(data):
     data["amount_received_transfer"] = str(transfer.quantize(_D("0.01")))
     data["balance"] = str(balance)
     data["payment_status"] = pay_status
+    data["status"] = "completed"  # no MD review/approval, ever
     data["payment_type"] = "full" if balance == 0 else "partial"
     data["_payment_method"] = method
     data["_amount_paid"] = str(paid.quantize(_D("0.01")))
@@ -2213,6 +2209,18 @@ def handle(request, ep, user, role, params):
                   ApiRecord.objects.filter(reference=pid).first()
         if obj is None:
             return err(404, "not_found", "Record not found.")
+        if ep["resource"] == "notifications" and method == "GET":
+            # Opening a notification marks it read immediately and
+            # returns the fresh unread count. It decides nothing:
+            # an undecided record stays in Needs your action.
+            if getattr(obj, "user_id", None) != user.pk:
+                return err(404, "not_found", "Notification not found.")
+            from .notifications import mark_notification_read
+            mark_notification_read(obj)
+            out = serialize(obj, role, user=user)
+            out["unread_count"] = _unread_count(user)
+            out["notifications_unread"] = out["unread_count"]
+            return ok(out)
         if ep["resource"] in ("production-handovers", "finished-handovers",
                               "sales-handovers", "direct-sales-issues",
                               "money-handovers") and role not in ("md", "gm") \
@@ -2368,11 +2376,16 @@ def handle(request, ep, user, role, params):
                 if ep["resource"] == "direct-sales":
                     out["amount_paid"] = data.get("_amount_paid")
                     out["payment_method"] = data.get("_payment_method") or None
+                    out["status"] = "completed"
+                    out["status_label"] = "Completed"
+                    out["viewer_status"] = "completed"
                     out["payment_status"] = ("full" if obj.payment_type == "full"
-                                             else "part")
+                                             else "partial")
                     out["payment_status_label"] = (
-                        "Paid in full" if obj.payment_type == "full"
-                        else "Part paid")
+                        "Full" if obj.payment_type == "full"
+                        else "Partial")
+                    out["outstanding_balance"] = format(
+                        obj.balance or 0, ".2f")
                     out["payment_method_label"] = (
                         out["payment_method"] or "").title() or None
                     out["material_label"] = (obj.material_type or "").title()

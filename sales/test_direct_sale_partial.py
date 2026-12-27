@@ -65,8 +65,8 @@ class DirectSalePartialTests(TestCase):
         self.assertEqual(sale.customer_phone, '08031234567')
         self.assertEqual(sale.customer_location, 'Kano')
         self.assertEqual(sale.date, timezone.localdate())
-        # Counts immediately when GM records it; MD confirms money, not sale.
-        self.assertEqual(sale.status, 'confirmed')
+        # Completed immediately when GM records it; no MD review.
+        self.assertEqual(sale.status, 'completed')
         resp = self.client_gm.get(reverse('sales:outstanding_balances'))
         self.assertContains(resp, 'Amina')
         self.assertContains(resp, '11000')
@@ -75,8 +75,6 @@ class DirectSalePartialTests(TestCase):
         self._sale_post(payment_type='full', amount_received_cash='16000')
         sale = DirectSalePayment.objects.get()
         self.assertEqual(sale.balance, Decimal('0'))
-        sale.status = 'confirmed'
-        sale.save()
         resp = self.client_gm.get(reverse('sales:outstanding_balances'))
         self.assertContains(resp, 'Nobody owes money')
 
@@ -105,8 +103,6 @@ class DirectSalePartialTests(TestCase):
     def test_follow_up_payment_reduces_then_clears(self):
         self._sale_post()
         sale = DirectSalePayment.objects.get()
-        sale.status = 'confirmed'
-        sale.save()
         url = reverse('sales:outstanding_customer', args=[sale.pk])
         # Overpaying is refused.
         resp = self.client_gm.post(url, {'amount': '20000', 'method': 'cash'})
@@ -133,8 +129,6 @@ class DirectSalePartialTests(TestCase):
     def test_md_cannot_record_payment_but_can_view(self):
         self._sale_post()
         sale = DirectSalePayment.objects.get()
-        sale.status = 'confirmed'
-        sale.save()
         url = reverse('sales:outstanding_customer', args=[sale.pk])
         self.assertEqual(self.client_md.get(url).status_code, 200)
         self.assertContains(self.client_md.get(url), 'read-only')

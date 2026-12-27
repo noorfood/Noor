@@ -8,6 +8,11 @@ ENDPOINTS = [{'method': 'GET', 'path': '/api/v1/app/config/', 'group': 'Auth and
 # signing, commission statement). Documented in docs/API_DIFFERENCES.md.
 _ALL = ['finished_store', 'gm', 'md', 'production', 'raw_store', 'sales_manager']
 ENDPOINTS += [
+    # Opening a notification marks it read (owner 2026-12-27); decides nothing.
+    {'method': 'GET', 'path': '/api/v1/notifications/{id}/', 'group': 'Shared',
+     'roles': ['finished_store', 'gm', 'md', 'production', 'raw_store',
+               'sales_manager'], 'kind': 'detail', 'resource': 'notifications',
+     'model': 'api_v1.Notification', 'public': False, 'source': 'owner'},
  {'method':'POST','path':'/api/v1/auth/signing/challenge/','group':'Auth and account','roles':_ALL,'kind':'special','resource':'auth','model':None,'public':False,'source':'round2'},
  {'method':'POST','path':'/api/v1/auth/signing/verify/','group':'Auth and account','roles':_ALL,'kind':'special','resource':'auth','model':None,'public':False,'source':'round2'},
  {'method':'POST','path':'/api/v1/auth/signing/register-key/','group':'Auth and account','roles':_ALL,'kind':'special','resource':'auth','model':None,'public':False,'source':'round2'},

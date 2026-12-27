@@ -43,7 +43,7 @@ class Stage4Tests(TestCase):
                   content_type="application/json",
                   HTTP_AUTHORIZATION=f"Bearer {self.tokens[user]}")
 
-    def test_pending_md_label_perspective(self):
+    def test_direct_sale_completed_label_no_review(self):
         sale = DirectSalePayment.objects.create(
             date=date.today(), material_type="maize", qty_sold=1,
             unit_price=7500, total_sale_value=7500, buyer_name="Amina",
@@ -51,10 +51,11 @@ class Stage4Tests(TestCase):
             status="pending_md")
         gm = serialize(sale, "gm", user=self.gm)
         md = serialize(sale, "md", user=self.md)
-        self.assertEqual((gm["viewer_status"], gm["status_label"]),
-                         ("pending", "Pending"))
-        self.assertEqual((md["viewer_status"], md["status_label"]),
-                         ("waiting", "Waiting for MD"))
+        # Owner 2026-12-27: completed on save, nobody waits/reviews.
+        for out in (gm, md):
+            self.assertEqual((out["status"], out["viewer_status"],
+                              out["status_label"]),
+                             ("completed", "completed", "Completed"))
 
     def test_viewer_status_never_empty_and_money_expected_wording(self):
         sale = ReportedSale.objects.create(

@@ -13,7 +13,7 @@
 <td class="number">{{ s.total_sale_value|floatformat:0 }}</td>
 <td class="number">{{ s.total_received|floatformat:0 }}</td>
 <td class="number">{{ s.outstanding|floatformat:0 }}</td>
-<td>{% if s.status == 'pending_md' or s.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif s.status == 'rejected' %}<span class="status-pill">Rejected</span>{% endif %}</td>
+<td><span class="status-pill">Completed</span>{% if s.balance > 0 %} <span class="status-pill">Partial · ₦{{ s.balance|floatformat:0 }} owing</span>{% endif %}</td>
 </tr>
 {% empty %}
 <tr><td colspan="7" class="empty-state">No factory-gate direct sales have been recorded.</td></tr>
