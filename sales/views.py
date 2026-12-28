@@ -3,6 +3,7 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.utils import timezone
 from django.db.models import Sum, Count
+from accounts.decimal_input import parse_decimal
 from accounts.mixins import get_current_user, role_required, store_type_required
 from accounts.models import User
 from audit.utils import log_action
@@ -693,7 +694,7 @@ def record_sales_result(request):
             qty_pieces_sold = int(request.POST.get('qty_pieces_sold', 0) or 0)
             qty_returned = int(request.POST.get('qty_returned', 0) or 0)
             qty_pieces_returned = int(request.POST.get('qty_pieces_returned', 0) or 0)
-            amount_returned = float(request.POST.get('amount_returned', 0) or 0)
+            amount_returned = parse_decimal(request.POST.get('amount_returned'), 'Amount returned', default=0)
             notes = request.POST.get('notes', '').strip()
 
             if qty_sold <= 0 and qty_pieces_sold <= 0:
@@ -1139,8 +1140,8 @@ def record_sm_payment(request):
     if request.method == 'POST':
         try:
             date_val = datetime.date.fromisoformat(request.POST.get('date'))
-            amount_cash = float(request.POST.get('amount_cash', 0) or 0)
-            amount_transfer = float(request.POST.get('amount_transfer', 0) or 0)
+            amount_cash = parse_decimal(request.POST.get('amount_cash'), 'Cash amount', default=0)
+            amount_transfer = parse_decimal(request.POST.get('amount_transfer'), 'Transfer amount', default=0)
             notes = request.POST.get('notes', '').strip()
 
             total = amount_cash + amount_transfer
@@ -1389,7 +1390,7 @@ def get_bran_balance(material_type=None):
     return received - sold
 
 
-@role_required('store_officer', md_read='raw store officer')
+@role_required('store_officer', md_read='Procurement Officer')
 @store_type_required('raw')
 def record_bran_sale(request):
     """Bran (waste) sold by the raw store officer. Stored in BrandSale model."""
@@ -1403,11 +1404,18 @@ def record_bran_sale(request):
         date_val = request.POST.get('date')
         buyer_name = request.POST.get('buyer_name', '').strip()
         material_type = request.POST.get('material_type', 'maize')
-        qty = int(request.POST.get('qty', 0))
-        amount_paid = float(request.POST.get('amount_paid', 0))
         notes = request.POST.get('notes', '').strip()
+        try:
+            qty = int(request.POST.get('qty', 0) or 0)
+            amount_paid = parse_decimal(request.POST.get('amount_paid'), 'Amount paid', default=0)
+        except ValueError as e:
+            # Invalid number is a validation error, never a crash
+            # and never silently zero.
+            qty, amount_paid, error = 0, parse_decimal(0), str(e)
 
-        if not date_val or not buyer_name or qty <= 0 or amount_paid <= 0:
+        if error:
+            pass
+        elif not date_val or not buyer_name or qty <= 0 or amount_paid <= 0:
             error = 'All fields are required.'
         elif qty > get_bran_balance(material_type):
             error = (f'Not enough bran. Current {material_type} bran on hand: '
@@ -1445,7 +1453,7 @@ def record_bran_sale(request):
     })
 
 
-@role_required('store_officer', md_read='raw store officer')
+@role_required('store_officer', md_read='Procurement Officer')
 @store_type_required('raw')
 def record_bran_receipt(request):
     """Raw store officer records bran sacks received from milling.
@@ -1521,8 +1529,8 @@ def record_payment(request, sale_id):
     if request.method == 'POST':
         try:
             date_val = request.POST.get('date')
-            amount_cash = float(request.POST.get('amount_cash', 0) or 0)
-            amount_transfer = float(request.POST.get('amount_transfer', 0) or 0)
+            amount_cash = parse_decimal(request.POST.get('amount_cash'), 'Cash amount', default=0)
+            amount_transfer = parse_decimal(request.POST.get('amount_transfer'), 'Transfer amount', default=0)
             notes = request.POST.get('notes', '').strip()
             total_payment = amount_cash + amount_transfer
             if total_payment <= 0:
@@ -1555,9 +1563,15 @@ def record_payment(request, sale_id):
 # directly, MD confirms money the GM sends)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@role_required('manager', 'md')
+@role_required('manager', md_read='General Manager')
 def record_direct_sale(request):
-    """General Manager or MD records a factory-gate company sale with payment details."""
+    """General Manager records a factory-gate company sale.
+
+    Website/API parity: direct sales are created by the General
+    Manager only (API POST /direct-sales/ is gm-only). The Managing
+    Director may open the page read-only and approves/oversees, but
+    never creates a direct sale.
+    """
     user = get_current_user(request)
     error = None
     import math
@@ -1582,8 +1596,8 @@ def record_direct_sale(request):
             customer_location = request.POST.get('customer_location', '').strip()
             payment_type = request.POST.get('payment_type', 'full')
             qty_sold = int(request.POST.get('qty_sold', 0))
-            amount_received_cash = float(request.POST.get('amount_received_cash', 0) or 0)
-            amount_received_transfer = float(request.POST.get('amount_received_transfer', 0) or 0)
+            amount_received_cash = parse_decimal(request.POST.get('amount_received_cash'), 'Cash received', default=0)
+            amount_received_transfer = parse_decimal(request.POST.get('amount_received_transfer'), 'Transfer received', default=0)
             notes = request.POST.get('notes', '').strip()
 
             unit_price = PriceConfig.get_active_price('company', material_type, product_size, date_val)
@@ -1600,10 +1614,10 @@ def record_direct_sale(request):
             elif amount_received_cash < 0 or amount_received_transfer < 0:
                 error = 'Amounts received cannot be negative.'
             else:
-                from decimal import Decimal
-                unit_price = float(unit_price)
-                total_value = Decimal(str(unit_price)) * qty_sold
-                amount_paid = Decimal(str(amount_received_cash)) + Decimal(str(amount_received_transfer))
+                # Decimal end to end: MD price and received amounts
+                # are never round-tripped through float.
+                total_value = unit_price * qty_sold
+                amount_paid = amount_received_cash + amount_received_transfer
                 if amount_paid > total_value:
                     error = 'Amount paid cannot be more than the total amount.'
                 elif payment_type == 'full' and amount_paid != total_value:
@@ -1660,11 +1674,6 @@ def record_direct_sale(request):
                         notes=notes,
                         status='confirmed'
                     )
-                    if user.role == 'md':
-                        sale.confirmed_by = user
-                        sale.confirmed_at = timezone.now()
-                        sale.save()
-
                     if product_size == '1kg':
                         # Deduct the pieces sold
                         CompanyRetailLedger.objects.create(
@@ -1783,7 +1792,7 @@ def outstanding_customer(request, pk):
                 'error': error,
             })
         try:
-            amount = Decimal(str(request.POST.get('amount', '0') or '0'))
+            amount = parse_decimal(request.POST.get('amount'), 'Payment amount', default=0)
             method = request.POST.get('method', 'cash')
             notes = request.POST.get('notes', '').strip()
             if method not in ('cash', 'transfer'):
@@ -1827,9 +1836,13 @@ def outstanding_customer(request, pk):
 
 
 
-@role_required('manager', 'md')
+@role_required('manager', md_read='General Manager')
 def record_gm_remittance(request):
-    """View for GM to record money being sent to the company/MD."""
+    """General Manager records money sent to the company.
+
+    The Managing Director confirms receipt (confirm_gm_remittance)
+    and may view this page read-only, but never records the send.
+    """
     user = get_current_user(request)
     today = datetime.date.today()
     error = None
@@ -1839,8 +1852,8 @@ def record_gm_remittance(request):
     if request.method == 'POST':
         try:
             date = request.POST.get('date')
-            cash = float(request.POST.get('amount_cash', 0) or 0)
-            transfer = float(request.POST.get('amount_transfer', 0) or 0)
+            cash = parse_decimal(request.POST.get('amount_cash'), 'Cash amount', default=0)
+            transfer = parse_decimal(request.POST.get('amount_transfer'), 'Transfer amount', default=0)
             notes = request.POST.get('notes', '').strip()
             
             total = cash + transfer

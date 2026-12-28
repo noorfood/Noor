@@ -129,7 +129,7 @@ def _handle_post(request, user, role):
             messages.error(request, "That reward is not payable yet.")
     elif action in ("expense_approve", "expense_reject"):
         if role != "md":
-            messages.error(request, "Only the MD decides expenses.")
+            messages.error(request, "Only the Managing Director decides expenses.")
             return
         Expense = apps.get_model("pricing", "OperationalExpense")
         obj = Expense.objects.filter(pk=pk, status="pending").first()
@@ -149,7 +149,7 @@ def _handle_post(request, user, role):
         else:
             messages.error(request, "That expense is not waiting.")
     elif action in ("direct_confirm", "direct_reject"):
-        messages.info(request, "Direct sales are completed when the GM "
+        messages.info(request, "Direct sales are completed when the General Manager "
                                "saves them. There is nothing to decide.")
     elif action == "warehouse_reject" and role == "gm":
         if not note.strip():

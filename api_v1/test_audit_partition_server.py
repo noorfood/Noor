@@ -182,12 +182,15 @@ class ExplicitChoiceTests(AuditBase):
         self.assertIn("channel", r.json()["fields"])
 
     def test_signing_off_plain(self):
+        # Final cleanup: legacy signing endpoints are fenced 410 Gone
+        # with the standard error shape; nothing requires signing.
         r = self.post("a_gm", "/api/v1/auth/signing/verify/", {})
-        self.assertEqual(r.status_code, 200, r.content)
-        data = r.json()["data"]
-        self.assertFalse(data["signed"])
-        self.assertFalse(data["signing_required"])
-        self.assertNotIn("PIN", json.dumps(data))
+        self.assertEqual(r.status_code, 410, r.content)
+        body = r.json()
+        self.assertEqual(body["code"], "signing_removed")
+        self.assertIn("submit directly", body["message"])
+        self.assertEqual(body["fields"], {})
+        self.assertTrue(body["request_id"])
 
 
 class SerializerTests(AuditBase):

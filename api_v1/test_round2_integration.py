@@ -57,7 +57,7 @@ class Round2IntegrationTests(TestCase):
         self.assertEqual(r.json()["data"]["results"][0]["status"],"duplicate")
         self.assertEqual(ApiRecord.objects.filter(kind="customers").count(),1)
 
-    def test_signing_endpoints_are_harmless_noops(self):
+    def test_signing_endpoints_are_gone(self):
         sales=self.login("sales2")
         for path,body in [
             ("/api/v1/auth/signing/register-key/",{"device_id":"dev-9","public_key":"ab"*32}),
@@ -67,8 +67,10 @@ class Round2IntegrationTests(TestCase):
             ("/api/v1/auth/pin/verify/",{"pin":"9999"}),
             ("/api/v1/auth/password/reentry/",{"password":"wrong"})]:
             r=self.post(path,sales,body)
-            self.assertEqual(r.status_code,200,(path,r.content))
-            self.assertFalse(r.json()["data"]["signing_required"])
+            self.assertEqual(r.status_code,410,(path,r.content))
+            self.assertEqual(r.json()["code"],"signing_removed")
+            self.assertEqual(r.json()["fields"],{})
+            self.assertTrue(r.json()["request_id"])
 
     def test_commission_statement_endpoint_no_double_count(self):
         # Retained at sale: statement endpoint is a summary, nothing payable.

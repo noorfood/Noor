@@ -20,5 +20,5 @@
 {% endfor %}
 </select></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3"></textarea></div>
-</div><div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as MD. Recording is done by the finished store officer.</span>{% else %}<button class="button button-primary" type="submit">Issue goods</button>{% endif %}<a class="button button-quiet" href="{% url 'finished_store:list' %}">Cancel</a></div></form></section>
+</div><div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as Managing Director. Recording is done by the Finished Goods Store Officer.</span>{% else %}<button class="button button-primary" type="submit">Issue goods</button>{% endif %}<a class="button button-quiet" href="{% url 'finished_store:list' %}">Cancel</a></div></form></section>
 {% endblock %}

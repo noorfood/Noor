@@ -1,6 +1,7 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.db.models import Sum
+from accounts.decimal_input import parse_decimal
 from accounts.mixins import get_current_user, role_required
 from accounts.models import User
 from audit.utils import log_action
@@ -52,8 +53,8 @@ def record_money(request):
         try:
             date_val = request.POST.get('date')
             sp_id = request.POST.get('sales_person_id')
-            cash_received = float(request.POST.get('cash_received') or 0)
-            transfer_received = float(request.POST.get('transfer_received') or 0)
+            cash_received = parse_decimal(request.POST.get('cash_received'), 'Cash received', default=0)
+            transfer_received = parse_decimal(request.POST.get('transfer_received'), 'Transfer received', default=0)
             notes = request.POST.get('notes', '').strip()
             period_start = request.POST.get('period_start')
             period_end = request.POST.get('period_end')

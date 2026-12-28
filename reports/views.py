@@ -97,7 +97,7 @@ def dashboard_legacy(request):
         if date_to_obj:   sm_res_qs = sm_res_qs.filter(date__lte=date_to_obj)
         sm_sold_eq = float(sum(r.equivalent_sacks_sold for r in sm_res_qs))
         
-        ds_sold_qs = DirectSalePayment.objects.filter(material_type=mat, status='confirmed')
+        ds_sold_qs = DirectSalePayment.objects.filter(material_type=mat, status__in=['completed', 'confirmed'])
         if date_from_obj: ds_sold_qs = ds_sold_qs.filter(date__gte=date_from_obj)
         if date_to_obj:   ds_sold_qs = ds_sold_qs.filter(date__lte=date_to_obj)
         ds_sold = ds_sold_qs.aggregate(t=Sum('qty_sold'))['t'] or 0
@@ -105,14 +105,14 @@ def dashboard_legacy(request):
 
         # 5. Money Received & Outstanding
         # Money Received is period-based
-        ds_qs_period = DirectSalePayment.objects.filter(material_type=mat, status='confirmed')
+        ds_qs_period = DirectSalePayment.objects.filter(material_type=mat, status__in=['completed', 'confirmed'])
         if date_from_obj: ds_qs_period = ds_qs_period.filter(date__gte=date_from_obj)
         if date_to_obj:   ds_qs_period = ds_qs_period.filter(date__lte=date_to_obj)
         for ds in ds_qs_period:
             md_metrics[mat]['money_received'] += float(ds.total_received)
 
         # Outstanding is always All-time (unpaid debt)
-        ds_qs_all = DirectSalePayment.objects.filter(material_type=mat, status='confirmed')
+        ds_qs_all = DirectSalePayment.objects.filter(material_type=mat, status__in=['completed', 'confirmed'])
         for ds in ds_qs_all:
             md_metrics[mat]['outstanding'] += float(ds.outstanding)
 
@@ -449,7 +449,7 @@ def sales_report(request):
     promoter_sales = SalesResult.objects.select_related(
         'sales_person', 'recorded_by').order_by('-date', '-created_at')
     direct_sales_confirmed = DirectSalePayment.objects.filter(
-        status='confirmed').select_related(
+        status__in=['completed', 'confirmed']).select_related(
         'recorded_by').prefetch_related(
         'follow_up_payments').order_by('-date', '-created_at')
 
@@ -922,7 +922,7 @@ def company_flow(request):
     gm_maize_pieces = CompanyRetailLedger.objects.filter(material_type='maize').aggregate(t=Sum('pieces_changed'))['t'] or 0
     gm_wheat_pieces = CompanyRetailLedger.objects.filter(material_type='wheat').aggregate(t=Sum('pieces_changed'))['t'] or 0
     
-    gm_ds_qs = _filter_date(DirectSalePayment.objects.filter(status='confirmed'))
+    gm_ds_qs = _filter_date(DirectSalePayment.objects.filter(status__in=['completed', 'confirmed']))
     gm_revenue = float(gm_ds_qs.aggregate(t=Sum('total_sale_value'))['t'] or 0)
     gm_received = float(gm_ds_qs.aggregate(t=Sum('amount_received_cash') + Sum('amount_received_transfer'))['t'] or 0)
     gm_outstanding = max(0, gm_revenue - gm_received)
@@ -1439,7 +1439,7 @@ def record_monthly_snapshot(request):
     gm_ret_w = CompanyRetailLedger.objects.filter(material_type='wheat').aggregate(t=Sum('pieces_changed'))['t'] or 0
     
     ds_out = 0
-    ds_qs = DirectSalePayment.objects.filter(status='confirmed')
+    ds_qs = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'])
     for ds in ds_qs:
         ds_out += float(ds.outstanding)
 
@@ -1479,7 +1479,7 @@ def record_monthly_snapshot(request):
         month_name = calendar.month_name[month]
         # GM Liability
         from sales.models import GMRemittance
-        gm_received_all = DirectSalePayment.objects.filter(status__in=['pending_md', 'confirmed']).aggregate(t=Sum('amount_received_cash') + Sum('amount_received_transfer'))['t'] or 0
+        gm_received_all = DirectSalePayment.objects.filter(status__in=['pending_md', 'completed', 'confirmed']).aggregate(t=Sum('amount_received_cash') + Sum('amount_received_transfer'))['t'] or 0
         gm_remitted_all = GMRemittance.objects.filter(status='confirmed').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0
         gm_pending_all = GMRemittance.objects.filter(status='pending_md').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0
         gm_debt = float(gm_received_all) - float(gm_remitted_all)
@@ -1516,7 +1516,7 @@ def dashboard(request):
     my_money_reviews = MoneyHandover.objects.filter(recipient=user, status__in=['pending', 'review']).count()
     pending_sales = DirectSalePayment.objects.filter(status='pending_md').count() if user.role == 'md' else None
     pending_payments = SalesManagerPayment.objects.filter(status='pending_gm').count() if user.role == 'manager' else None
-    owing = DirectSalePayment.objects.filter(status='confirmed', balance__gt=0)
+    owing = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'], balance__gt=0)
     outstanding_count = owing.count()
     outstanding_total = sum(float(s.balance) for s in owing)
     week_start, _week_end = _week_bounds(timezone.localdate())
@@ -1551,7 +1551,7 @@ def reports_index(request):
     from finished_store.models import WarehouseDelivery
     from django.utils import timezone
     user = get_current_user(request)
-    owing = DirectSalePayment.objects.filter(status='confirmed', balance__gt=0)
+    owing = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'], balance__gt=0)
     week_start, _week_end = _week_bounds(timezone.localdate())
     return render(request, 'reports/index.html', {
         'current_user': user,
@@ -1608,7 +1608,7 @@ def weekly_summary(request):
     cash_received = sum(s.total_received for s in sales)
 
     # 2. Outstanding balances (all confirmed sales, not just this week)
-    owing = DirectSalePayment.objects.filter(status='confirmed', balance__gt=0).order_by('date')
+    owing = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'], balance__gt=0).order_by('date')
     outstanding_total = sum(float(s.balance) for s in owing)
 
     # 3. Deliveries per warehouse this week
@@ -1748,7 +1748,7 @@ def oversight(request):
     from finished_store.views import _fg_balance
     from bag_stock.models import PowderHolding, FinishedProductionStock
     user = get_current_user(request)
-    owing = DirectSalePayment.objects.filter(status='confirmed', balance__gt=0)
+    owing = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'], balance__gt=0)
 
     # ── Who has what ──
     holdings = []

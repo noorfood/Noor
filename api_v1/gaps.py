@@ -19,7 +19,6 @@ from django.utils import timezone
 
 from . import aggregates as AG
 from . import auth as A
-from . import signing as S
 from .models import (ApiRecord, Attachment, CommissionStatementRecord, Device,
                      ExportJob, Notification, RefreshTokenRecord)
 from .serializers import serialize
@@ -61,7 +60,8 @@ def _notify(event, **kw):
 
 
 def _signing(data, user, request):
-    """Signing removed: legacy fields ignored, never required."""
+    """Signing removed: deliberate no-op. Legacy fields are ignored
+    and never required; the role check is the only gate."""
     return None
 
 
@@ -99,7 +99,10 @@ def commission_statements(request, ep, user, role, data, pid):
     was already retained by the seller at each sale."""
     method = ep["method"]
     if method != "GET":
-        return err(422, "commission_retained_at_sale", RETAINED_MSG)
+        # Fenced 410 Gone (final cleanup): retained commission means
+        # there is nothing to create/approve/reject/pay. History
+        # reads (GET) below stay available.
+        return err(410, "commission_retained_at_sale", RETAINED_MSG)
     if pid is None:
         qs = CommissionStatementRecord.objects.all()
         if role == "sales_manager":
@@ -137,8 +140,9 @@ def resolve_target_packs(sm_id, period_start, supplied=None):
 
 def commission_app_action(user, role, data, action):
     """App alias paths /commissions/approve|pay/ are retired (owner
-    2026-12-25): commission is retained at sale, nothing to approve/pay."""
-    return err(422, "commission_retained_at_sale", RETAINED_MSG)
+    2026-12-25): commission is retained at sale, nothing to
+    approve/pay. Fenced 410 Gone with the standard error shape."""
+    return err(410, "commission_retained_at_sale", RETAINED_MSG)
 
 
 # ---------------------------------------------------------------- G9
@@ -704,6 +708,116 @@ def build_export_csv(report, params):
     return None, 0
 
 
+def _pdf_escape(text):
+    return (str(text).replace("\\", "\\\\").replace("(", "\\(")
+            .replace(")", "\\)"))
+
+
+def pdf_from_csv_text(csv_text, title):
+    """Minimal valid PDF 1.4 from export CSV text, stdlib only.
+
+    requirements.txt has no PDF library (no reportlab/fpdf), so this
+    writes uncompressed Helvetica text pages directly. Cell values are
+    the exact CSV strings (Decimal amounts stay Decimal-formatted, no
+    float round-trip); long cells are truncated to their column width
+    and the CSV remains the full-fidelity export. Non-Latin-1 glyphs
+    (e.g. the naira sign) render as '?' in this base-14 font.
+    """
+    rows = list(csv.reader(io.StringIO(csv_text or "")))
+    header = rows[0] if rows else []
+    body = rows[1:] if len(rows) > 1 else []
+    # Landscape A4-ish page, monospace-ish layout via fixed char widths.
+    page_w, page_h, margin, font = 842, 595, 36, 7
+    char_w = font * 0.6
+    usable = int((page_w - 2 * margin) / char_w)
+    ncols = max(len(header), 1)
+    widths = []
+    for i in range(ncols):
+        longest = max([len(str(r[i])) if i < len(r) else 0
+                       for r in rows] or [0])
+        widths.append(max(6, min(longest, 28)))
+    # Scale down proportionally if the table is wider than the page.
+    total = sum(widths) + 3 * (ncols - 1)
+    if total > usable:
+        widths = [max(4, int(w * usable / total)) for w in widths]
+
+    def line(row):
+        cells = []
+        for i, w in enumerate(widths):
+            value = str(row[i]) if i < len(row) else ""
+            if len(value) > w:
+                value = value[:max(w - 1, 0)] + "~" if w > 1 else "~"
+            cells.append(value.ljust(w))
+        return " | ".join(cells)
+
+    lines = [str(title), ""]
+    if header:
+        lines += [line(header), "-" * min(usable, len(line(header)))]
+    lines += [line(r) for r in body] or ["(no rows)"]
+    lines += ["", f"{len(body)} rows"]
+    per_page = 52
+    pages = [lines[i:i + per_page]
+             for i in range(0, len(lines), per_page)] or [[str(title)]]
+
+    objects = []  # bytes per object, 1-based
+
+    def add(obj):
+        objects.append(obj if isinstance(obj, bytes)
+                       else obj.encode("latin-1", "replace"))
+        return len(objects)
+
+    font_id = add("<< /Type /Font /Subtype /Type1 "
+                  "/BaseFont /Helvetica >>")
+    page_ids = []
+    content_ids = []
+    for page_lines in pages:
+        stream = ["BT /F1 %d Tf %d %d Td 10 TL" % (font, margin,
+                                                    page_h - margin)]
+        for text in page_lines:
+            stream.append("(%s) Tj T*" % _pdf_escape(text))
+        stream.append("ET")
+        data = "\n".join(stream).encode("latin-1", "replace")
+        content_ids.append(add(b"<< /Length %d >>\nstream\n" % len(data)
+                               + data + b"\nendstream"))
+        page_ids.append(None)  # filled once Pages id is known
+    pages_id = len(objects) + len(page_ids) + 1
+    for i, content_id in enumerate(content_ids):
+        page_ids[i] = add(
+            "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] "
+            "/Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> >> >>"
+            % (pages_id, page_w, page_h, content_id, font_id))
+    assert add("<< /Type /Pages /Kids [%s] /Count %d >>"
+               % (" ".join("%d 0 R" % p for p in page_ids),
+                  len(page_ids))) == pages_id
+    catalog_id = add("<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + obj + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n" % (len(objects) + 1)
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += b"%010d 00000 n \n" % off
+    out += (b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+            % (len(objects) + 1, catalog_id, xref))
+    return bytes(out)
+
+
+def build_export_pdf(report, params):
+    """(pdf_bytes, row_count) for a report, or (None, 0) if unknown.
+
+    Reuses build_export_csv so PDF and CSV always carry identical rows.
+    """
+    csv_text, row_count = build_export_csv(report, params)
+    if csv_text is None:
+        return None, 0
+    title = "Noor Foods - %s report" % str(report or "weekly").title()
+    return pdf_from_csv_text(csv_text, title), row_count
+
+
 # ---------------------------------------------------------------- G6/G7
 def review_record(user, role, data, pid, label):
     model = _model(label)
@@ -909,6 +1023,16 @@ def handle_v2(request, ep, user, role, params, data):
         job = ExportJob.objects.filter(pk=pid).first() if str(pid).isdigit() else None
         if job is None:
             return err(404, "not_found", "Export not found.")
+        if (job.fmt or "csv").lower() == "pdf":
+            # PDF is regenerated from the stored CSV snapshot, so the
+            # download always matches the rows exported at creation.
+            pdf = pdf_from_csv_text(
+                job.csv_text or "",
+                "Noor Foods - %s report" % str(job.report).title())
+            resp = HttpResponse(pdf, content_type="application/pdf")
+            resp["Content-Disposition"] = \
+                f'attachment; filename="noor-{job.report}-{job.pk}.pdf"'
+            return resp
         resp = HttpResponse(job.csv_text or "", content_type="text/csv")
         resp["Content-Disposition"] = f'attachment; filename="noor-{job.report}-{job.pk}.csv"'
         return resp

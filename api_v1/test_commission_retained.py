@@ -261,7 +261,7 @@ class RetainedCommissionTests(TestCase):
             r = self.post("md1", path, {"sm_id": self.sm.pk,
                                         "period_start": "2026-12-01",
                                         "period_end": "2026-12-31"})
-            self.assertEqual(r.status_code, 422, (path, r.content))
+            self.assertEqual(r.status_code, 410, (path, r.content))
             self.assertEqual(r.json()["code"], "commission_retained_at_sale")
             # Non-MD still role-blocked first.
             self.assertEqual(self.post("gm1", path, {}).status_code, 403)

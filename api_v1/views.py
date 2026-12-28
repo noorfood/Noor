@@ -4,7 +4,9 @@ Pagination: cursor (base64 of last id), limit<=100, filters status/from/to/produ
 Writes honour Idempotency-Key and run enforcement.py service checks
 (custody transitions, partial caps, credit limit, proof thresholds, version).
 PIN/thumbprint signing was removed 2026-12-27; legacy signing fields
-and headers are ignored."""
+and headers are ignored, and the legacy signing/PIN endpoints answer
+410 Gone (code signing_removed). Thumbprint unlock is login-only and
+device-side; the server never requires it."""
 import base64, hashlib, json, secrets, uuid
 from datetime import date
 from django.apps import apps
@@ -22,7 +24,7 @@ from . import enforcement as E
 from . import signing as S
 from .sync_push_storage import replay_sync_batch, validate_attachment, AttachmentValidationError
 
-SIGN_METHODS = {"fingerprint", "pin", "password", "biometric"}
+SIGN_METHODS = frozenset()  # signing removed; no methods exist
 STATUS_BY_ACTION = {"accept": "received", "dispute": "needs_review", "resolve": "resolved",
                     "verify": "delivered", "return": "returned", "suspend": "suspended",
                     "dismiss": "dismissed", "reinstate": "active", "read": "read"}
@@ -1055,8 +1057,10 @@ def dispatch_internal(method, path, body, user, role, idem_key=""):
 def require_signing(data, user, role, request):
     """Owner 2026-12-27: PIN/thumbprint signing removed completely.
 
-    Authenticated role checks still apply; any legacy signing fields
-    sent by an old app build are ignored, never verified.
+    Deliberate no-op, kept so call sites stay explicit: authenticated
+    role checks are the only gate. Any legacy signing fields sent by
+    an old app build are ignored, never verified, and no flow may
+    require a PIN, slide or thumbprint signature.
     """
     return None
 
@@ -1170,9 +1174,10 @@ def special(request, ep, user, role, params):
                 "/api/v1/auth/pin/reset/",
                 "/api/v1/auth/password/reentry/"):
         # Signing removed (owner 2026-12-27): legacy endpoints are
-        # harmless no-ops so old app builds do not hang.
-        return ok({"signed": False, "signing_required": False,
-                   "message": "Records submit directly."})
+        # fenced with 410 Gone so old app builds stop calling them.
+        # Standard error shape {code, message, fields, request_id};
+        # records themselves submit directly with no signing step.
+        return err(S.GONE_STATUS, S.GONE_CODE, S.GONE_MESSAGE)
     if path == "/api/v1/commissions/statement/":
         # Retained-at-sale (owner 2026-12-25): no statement to approve or
         # pay. This returns what the seller retained and what expected
@@ -1366,6 +1371,13 @@ def dispatch(request, ep, **params):
             ep["path"].startswith("/api/v1/machines"):
         return err(410, "machines_removed",
                    "Machines are no longer used. Milling has no machine field.")
+    # Signing/PIN removed (owner 2026-12-27): legacy endpoints are
+    # fenced 410 Gone for every caller, like machines above. Records
+    # submit directly after the normal role check; thumbprint unlock
+    # is login-only on the device and is never required here.
+    if ep["path"].startswith(("/api/v1/auth/signing/", "/api/v1/auth/pin/")) \
+            or ep["path"] == "/api/v1/auth/password/reentry/":
+        return err(S.GONE_STATUS, S.GONE_CODE, S.GONE_MESSAGE)
     if method != ep["method"]:
         return err(405, "method_not_allowed", f"Use {ep['method']}.")
     user = role = None
@@ -1990,6 +2002,15 @@ def handle(request, ep, user, role, params):
     model = bound_model(ep)
     pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
 
+    if ep["path"] == "/api/v1/notifications/remind/" and method == "POST":
+        # Pass 3: re-notify only the responsible person (fail-closed
+        # in notifications.remind_responsible).
+        from .notifications import remind_responsible
+        _status, _payload = remind_responsible(user, role, data)
+        if _status >= 400:
+            return err(_status, _payload["code"], _payload["message"],
+                       _payload.get("fields"))
+        return ok(_payload)
     if ep.get("source") == "role-management":
         from .role_management import handle_role_management
         return handle_role_management(request, ep, user, role, params, data)
@@ -2113,18 +2134,35 @@ def handle(request, ep, user, role, params):
         return ok({"id": str(att.id), "filename": att.filename, "size_bytes": att.size_bytes,
                    "locked": True, "private": True}, 201)
     if ep["resource"] == "exports" and method == "POST":
-        from .gaps import build_export_csv
+        # MD report export: format=csv (default, app contract) or
+        # format=pdf (pass 3, stdlib-generated in gaps.py). The CSV
+        # snapshot is stored either way; PDF downloads regenerate
+        # from it, so both formats carry identical rows.
+        from .gaps import build_export_csv, pdf_from_csv_text
         report = str(data.get("report", "weekly")).lower()
+        fmt = str(data.get("format") or data.get("fmt") or "csv").lower()
+        if fmt not in ("csv", "pdf"):
+            return err(422, "validation_failed",
+                       "Choose CSV or PDF.",
+                       {"format": ["Choose csv or pdf."]})
         csv_text, row_count = build_export_csv(report, data)
         if csv_text is None:
             return err(422, "validation_failed",
                        "Choose a report to export.",
                        {"report": ["Choose a report."]})
         job = ExportJob.objects.create(requested_by=user.pk, report=report,
-                                       fmt="csv", params=data, status="ready",
+                                       fmt=fmt, params=data, status="ready",
                                        csv_text=csv_text)
         out = serialize(job, role); out.pop("csv_text", None)
-        out["rows"] = row_count; out["csv"] = csv_text
+        out["rows"] = row_count; out["format"] = fmt
+        if fmt == "pdf":
+            pdf = pdf_from_csv_text(
+                csv_text, "Noor Foods - %s report" % report.title())
+            out["pdf_base64"] = base64.b64encode(pdf).decode("ascii")
+            out["filename"] = f"noor-{report}-{job.pk}.pdf"
+            out["content_type"] = "application/pdf"
+        else:
+            out["csv"] = csv_text
         ApiRecord.objects.create(kind="export", reference=str(job.id), status="ready",
             payload={"report": job.report, "rows": row_count}, owner_id=user.pk, owner_role=role)
         return ok(out, 201)

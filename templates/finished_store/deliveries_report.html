@@ -2,7 +2,7 @@
 {% block title %}Warehouse Deliveries — Noor Foods{% endblock %}{% block nav_deliveries %}active{% endblock %}{% block breadcrumb %}Warehouse Deliveries{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">WAREHOUSE DELIVERIES</div><h1>Warehouse deliveries</h1></div>{% if current_user.role == 'store_officer' %}<a class="button button-primary" href="{% url 'finished_store:record_delivery' %}">Record a delivery</a>{% endif %}</div>
-{% if current_user.role == 'manager' or current_user.role == 'md' %}<p>You are viewing this report read-only. Only the Finished Goods Officer records deliveries.</p>{% endif %}
+{% if current_user.role == 'md' %}<p>You are viewing this report read-only as Managing Director. The Finished Goods Store Officer records deliveries and the General Manager verifies them.</p>{% elif current_user.role == 'store_officer' %}<p>Pending deliveries are waiting for the General Manager to verify with the receiver.</p>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Filter</h2></div>
 <form method="get"><div class="form-grid">
 <div class="field"><label for="id_wh">Warehouse name</label><input type="text" id="id_wh" name="warehouse" value="{{ f_warehouse }}" placeholder="Type a warehouse name"></div>
@@ -22,7 +22,7 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">ALL DELIVERIES</span><h2>{{ deliveries|length }} deliver{{ deliveries|length|pluralize:"y,ies" }}</h2></div></div>
 {% if deliveries %}
 <div class="table-scroll"><table>
-<thead><tr><th>Date</th><th>Delivery</th><th>Warehouse</th><th>Receiver</th><th>Product</th><th class="number">Packs</th><th>Status</th>{% if current_user.role == 'store_officer' %}<th>Action</th>{% endif %}</tr></thead>
+<thead><tr><th>Date</th><th>Delivery</th><th>Warehouse</th><th>Receiver</th><th>Product</th><th class="number">Packs</th><th>Status</th>{% if current_user.role == 'manager' %}<th>Action</th>{% endif %}</tr></thead>
 <tbody>
 {% for d in deliveries %}
 <tr>
@@ -33,7 +33,7 @@
 <td><span class="status-pill">{{ d.get_material_type_display }}</span> {% if d.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %} pack</td>
 <td class="number">{{ d.quantity }}</td>
 <td>{% if d.status == 'pending' %}<span class="status-pill">Waiting for receiver</span>{% elif d.status == 'accepted' %}<span class="status-pill">Received</span>{% else %}<span class="status-pill">Difference reported</span>{% endif %}{% if d.confirmed_by_name %}<span>Confirmed by {{ d.confirmed_by_name }}</span>{% endif %}{% if d.confirm_note %}<span>{{ d.confirm_note }}</span>{% endif %}</td>
-{% if current_user.role == 'store_officer' %}<td>{% if d.status == 'pending' %}<a class="button button-primary" href="{% url 'finished_store:confirm_delivery' d.pk %}">Confirm</a>{% else %}Closed{% endif %}</td>{% endif %}
+{% if current_user.role == 'manager' %}<td>{% if d.status == 'pending' %}<a class="button button-primary" href="{% url 'finished_store:confirm_delivery' d.pk %}">Verify</a>{% else %}Closed{% endif %}</td>{% endif %}
 </tr>
 {% endfor %}
 </tbody></table></div>
@@ -42,7 +42,7 @@
 {% endif %}
 </section>
 {% if confirm_delivery %}
-<section class="panel form-panel"><div class="form-heading"><h2>Confirm delivery: {{ confirm_delivery.delivery_name }}</h2></div>
+<section class="panel form-panel"><div class="form-heading"><h2>Verify delivery: {{ confirm_delivery.delivery_name }}</h2></div>
 <p>Goods were sent to {{ confirm_delivery.supply_to }} ({{ confirm_delivery.supply_to_phone }}) at {{ confirm_delivery.display_warehouse_name }} on {{ confirm_delivery.date }}. Record what the receiver said.</p>
 <form method="post" action="{% url 'finished_store:confirm_delivery' confirm_delivery.pk %}">{% csrf_token %}
 <div class="form-grid">

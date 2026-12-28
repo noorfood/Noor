@@ -33,7 +33,7 @@
 <div class="field field-wide"><span id="payment_hint"></span></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="2"></textarea></div>
 </div>
-<div class="form-actions"><button class="button button-primary" type="submit">Record sale</button><a class="button button-secondary" href="{% url 'sales:list_direct_sales' %}">Cancel</a></div>
+{% if current_user.role == 'md' %}<div class="form-actions"><span class="notice">You are viewing as Managing Director. Direct sales are recorded by the General Manager.</span>{% else %}<div class="form-actions"><button class="button button-primary" type="submit">Record sale</button>{% endif %}<a class="button button-secondary" href="{% url 'sales:list_direct_sales' %}">Cancel</a></div>
 </form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STOCK</span><h2>Current inventory</h2></div></div>
 <div class="metric-grid">

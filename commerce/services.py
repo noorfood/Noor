@@ -175,6 +175,16 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
     amount=money(amount,MAX_TOTAL)
     remaining=h.amount-_received_total(h)
     if amount>remaining:raise ValidationError('Receipt exceeds the amount still unconfirmed. Request review instead.')
+    # Completing a handover put into review by the receiver needs a
+    # resolution note; a correction-reopened handover (notes optional
+    # everywhere) does not.
+    if (h.status=='review' and amount==remaining and not note.strip()
+            and h.events.filter(kind='review').exists()
+            and not h.events.filter(kind='corrected',
+                                    created_at__gt=h.events.filter(
+                                        kind='review').latest(
+                                        'created_at').created_at).exists()):
+        raise ValidationError('Enter a note resolving the review before completing this handover.')
     receipt=MoneyHandoverReceipt.objects.create(handover=h,request_key=key,actor=actor,amount=amount,note=note.strip())
     if amount==remaining:
         h.status='confirmed';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor

@@ -98,6 +98,6 @@
 {% if current_user.role == 'md' or current_user.role == 'manager' %}
 <section class="panel form-panel"><div class="form-heading"><h2>Monthly snapshot</h2></div>
 <form method="post" action="{% url 'reports:record_monthly_snapshot' %}">{% csrf_token %}<div class="form-actions"><button type="submit" class="button button-primary">Record monthly snapshot</button></div></form>
-<div class="form-actions"><a class="button button-secondary" href="{% url 'sales:record_direct_sale' %}">Record direct sale</a></div></section>
+{% if current_user.role == 'manager' %}<div class="form-actions"><a class="button button-secondary" href="{% url 'sales:record_direct_sale' %}">Record direct sale</a></div>{% endif %}</section>
 {% endif %}
 {% endblock %}

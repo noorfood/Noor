@@ -1,6 +1,7 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.db.models import Sum
+from accounts.decimal_input import parse_decimal
 from accounts.mixins import get_current_user, role_required, store_type_required
 from accounts.models import User
 from decimal import Decimal
@@ -16,7 +17,7 @@ def _get_raw_store_balance(material_type):
     return received - issued
 
 
-@role_required('store_officer', 'manager', md_read='raw store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def dashboard(request):
     user = get_current_user(request)
@@ -59,7 +60,7 @@ def dashboard(request):
     })
 
 
-@role_required('store_officer', 'manager', md_read='raw store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def receive_raw(request):
     from django.db import IntegrityError, transaction
@@ -96,7 +97,7 @@ def receive_raw(request):
     return render(request, 'rebuild/receive_raw.html', {'current_user': user, 'form': form})
 
 
-@role_required('store_officer', 'manager', md_read='raw store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def issue_raw(request):
     user = get_current_user(request)
@@ -262,7 +263,7 @@ def cleaning_loss_config(request):
     if request.method == 'POST':
         try:
             material_type = request.POST.get('material_type')
-            max_loss_pct = float(request.POST.get('max_loss_pct', 0))
+            max_loss_pct = parse_decimal(request.POST.get('max_loss_pct'), 'Maximum cleaning loss percentage', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 

@@ -18,7 +18,7 @@
 <div class="field"><label for="id_material">Material / product type</label><select id="id_material" name="material_type" required>{% for val, label in material_choices %}<option value="{{ val }}" {% if val == 'maize' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="2"></textarea></div>
 </div>
-<div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as MD. Recording is done by the finished store officer.</span>{% else %}<button class="button button-primary" type="submit">Record delivery</button>{% endif %}<a class="button button-secondary" href="{% url 'finished_store:deliveries_report' %}">Cancel</a></div>
+<div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as Managing Director. Recording is done by the Finished Goods Store Officer.</span>{% else %}<button class="button button-primary" type="submit">Record delivery</button>{% endif %}<a class="button button-secondary" href="{% url 'finished_store:deliveries_report' %}">Cancel</a></div>
 </form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STOCK</span><h2>Finished goods available</h2></div></div>
 <div class="metric-grid">

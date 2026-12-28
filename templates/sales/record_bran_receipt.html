@@ -15,6 +15,6 @@
 <div class="field"><label for="id_qty">Quantity (bags)</label><input type="number" id="id_qty" name="qty" min="1" required></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="2"></textarea></div>
 </div>
-<div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as MD. Recording is done by the raw store officer.</span>{% else %}<button class="button button-primary" type="submit">Record bran receipt</button>{% endif %}<a class="button button-secondary" href="{% url 'reports:bran_sales' %}">Bran history</a></div>
+<div class="form-actions">{% if current_user.role == 'md' %}<span class="notice">You are viewing as Managing Director. Recording is done by the Procurement Officer.</span>{% else %}<button class="button button-primary" type="submit">Record bran receipt</button>{% endif %}<a class="button button-secondary" href="{% url 'reports:bran_sales' %}">Bran history</a></div>
 </form></section>
 {% endblock %}

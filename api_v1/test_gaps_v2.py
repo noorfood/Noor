@@ -196,12 +196,12 @@ class GapTests(TestCase):
 
     # G8 commission: retained at sale (owner 2026-12-25), no approve/pay.
     def test_commission_statement_lifecycle(self):
-        # Creating/approving/paying a statement is retired with a clear 422.
+        # Creating/approving/paying a statement is fenced 410 Gone.
         r = self.post("sm1", "/api/v1/commissions/statements/",
                       {"period_start": "2026-12-01", "period_end": "2026-12-07",
                        "packs_sold": 10, "collected_cash": "50000",
                        "target_packs": 10, "pack_price": "5000"})
-        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(r.status_code, 410, r.content)
         self.assertEqual(r.json()["code"], "commission_retained_at_sale")
         # History stays readable; a pre-existing statement cannot be
         # approved/paid either, and non-MD still gets 403 first.
@@ -216,7 +216,7 @@ class GapTests(TestCase):
                                    {}).status_code, 403)
         for action in ("approve", "reject", "pay"):
             r = self.post("md1", f"/api/v1/commissions/statements/{rec.pk}/{action}/", {})
-            self.assertEqual(r.status_code, 422, (action, r.content))
+            self.assertEqual(r.status_code, 410, (action, r.content))
             self.assertEqual(r.json()["code"], "commission_retained_at_sale")
         rec.refresh_from_db()
         self.assertEqual(rec.status, "pending")  # untouched history
@@ -479,7 +479,7 @@ class GapTests(TestCase):
         # Commission approve/pay aliases are retired: retained at sale.
         for path in ("/api/v1/commissions/pay/", "/api/v1/commissions/approve/"):
             r = self.post("md1", path, body)
-            self.assertEqual(r.status_code, 422, (path, r.content))
+            self.assertEqual(r.status_code, 410, (path, r.content))
             self.assertEqual(r.json()["code"], "commission_retained_at_sale")
         # expense decision alias
         r = self.post("gm1", "/api/v1/expenses/",

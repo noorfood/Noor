@@ -416,6 +416,41 @@ ENDPOINTS += [
           "sales.SalesPerson"),
 ]
 
+# Pass 3 contract aliases (2026-12-28): paths the native app actually
+# calls that had no registry row. Each alias delegates to the canonical
+# handler with identical roles (fail-closed); no new capability.
+# - bran-collections/ (search + correction fetch) -> bran/collections/
+#   (production is never a bran role).
+# - notifications/remind/ -> re-notify the one responsible person for a
+#   >48h undecided record (api_v1.notifications.remind_responsible).
+# - role-counts/, role-history/, staff/roles/ are the app's fallback
+#   spellings for role-changes/, roles/history/, roles/.
+# Export format is a parameter, not a path: POST /api/v1/exports/ (MD)
+# accepts format=csv (default) or format=pdf; GET exports/{id}/download/
+# returns the same format. No warehouse sale/bank/machine rows added.
+ENDPOINTS += [
+    _custody("GET", "/api/v1/bran-collections/", "Bran",
+             ["raw_store", "gm", "md"], "list", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("GET", "/api/v1/bran-collections/{id}/", "Bran",
+             ["raw_store", "gm", "md"], "detail", "bran-collections",
+             "api_v1.BranCollection"),
+    {"method": "POST", "path": "/api/v1/notifications/remind/",
+     "group": "Shared", "roles": list(_ALL), "kind": "action",
+     "resource": "notifications", "model": "api_v1.Notification",
+     "public": False, "source": "pass3-contract"},
+    _roles_ep("GET", "/api/v1/role-counts/", ["gm", "md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-counts/{id}/approve/", ["md"],
+              resource="role-changes"),
+    _roles_ep("POST", "/api/v1/role-counts/{id}/recount/", ["md"],
+              resource="role-changes"),
+    _roles_ep("GET", "/api/v1/role-history/", ["gm", "md"],
+              resource="role-history"),
+    _roles_ep("GET", "/api/v1/staff/roles/", ["gm", "md"],
+              resource="roles"),
+]
+
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail
 # endpoints already in the catalogue. First row wins for routing; roles are
 # unioned so the intended receipt readers keep access, and the schema count

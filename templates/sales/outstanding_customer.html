@@ -42,7 +42,7 @@
 <div class="form-actions"><button class="button button-primary" type="submit">Record payment</button></div>
 </form></section>
 {% elif current_user.role == 'md' %}
-<div class="notice">You are viewing this page read-only. Only the GM records payments.</div>
+<div class="notice">You are viewing this page read-only. Only the General Manager records payments.</div>
 {% elif sale.balance == 0 %}
 <div class="notice">This sale is fully paid. It stays in sales history and no longer appears on the Outstanding page.</div>
 {% elif sale.balance <= 0 %}

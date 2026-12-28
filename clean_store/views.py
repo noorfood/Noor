@@ -1,6 +1,7 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.db import models as db_models
+from accounts.decimal_input import parse_decimal
 from accounts.mixins import get_current_user, role_required, store_type_required
 from accounts.models import User
 from audit.utils import log_action
@@ -72,7 +73,7 @@ def dashboard(request):
     })
 
 
-@role_required('store_officer', 'manager', md_read='clean store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def receive_clean(request):
     """Receive clean bags into store from a cleaning process (handled by Store Officer)."""
@@ -105,7 +106,7 @@ def receive_clean(request):
             date_val = request.POST.get('date')
             issuance_id = request.POST.get('issuance_id')
             clean_bags_produced = int(request.POST.get('clean_bags_produced', 0))
-            approx_dirty_weight_kg = float(request.POST.get('approx_dirty_weight_kg', 0))
+            approx_dirty_weight_kg = parse_decimal(request.POST.get('approx_dirty_weight_kg'), 'Approximate dirty weight (kg)', default=0)
             is_final = request.POST.get('is_final') == 'on' # Checkbox: "Mark as Completed"
             notes = request.POST.get('notes', '').strip()
 
@@ -153,7 +154,7 @@ def receive_clean(request):
     })
 
 
-@role_required('store_officer', 'manager', md_read='clean store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def issue_clean(request):
     """Issue clean bags from store to a production officer."""
@@ -205,7 +206,7 @@ def issue_clean(request):
     })
 
 
-@role_required('store_officer', 'manager', md_read='clean store officer or GM')
+@role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')
 @store_type_required('raw')
 def acknowledge_return(request, return_id):
     """Receive Handshake acknowledgement for returned clean bags from production."""

@@ -49,8 +49,8 @@ def role_required(*roles, md_read=None):
                     return forbidden_response(
                         request,
                         f'This is recorded by the {md_read}. '
-                        'You are viewing as MD — the record must show '
-                        'the person who did the work.')
+                        'You are viewing as Managing Director — the '
+                        'record must show the person who did the work.')
                 return view_func(request,*args,**kwargs)
             return forbidden_response(request)
         return wrapper

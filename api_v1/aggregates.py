@@ -356,12 +356,258 @@ def oversight_counts(role=None, user=None):
     }
 
 
+# --------------------------------------- pass3 additive fields ----
+# Hero chain / SM liability / MD totals / balance captions (app
+# 1.0.34 gaps). Custody holdings are the source: pending handovers
+# have not moved stock, so they stay in the sender's stage until
+# accepted (transit bags stay in "clean"). Prices are MD-set
+# PriceConfig only -- never a sale-price fallback, never invented;
+# a missing MD price yields null, not a guess. Decimal strings.
+
+def _dec(v):
+    try:
+        d = Decimal(str(v or 0))
+    except Exception:
+        return Decimal("0")
+    return d if d.is_finite() else Decimal("0")
+
+
+def _mat_totals(model, field, mat_field="material", **flt):
+    return {m: _sum(model, field, **{**flt, mat_field: m})
+            for m in ("maize", "wheat")}
+
+
+def _add_mat(a, b):
+    return {m: a.get(m, Decimal("0")) + b.get(m, Decimal("0"))
+            for m in ("maize", "wheat")}
+
+
+def _team_goods():
+    try:
+        from .team_sales import all_team_goods
+        goods = all_team_goods()
+        return {m: _dec(goods.get(m)) for m in ("maize", "wheat")}
+    except Exception:
+        return {"maize": Decimal("0"), "wheat": Decimal("0")}
+
+
+def _hero_chain(role, user):
+    BagPos = _m("bag_stock.BagPosition")
+    ProdHold = _m("bag_stock.ProductionHolding")
+    FinProd = _m("bag_stock.FinishedProductionStock")
+    FinStore = _m("bag_stock.FinishedStoreStock")
+    SalesStock = _m("bag_stock.SalesManagerStock")
+    WarehouseDel = _m("finished_store.WarehouseDelivery")
+
+    def stage(name, label, unit, totals):
+        return {"stage": name, "label": label,
+                "maize": _s(totals["maize"]), "wheat": _s(totals["wheat"]),
+                "total": _s(totals["maize"] + totals["wheat"]),
+                "unit": unit}
+
+    builders = {
+        "raw": lambda: stage("raw", "Raw store", "bags",
+                             _mat_totals(BagPos, "bags",
+                                         location="raw_store"))
+        if BagPos is not None else None,
+        # With cleaner + clean store + awaiting production receipt:
+        # all still the raw/clean officer's custody until accepted.
+        "clean": lambda: stage(
+            "clean", "Clean", "bags",
+            _add_mat(_add_mat(
+                _mat_totals(BagPos, "bags", location="cleaning"),
+                _mat_totals(BagPos, "bags", location="clean_store")),
+                _mat_totals(BagPos, "bags", location="transit")))
+        if BagPos is not None else None,
+        "production": lambda: stage(
+            "production", "Production", "bags",
+            _mat_totals(ProdHold, "bags"))
+        if ProdHold is not None else None,
+        "finished": lambda: stage(
+            "finished", "Finished store", "packs",
+            _add_mat(_mat_totals(FinProd, "packs"),
+                     _mat_totals(FinStore, "packs")))
+        if FinProd is not None and FinStore is not None else None,
+        # SM/GM packs in hand plus team goods still out (SM remains
+        # accountable for team packs until sold/returned).
+        "sales": lambda: stage(
+            "sales", "Sales", "packs",
+            _add_mat(_mat_totals(SalesStock, "packs"), _team_goods()))
+        if SalesStock is not None else None,
+        # Accepted deliveries only; pending stays with finished store.
+        "warehouse": lambda: stage(
+            "warehouse", "Warehouse", "packs",
+            _mat_totals(WarehouseDel, "quantity", "material_type",
+                        status="accepted"))
+        if WarehouseDel is not None else None,
+    }
+    allowed = {
+        "raw_store": ("raw", "clean"),
+        "production": ("production",),
+        "finished_store": ("finished", "warehouse"),
+        "sales_manager": ("sales",),
+        "gm": ("raw", "clean", "production", "finished", "sales",
+               "warehouse"),
+        "md": ("raw", "clean", "production", "finished", "sales",
+               "warehouse"),
+    }.get(role, ())  # fail closed: unknown role sees no stages
+    out = []
+    for name in allowed:
+        row = builders[name]()
+        if row is not None:  # omit stage with no source model
+            out.append(row)
+    return out
+
+
+def _md_pack_price(channel, material, size_kg=Decimal("10")):
+    """MD-set PriceConfig price for channel/material/size, or None."""
+    PriceConfig = _m("pricing.PriceConfig")
+    if PriceConfig is None:
+        return None
+    size = _dec(size_kg) or Decimal("10")
+    label = f"{int(size)}kg" if size == size.to_integral_value() else None
+    if label is None:
+        return None
+    try:
+        price = PriceConfig.get_active_price(
+            channel, material, label, timezone.localdate(),
+            allow_future=True)
+    except Exception:
+        return None
+    return _dec(price) if price else None
+
+
+def _sm_liability(user):
+    """Packs in the SM's own hands x MD sales-manager price.
+
+    Team packs are excluded (they are in team members' hands; the
+    sales hero stage includes them). Amount is summed per
+    material/size row; `price` is the single MD price when every
+    held row shares it, else null. Any held row without an MD
+    price makes amount/price null -- never estimated."""
+    SalesStock = _m("bag_stock.SalesManagerStock")
+    packs = Decimal("0"); amount = Decimal("0"); prices = set()
+    priced = True
+    if SalesStock is not None and user is not None:
+        for row in SalesStock.objects.filter(officer_id=user.pk):
+            held = _dec(row.packs)
+            if held <= 0:
+                continue
+            packs += held
+            price = _md_pack_price("sales_manager", row.material,
+                                   row.pack_size_kg)
+            if price is None:
+                priced = False
+            else:
+                prices.add(price)
+                amount += held * price
+    if not priced:
+        return {"packs": _s(packs), "amount": None, "price": None}
+    price = prices.pop() if len(prices) == 1 else None
+    if packs == 0:
+        price = _md_pack_price("sales_manager", "maize")
+    return {"packs": _s(packs), "amount": _s(amount),
+            "price": _s(price) if price is not None else None}
+
+
+def _company_packs():
+    """Unsold packs in company custody: finished production +
+    finished store + sales (SM/GM + team). Warehouse packs have
+    left the factory and are not counted here."""
+    totals = {"maize": Decimal("0"), "wheat": Decimal("0")}
+    for label in ("bag_stock.FinishedProductionStock",
+                  "bag_stock.FinishedStoreStock",
+                  "bag_stock.SalesManagerStock"):
+        model = _m(label)
+        if model is not None:
+            totals = _add_mat(totals, _mat_totals(model, "packs"))
+    return _add_mat(totals, _team_goods())
+
+
+def _sales_totals(start, end, user=None, scope_own=False):
+    """(packs, amount) across reported + direct + team sales."""
+    packs = Decimal("0"); amount = Decimal("0")
+    specs = (("commerce.ReportedSale", "packs", "total", {}),
+             ("sales.DirectSalePayment", "qty_sold",
+              "total_sale_value", {}),
+             ("sales.SalesResult", "qty_sold", "gross_value",
+              {"is_corrected": False}))
+    for label, pack_field, amount_field, extra in specs:
+        model = _m(label)
+        if model is None:
+            continue
+        flt = dict(extra)
+        if start:
+            flt["date__gte"] = start
+        if end:
+            flt["date__lte"] = end
+        if scope_own and user is not None:
+            flt["recorded_by_id"] = user.pk
+        packs += _sum(model, pack_field, **flt)
+        amount += _sum(model, amount_field, **flt)
+    return packs, amount
+
+
+def _md_totals(role, user):
+    today = timezone.localdate()
+    week_start = today - timedelta(days=today.weekday())
+    company = _company_packs()
+    balances = customer_balances(role, user)
+    owed_customers = sum(
+        1 for c in balances.get("customers", [])
+        if _dec(c.get("outstanding_balance")) > 0)
+    week_packs, week_amount = _sales_totals(week_start, today)
+    return {
+        "company_packs": _s(company["maize"] + company["wheat"]),
+        "company_maize": _s(company["maize"]),
+        "company_wheat": _s(company["wheat"]),
+        "owed_total": balances.get("total_outstanding", "0.00"),
+        "owed_customers": owed_customers,
+        "sales_week_packs": _s(week_packs),
+        "sales_week_amount": _s(week_amount),
+    }
+
+
+def _balance_captions(role, user):
+    """MD price (10kg, per material) + cash/transfer tender split
+    of recorded receipts in scope. Money roles only; other roles
+    get nulls (fail closed)."""
+    if role not in ("sales_manager", "gm", "md") or user is None:
+        return {"md_price": None, "cash": None, "transfer": None}
+    channel = "sales_manager" if role == "sales_manager" else "company"
+    prices = {m: _md_pack_price(channel, m) for m in ("maize", "wheat")}
+    md_price = {m: (_s(p) if p is not None else None)
+                for m, p in prices.items()}
+    CustPay = _m("commerce.ReportedCustomerPayment")
+    Direct = _m("sales.DirectSalePayment")
+    cash = Decimal("0"); transfer = Decimal("0")
+    if role in ("sales_manager", "md"):
+        flt = ({"recorded_by_id": user.pk}
+               if role == "sales_manager" else {})
+        cash += _sum(CustPay, "amount", method="cash", **flt)
+        transfer += _sum(CustPay, "amount", method="transfer", **flt)
+    if role in ("gm", "md"):
+        flt = {"recorded_by_id": user.pk} if role == "gm" else {}
+        cash += _sum(Direct, "amount_received_cash", **flt)
+        transfer += _sum(Direct, "amount_received_transfer", **flt)
+    return {"md_price": md_price, "cash": _s(cash),
+            "transfer": _s(transfer),
+            "basis": "Cash/transfer split of recorded customer and "
+                     "direct-sale receipts in scope."}
+
+
 def dashboard_figures(role, user):
     today = timezone.localdate()
     stock = stock_balances(role, user); money = money_summary(role, user)
     aged = aged_handovers(role, user)
     figures = {"stock": stock, "aged_buckets": aged["buckets"],
-               "waiting_total": aged["total_waiting"]}
+               "waiting_total": aged["total_waiting"],
+               "hero_chain": _hero_chain(role, user),
+               "balance_captions": _balance_captions(role, user)}
+    if role == "sales_manager":
+        figures["sm_liability"] = _sm_liability(user)
+    if role in ("md", "gm"):
+        figures["md_totals"] = _md_totals(role, user)
     if money:
         figures["money"] = money
     uid = user.pk
@@ -909,6 +1155,170 @@ def _summary_cards(factory, role, user):
     return [purchases, production, sales, expenses, stock]
 
 
+def _report_extras(start, end, user, role):
+    """Pass3 report charts/top sellers/owed, from real records in
+    the period. Sales = reported + direct + team (gross; retained
+    commission stays in gross, as on the summary cards). MD/GM see
+    all; other roles only sales they recorded (fail closed).
+    Owed = unpaid balance on sales dated in the period."""
+    scope_own = role not in ("md", "gm")
+    Reported = _m("commerce.ReportedSale")
+    Direct = _m("sales.DirectSalePayment")
+    Result = _m("sales.SalesResult")
+    CustPay = _m("commerce.ReportedCustomerPayment")
+
+    def scoped(model, **extra):
+        if model is None:
+            return []
+        qs = model.objects.filter(**extra)
+        if start:
+            qs = qs.filter(date__gte=start)
+        if end:
+            qs = qs.filter(date__lte=end)
+        if scope_own and user is not None:
+            qs = qs.filter(recorded_by_id=user.pk)
+        if model is Result:
+            qs = qs.select_related("sales_person")
+        return list(qs)
+
+    reported = scoped(Reported)
+    direct = scoped(Direct)
+    team = scoped(Result, is_corrected=False)
+    paid_by_sale = {}
+    if CustPay is not None and reported:
+        for row in CustPay.objects.filter(
+                sale_id__in=[s.pk for s in reported]
+        ).values("sale_id").annotate(t=Sum("amount")):
+            paid_by_sale[row["sale_id"]] = _dec(row["t"])
+
+    by_day = defaultdict(lambda: [Decimal("0"), Decimal("0")])
+    by_material = defaultdict(lambda: [Decimal("0"), Decimal("0")])
+    sellers = {}
+    user_names = {}
+
+    def seller_name(user_id):
+        if user_id not in user_names:
+            User = _m("accounts.User")
+            u = (User.objects.filter(pk=user_id).first()
+                 if User is not None and user_id else None)
+            user_names[user_id] = (
+                (getattr(u, "full_name", "") or
+                 getattr(u, "username", "") or "Unknown")
+                if u else "Unknown")
+        return user_names[user_id]
+
+    def add_sale(day, material, packs, amount, seller_key, name):
+        packs, amount = _dec(packs), _dec(amount)
+        if day:
+            by_day[day][0] += packs; by_day[day][1] += amount
+        mat = str(material or "unknown").lower()
+        by_material[mat][0] += packs; by_material[mat][1] += amount
+        row = sellers.setdefault(
+            seller_key, {"name": name, "packs": Decimal("0"),
+                         "amount": Decimal("0")})
+        row["packs"] += packs; row["amount"] += amount
+
+    owed_rows = []  # (sale date, buyer, outstanding)
+    for s in reported:
+        add_sale(s.date, s.material, s.packs, s.total,
+                 ("user", s.recorded_by_id),
+                 seller_name(s.recorded_by_id))
+        owed = _dec(s.total) - paid_by_sale.get(s.pk, Decimal("0"))
+        if owed > 0:
+            owed_rows.append((s.date, (s.buyer or "").strip(), owed))
+    for s in direct:
+        add_sale(s.date, s.material_type, s.qty_sold,
+                 s.total_sale_value, ("user", s.recorded_by_id),
+                 seller_name(s.recorded_by_id))
+        if _dec(s.balance) > 0:
+            owed_rows.append((s.date, (s.buyer_name or "").strip(),
+                              _dec(s.balance)))
+    for s in team:
+        person = getattr(s, "sales_person", None)
+        add_sale(s.date, s.material_type, s.qty_sold, s.gross_value,
+                 ("team", s.sales_person_id),
+                 getattr(person, "name", "") or "Unknown")
+
+    days = sorted(by_day)
+    if start and end and (end - start).days <= 92:
+        days = [start + timedelta(days=i)
+                for i in range((end - start).days + 1)]
+    sales_by_day = [{"date": d.isoformat(),
+                     "packs": _s(by_day[d][0]),
+                     "amount": _s(by_day[d][1])} for d in days]
+    share = [{"material": m, "packs": _s(by_material[m][0]),
+              "amount": _s(by_material[m][1])}
+             for m in ("maize", "wheat") if m in by_material]
+    share += [{"material": m, "packs": _s(v[0]), "amount": _s(v[1])}
+              for m, v in sorted(by_material.items())
+              if m not in ("maize", "wheat")]
+
+    funnel_specs = (
+        ("raw", "procurement.RawMaterialReceipt", ("received_by_id",)),
+        ("clean", "bag_stock.CleaningJob", ("issued_by_id",)),
+        ("production", "bag_stock.ProductionTransfer",
+         ("sent_by_id", "recipient_id")),
+        ("finished", "bag_stock.FinishedHandover",
+         ("sent_by_id", "recipient_id")),
+        ("sales", "bag_stock.SalesGoodsHandover",
+         ("sent_by_id", "recipient_id")),
+        ("warehouse", "finished_store.WarehouseDelivery",
+         ("recorded_by_id",)),
+    )
+    funnel = []
+    for stage_name, label, actor_fields in funnel_specs:
+        model = _m(label)
+        if model is None:
+            continue
+        qs = model.objects.all()
+        if start:
+            qs = qs.filter(date__gte=start)
+        if end:
+            qs = qs.filter(date__lte=end)
+        if scope_own and user is not None:
+            from django.db.models import Q
+            q = Q()
+            for f in actor_fields:
+                q |= Q(**{f: user.pk})
+            qs = qs.filter(q)
+        funnel.append({"stage": stage_name, "count": qs.count()})
+
+    ref = end or timezone.localdate()
+    ageing = [{"bucket": b, "amount": Decimal("0"), "count": 0}
+              for b in ("0_7_days", "8_30_days", "31_60_days",
+                        "over_60_days")]
+    for day, _buyer, owed in owed_rows:
+        age = max(0, (ref - day).days) if day else 0
+        idx = 0 if age <= 7 else 1 if age <= 30 else 2 if age <= 60 else 3
+        ageing[idx]["amount"] += owed; ageing[idx]["count"] += 1
+    owed_total = sum((o for _d, _b, o in owed_rows), Decimal("0"))
+    owed_customers = len({b for _d, b, _o in owed_rows if b})
+    top_sellers = [{"name": r["name"], "packs": _s(r["packs"]),
+                    "amount": _s(r["amount"])}
+                   for r in sorted(
+                       sellers.values(),
+                       key=lambda r: (r["amount"], r["packs"]),
+                       reverse=True)[:10]]
+    return {
+        "charts": {
+            "sales_by_day": sales_by_day,
+            "share_by_material": share,
+            "funnel": funnel,
+            "ageing": [{"bucket": a["bucket"],
+                        "amount": _s(a["amount"]),
+                        "count": a["count"]} for a in ageing],
+        },
+        "top_sellers": top_sellers,
+        "owed_total": _s(owed_total),
+        "owed_customers": owed_customers,
+        "owed": {"total": _s(owed_total),
+                 "customers": owed_customers,
+                 "count": len(owed_rows),
+                 "basis": "Unpaid balance on reported and direct "
+                          "sales dated in the selected period."},
+    }
+
+
 def report_summary(start, end, user, role, params):
     """Cards + grouped, filtered, paginated records for one period.
     Card/section totals cover the full period; record totals cover
@@ -1009,6 +1419,7 @@ def report_summary(start, end, user, role, params):
                    "basis": "Totals cover all records in the selected "
                             "period and filters, not only this page."},
         "factory": factory,
+        **_report_extras(start, end, user, role),
     }
 
 

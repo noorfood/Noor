@@ -54,11 +54,22 @@ class WarehouseDeliveryTests(TestCase):
         self.assertEqual(_fg_balance('maize', '10kg'), 20)
 
     def test_confirm_deducts_stock_and_difference_does_not(self):
+        # Web/API parity: the General Manager verifies warehouse
+        # deliveries; the Finished Goods Store Officer who recorded
+        # it and the Managing Director cannot.
         self._delivery_post()
         delivery = WarehouseDelivery.objects.get()
         url = reverse('finished_store:confirm_delivery', args=[delivery.pk])
         from finished_store.views import _fg_balance
         resp = self.client_fg.post(url, {'action': 'confirm', 'confirmed_by_name': 'Musa', 'confirm_note': ''})
+        self.assertEqual(resp.status_code, 403)
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, 'pending')
+        resp = self.client_md.post(url, {'action': 'confirm', 'confirmed_by_name': 'Musa', 'confirm_note': ''})
+        self.assertEqual(resp.status_code, 403)
+        delivery.refresh_from_db()
+        self.assertEqual(delivery.status, 'pending')
+        resp = self.client_gm.post(url, {'action': 'confirm', 'confirmed_by_name': 'Musa', 'confirm_note': ''})
         self.assertEqual(resp.status_code, 302)
         delivery.refresh_from_db()
         self.assertEqual(delivery.status, 'accepted')
@@ -68,7 +79,7 @@ class WarehouseDeliveryTests(TestCase):
         self._delivery_post(delivery_name='Second run')
         delivery2 = WarehouseDelivery.objects.get(delivery_name='Second run')
         url2 = reverse('finished_store:confirm_delivery', args=[delivery2.pk])
-        self.client_fg.post(url2, {'action': 'difference', 'confirmed_by_name': 'Musa', 'confirm_note': 'Only 4 sacks arrived'})
+        self.client_gm.post(url2, {'action': 'difference', 'confirmed_by_name': 'Musa', 'confirm_note': 'Only 4 sacks arrived'})
         delivery2.refresh_from_db()
         self.assertEqual(delivery2.status, 'rejected')
         self.assertEqual(delivery2.issuance.status, 'rejected')
@@ -86,9 +97,13 @@ class WarehouseDeliveryTests(TestCase):
 
     def test_gm_and_md_can_view_but_not_record(self):
         self._delivery_post()
-        for client in (self.client_gm, self.client_md):
-            self.assertEqual(client.get(reverse('finished_store:deliveries_report')).status_code, 200)
-            self.assertContains(client.get(reverse('finished_store:deliveries_report')), 'read-only')
+        # GM verifies (Verify action shown); MD views read-only.
+        resp = self.client_gm.get(reverse('finished_store:deliveries_report'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'Verify')
+        self.assertEqual(self.client_md.get(reverse('finished_store:deliveries_report')).status_code, 200)
+        self.assertContains(self.client_md.get(reverse('finished_store:deliveries_report')), 'read-only')
+        self.assertContains(self.client_md.get(reverse('finished_store:deliveries_report')), 'General Manager verifies')
         # The GM is still denied the recording form.
         self.assertEqual(self.client_gm.get(reverse('finished_store:record_delivery')).status_code, 403)
         # The MD may open it read-only (Nov 2026: no MD page denied in his
@@ -96,7 +111,7 @@ class WarehouseDeliveryTests(TestCase):
         # MD notice instead of a submit button, and a POST is refused.
         resp = self.client_md.get(reverse('finished_store:record_delivery'))
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'viewing as MD')
+        self.assertContains(resp, 'viewing as Managing Director')
         resp = self.client_md.post(reverse('finished_store:record_delivery'), {
             'warehouse': str(self.kano.pk), 'warehouse_name': 'Kano Warehouse',
             'state': 'Kano State', 'delivery_name': 'MD attempt',

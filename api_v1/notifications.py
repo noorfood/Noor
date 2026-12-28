@@ -67,6 +67,7 @@ __all__ = [
     "attention_notifications", "unread_notifications", "unread_count",
     "resend_unread_push", "notification_needs_action",
     "resolve_decided_notifications", "mark_notification_read",
+    "remind_responsible",
     "mark_all_notifications_read",
 ]
 
@@ -1040,3 +1041,159 @@ def deactivate_user_devices(user_id):
         raise ValueError("user_id is required")
     return Device.objects.filter(user_id=uid, is_active=True).update(
         is_active=False)
+
+
+# --------------------------------------------------------------------------
+# Manual remind (pass 3): POST /api/v1/notifications/remind/
+# --------------------------------------------------------------------------
+#: Resource spellings the app sends (list path trimmed) -> canonical.
+_REMIND_ALIASES = {"bran/collections": "bran-collections",
+                   "bran_collection": "bran-collections",
+                   "record_correction": "record-corrections"}
+#: Who must act when the record names no single recipient (mirrors the
+#: ageing sources / reviewer tiers). Money route is resolved per record.
+_REMIND_FALLBACK_ROLE = {
+    "expenses": "md", "corrections": "md", "record-corrections": "md",
+    "stock-adjustments": "md", "warehouse-deliveries": "gm",
+    "bran-collections": "gm", "milling-records": "gm",
+    "packaging-records": "gm", "cleaning-jobs": "raw_store",
+    "production-handovers": "production",
+    "finished-handovers": "finished_store",
+    "sales-handovers": "sales_manager",
+    "direct-sales-issues": "sales_manager",
+}
+_REMIND_RECEIVER_ATTRS = ("recipient_id", "receiver_id", "assigned_to_id",
+                          "assignee_id")
+_REMIND_SENDER_ATTRS = ("sent_by_id", "sender_id", "issued_by_id",
+                        "recorded_by_id", "created_by_id",
+                        "requested_by_id", "officer_id", "owner_id")
+
+
+def _remind_first_id(obj, attrs):
+    for attr in attrs:
+        value = getattr(obj, attr, None)
+        if value not in (None, ""):
+            return value
+    payload = getattr(obj, "payload", None)
+    if isinstance(payload, dict):
+        for attr in attrs:
+            if payload.get(attr) not in (None, ""):
+                return payload[attr]
+    return None
+
+
+def remind_responsible(user, role, data):
+    """Re-notify the ONE person responsible for a waiting record.
+
+    App contract: ``{record_id, reference?, resource, reason?}`` from the
+    >48h Remind button. Fail-closed: unknown resource/record, a decided
+    record, a record not yet 48h old, an unrelated caller, reminding
+    yourself, or no unambiguous responsible person all refuse and notify
+    nobody. Returns ``(http_status, payload)``; error payloads carry
+    ``code``/``message``/``fields`` for the dispatcher's error shape.
+    One manual reminder per record per day (dedupe bucket), so repeat
+    taps return the existing row instead of spamming the person.
+    """
+    def fail(status, code, message, fields=None):
+        return status, {"code": code, "message": message,
+                        "fields": fields or {}}
+
+    data = data if isinstance(data, dict) else {}
+    resource = str(data.get("resource") or "").strip().strip("/")
+    resource = _REMIND_ALIASES.get(resource, resource)
+    spec = _UNDECIDED.get(resource)
+    if spec is None or not spec[1]:
+        return fail(422, "validation_failed",
+                    "This record cannot be reminded.",
+                    {"resource": ["Unknown or already-decided resource."]})
+    record_id = data.get("record_id", data.get("id"))
+    if isinstance(record_id, bool) or record_id in (None, ""):
+        return fail(422, "validation_failed", "Choose a record.",
+                    {"record_id": ["Record id is required."]})
+    try:
+        record_id = int(record_id)
+    except (TypeError, ValueError):
+        return fail(422, "validation_failed", "Choose a record.",
+                    {"record_id": ["Record id must be a number."]})
+    from django.apps import apps
+    model = apps.get_model(spec[0])
+    obj = model.objects.filter(pk=record_id).first()
+    if obj is None:
+        return fail(404, "not_found", "Record not found.")
+    if resource == "stock-adjustments" and \
+            getattr(obj, "kind", None) != "stock-adjustments":
+        return fail(404, "not_found", "Record not found.")
+    status = str(getattr(obj, "status", "") or
+                 getattr(obj, "review_status", "") or "")
+    if status not in spec[1]:
+        return fail(409, "already_decided",
+                    "This record has already been decided.")
+    created = getattr(obj, "created_at", None) or getattr(obj, "date", None)
+    if created is None:
+        return fail(422, "validation_failed",
+                    "This record has no waiting-since date.")
+    from datetime import datetime, time as _time
+    if not isinstance(created, datetime):
+        created = datetime.combine(created, _time.min)
+    if timezone.is_naive(created):
+        created = timezone.make_aware(
+            created, timezone.get_current_timezone())
+    if timezone.now() - created <= timedelta(hours=48):
+        return fail(409, "not_aged",
+                    "Reminders are for records waiting over 48 hours.")
+    sender_id = _remind_first_id(obj, _REMIND_SENDER_ATTRS)
+    if role not in ("gm", "md") and \
+            (sender_id is None or int(sender_id) != user.pk):
+        return fail(403, "forbidden_role",
+                    "Only the sender or GM/MD can remind about this record.")
+    receiver_id = _remind_first_id(obj, _REMIND_RECEIVER_ATTRS)
+    if receiver_id is not None and sender_id is not None and \
+            int(receiver_id) == int(sender_id):
+        receiver_id = None  # never remind the sender about their own item
+    responsible_id = None
+    if receiver_id is not None:
+        active = _active_ids([int(receiver_id)])
+        if active:
+            responsible_id = int(receiver_id)
+    if responsible_id is None:
+        fallback = _REMIND_FALLBACK_ROLE.get(resource)
+        if resource == "money-handovers":
+            fallback = "md" if getattr(obj, "route", "") == "gm_to_md" \
+                else "gm"
+        if resource in ("milling-records", "packaging-records"):
+            note = str(getattr(obj, "review_note", "") or "").lower()
+            if note.startswith(("[critical]", "critical")):
+                fallback = "md"
+        if not fallback:
+            return fail(409, "no_responsible_person",
+                        "No responsible person is named on this record.")
+        # Permanent roles are single-holder: assignment wins; an
+        # ambiguous legacy duplicate fails closed rather than
+        # notifying a whole role.
+        from .role_management import current_holder
+        holder, _conflicts = current_holder(fallback)
+        if holder is None or getattr(holder, "status", "active") != "active":
+            return fail(409, "no_responsible_person",
+                        "No single responsible person holds that role.")
+        responsible_id = holder.pk
+    if responsible_id == user.pk:
+        return fail(403, "forbidden_role",
+                    "You cannot remind yourself.")
+    if sender_id is not None and responsible_id == int(sender_id):
+        return fail(409, "no_responsible_person",
+                    "The sender is the only person on this record.")
+    reference = f"api:{resource}:{record_id}"[:80]
+    rows = notify_user(
+        responsible_id, "ageing_reminder", actor=user,
+        sender=sender_id if sender_id is not None else user,
+        receiver=responsible_id, reference=reference,
+        dedupe_suffix=f"manual-{timezone.localdate().isoformat()}",
+        payload={"resource": resource, "record_id": record_id,
+                 "action": "manual_remind"})
+    if not rows:
+        return fail(409, "no_responsible_person",
+                    "The responsible person could not be notified.")
+    return 200, {"status": "reminder_sent", "resource": resource,
+                 "record_id": record_id,
+                 "responsible_user_id": responsible_id,
+                 "notification_id": rows[0].pk}

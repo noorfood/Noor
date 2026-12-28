@@ -120,7 +120,7 @@ def acknowledge_receipt(request, receipt_id):
     return redirect('finished_store:list')
 
 
-@role_required('store_officer', md_read='finished store officer')
+@role_required('store_officer', md_read='Finished Goods Store Officer')
 @store_type_required('finished')
 def issue_fg(request):
     """FG issuance for company-channel only. Requires management handshake."""
@@ -179,7 +179,7 @@ def issue_fg(request):
     })
 
 
-@role_required('store_officer', md_read='finished store officer')
+@role_required('store_officer', md_read='Finished Goods Store Officer')
 @store_type_required('finished')
 def create_sm_collection(request):
     """
@@ -309,7 +309,7 @@ def acknowledge_return(request, return_id):
     return redirect('finished_store:list')
 
 
-@role_required('store_officer', 'manager', md_read='finished store officer or GM')
+@role_required('store_officer', 'manager', md_read='Finished Goods Store Officer or General Manager')
 @store_type_required('finished')
 def acknowledge_issuance(request, issuance_id):
     """
@@ -438,7 +438,7 @@ def warehouses(request):
     return redirect('finished_store:deliveries_report')
 
 
-@role_required('store_officer', md_read='finished store officer')
+@role_required('store_officer', md_read='Finished Goods Store Officer')
 @store_type_required('finished')
 def record_delivery(request):
     """Finished Goods Officer records a delivery to a warehouse.
@@ -542,7 +542,8 @@ def record_delivery(request):
 def deliveries_report(request):
     """Delivery report, filterable by warehouse and date.
 
-    The FG officer records and confirms; GM and MD view read-only.
+    The Finished Goods Store Officer records deliveries; the General
+    Manager verifies them; the Managing Director views read-only.
     """
     user = get_current_user(request)
     f_warehouse = request.GET.get('warehouse', '')
@@ -574,16 +575,17 @@ def deliveries_report(request):
     })
 
 
-@role_required('store_officer')
-@store_type_required('finished')
+@role_required('manager', md_read='General Manager')
 def confirm_delivery(request, pk):
-    """Record the receiver's confirmation for a delivery.
+    """General Manager verifies a warehouse delivery (web = API).
 
-    This is the receiver-confirmation step, mirroring the existing
-    issuance handshake (acknowledge_issuance): the officer records
-    that the named receiver confirmed receipt, or reported a
-    difference. Confirming accepts the linked issuance, which is what
-    deducts the goods from finished-store stock.
+    The Finished Goods Store Officer records the delivery; the
+    General Manager phones the receiver and records the confirmation
+    or the difference reported — the same actor as the API
+    warehouse-deliveries verify/reject endpoints. The Managing
+    Director may view read-only. Confirming accepts the linked
+    issuance, which is what deducts the goods from finished-store
+    stock.
     """
     from django.utils import timezone
     user = get_current_user(request)

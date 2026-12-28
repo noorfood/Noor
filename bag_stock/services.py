@@ -324,7 +324,7 @@ def add_finished_review_note(*,handover_id,actor,key,note):
     involved=(actor.role=='production_officer' and actor.pk==obj.sent_by_id) or (actor.role=='store_officer' and actor.store_type=='finished' and actor.pk==obj.recipient_id)
     if actor.status!='active' or not (involved or actor.role in ('manager','md')): raise ValidationError('Only the people involved or management can add a review note.')
     if obj.status!='disputed': raise ValidationError('This handover is not under review.')
-    if not isinstance(note,str) or len(note.strip())>1000: raise ValidationError('Enter a review note of up to 1,000 characters.')
+    if not isinstance(note,str) or not note.strip() or len(note.strip())>1000: raise ValidationError('Enter a review note of up to 1,000 characters.')
     return FinishedReviewNote.objects.create(request_key=key,handover=obj,note=note.strip(),recorded_by=actor)
 
 @transaction.atomic

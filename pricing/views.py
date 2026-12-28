@@ -1,5 +1,6 @@
 from django.shortcuts import render, redirect
 from django.contrib import messages
+from accounts.decimal_input import parse_decimal
 from accounts.mixins import get_current_user, role_required
 from audit.utils import log_action
 from pricing.models import PriceConfig, CommissionConfig, SalesTarget, OperationalExpense
@@ -65,7 +66,7 @@ def new_price(request):
             channel = request.POST.get('channel')
             material_type = request.POST.get('material_type')
             product_size = '10kg'
-            price_per_unit = float(request.POST.get('price_per_unit', 0))
+            price_per_unit = parse_decimal(request.POST.get('price_per_unit'), 'Price per pack', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
@@ -146,7 +147,7 @@ def new_commission(request):
             channel = request.POST.get('channel')
             material_type = request.POST.get('material_type')
             product_size = '10kg'
-            commission_pct = float(request.POST.get('commission_pct', 0))
+            commission_pct = parse_decimal(request.POST.get('commission_pct'), 'Commission percentage', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
@@ -323,8 +324,10 @@ def list_expenses(request):
     })
 
 
-@role_required('manager')  # Stage 3: GM records, MD approves only
+@role_required('manager', md_read='General Manager')
 def new_expense(request):
+    """General Manager records expenses; Managing Director approves
+    or rejects and may view this page read-only, never creates."""
     user = get_current_user(request)
     error = None
 
@@ -332,7 +335,7 @@ def new_expense(request):
         try:
             date_val = request.POST.get('date')
             description = request.POST.get('description', '').strip()
-            amount = float(request.POST.get('amount', 0))
+            amount = parse_decimal(request.POST.get('amount'), 'Expense amount', default=0)
             notes = request.POST.get('notes', '').strip()
 
             if not date_val or not description or amount <= 0:
@@ -390,8 +393,8 @@ def new_packaging_cost(request):
 
     if request.method == 'POST':
         try:
-            cost_per_sack = float(request.POST.get('cost_per_sack', 0))
-            nylon_cost_per_piece = float(request.POST.get('nylon_cost_per_piece', 0))
+            cost_per_sack = parse_decimal(request.POST.get('cost_per_sack'), 'Packaging cost per pack', default=0)
+            nylon_cost_per_piece = parse_decimal(request.POST.get('nylon_cost_per_piece'), 'Nylon cost per pack', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
@@ -437,7 +440,7 @@ def new_cleaning_cost(request):
     if request.method == 'POST':
         try:
             material_type = request.POST.get('material_type')
-            cleaning_cost_per_bag = float(request.POST.get('cleaning_cost_per_bag', 0))
+            cleaning_cost_per_bag = parse_decimal(request.POST.get('cleaning_cost_per_bag'), 'Cleaning cost per bag', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
@@ -484,7 +487,7 @@ def new_labour_cost(request):
 
     if request.method == 'POST':
         try:
-            labour_cost_per_sack = float(request.POST.get('labour_cost_per_sack', 0))
+            labour_cost_per_sack = parse_decimal(request.POST.get('labour_cost_per_sack'), 'Labour cost per pack', default=0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 

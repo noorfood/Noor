@@ -197,7 +197,9 @@ def bran_collections(request, ep, user, role, data, pid):
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
         return ok(out, 201)
-    if path == "/api/v1/bran/collections/" and method == "GET":
+    # Pass-3 alias bran-collections/ = canonical bran/collections/ list.
+    if path in ("/api/v1/bran/collections/",
+                "/api/v1/bran-collections/") and method == "GET":
         qs = BranCollection.objects.all()
         if role == "raw_store":
             qs = qs.filter(recorded_by_id=user.pk)
@@ -205,7 +207,8 @@ def bran_collections(request, ep, user, role, data, pid):
             qs = qs.filter(status=request.GET["status"])
         return ok([_bran_out(c, user, role) for c in qs[:200]],
                   bran_balance=bran_balance())
-    if path == "/api/v1/bran/collections/{id}/" and method == "GET":
+    if path in ("/api/v1/bran/collections/{id}/",
+                "/api/v1/bran-collections/{id}/") and method == "GET":
         c = BranCollection.objects.filter(pk=pid).first() if str(pid).isdigit() else None
         if c is None:
             return err(404, "not_found", "Bran collection not found.")
@@ -2209,7 +2212,8 @@ def handle_custody(request, ep, user, role, params, data):
                                  params.get("id"))
     if path.startswith("/api/v1/custody/") or path.endswith("/view-as/"):
         return custody_view(request, ep, user, role, data, params.get("id"))
-    if path.startswith("/api/v1/bran/collections"):
+    if path.startswith("/api/v1/bran/collections") or \
+            path.startswith("/api/v1/bran-collections"):
         return bran_collections(request, ep, user, role, data, params.get("id"))
     if path.startswith("/api/v1/record-corrections"):
         return corrections(request, ep, user, role, data, params.get("id"))

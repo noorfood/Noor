@@ -1177,6 +1177,15 @@ def end_cover(assignment_id, actor):
 # -------------------------------------------------------------- handler ----
 def handle_role_management(request, ep, user, role, params, data):
     path, method = ep["path"], ep["method"]
+    # Pass-3 fallback spellings the app tries on 404; same handler,
+    # same role checks as the canonical paths.
+    path = {"/api/v1/staff/roles/": "/api/v1/roles/",
+            "/api/v1/role-history/": "/api/v1/roles/history/",
+            "/api/v1/role-counts/": "/api/v1/role-changes/",
+            "/api/v1/role-counts/{id}/approve/":
+                "/api/v1/role-changes/{id}/approve/",
+            "/api/v1/role-counts/{id}/recount/":
+                "/api/v1/role-changes/{id}/recount/"}.get(path, path)
     pid = params.get("id")
     if path == "/api/v1/roles/" and method == "GET":
         if role not in ("md", "gm"):
