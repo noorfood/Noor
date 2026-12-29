@@ -128,6 +128,11 @@ RECORD_TYPES = {
 
 
 def _user_name(uid):
+    from .request_cache import memo as _memo
+    return _memo(("user_name", uid), lambda: __user_name_impl(uid))
+
+
+def __user_name_impl(uid):
     if not uid:
         return ""
     try:
@@ -226,12 +231,16 @@ def _target_record(resource, record_id):
     label = models.get(str(resource or ""))
     if not label or record_id in (None, ""):
         return None
-    try:
-        from django.apps import apps as _apps
-        return _apps.get_model(label).objects.filter(
-            pk=record_id).first()
-    except Exception:
-        return None
+    def _fetch():
+        try:
+            from django.apps import apps as _apps
+            return _apps.get_model(label).objects.filter(
+                pk=record_id).first()
+        except Exception:
+            return None
+    from .request_cache import memo as _memo
+    return _memo(("target_record", str(resource), str(record_id)),
+                 _fetch, copy_result=False)
 
 
 def _dec_or_none(v):
@@ -438,18 +447,20 @@ def serialize(obj, role=None, user=None):
     if _res and obj.pk:
         try:
             from .models import RecordCorrection
-            _applied = list(RecordCorrection.objects.filter(
-                resource=_res, record_id=obj.pk,
-                status="applied").order_by("id"))
+            from .request_cache import memo as _memo
+            def _all_applied():
+                _map = {}
+                for _c in RecordCorrection.objects.filter(
+                        status="applied").order_by("id"):
+                    _map.setdefault((_c.resource, _c.record_id),
+                                    []).append(_c)
+                return _map
+            _applied = _memo(("applied_corrections",), _all_applied,
+                             copy_result=False).get((_res, obj.pk), [])
             if _applied:
                 out["edited"] = True
                 def _nm(uid):
-                    if not uid:
-                        return ""
-                    from django.contrib.auth import get_user_model
-                    _u = get_user_model().objects.filter(pk=uid).first()
-                    return ((getattr(_u, "full_name", "") or _u.username)
-                            if _u else "")
+                    return _user_name(uid)
                 out["corrections"] = [{
                     "id": c.pk, "old_values": c.old_values,
                     "new_values": c.new_values,
@@ -485,14 +496,8 @@ def serialize(obj, role=None, user=None):
             "sender_id", "sent_by_id", "recorded_by_id", "issued_by_id")
             if getattr(obj, a, None)), None)
         if _sender_id:
-            try:
-                from django.contrib.auth import get_user_model
-                _su = get_user_model().objects.filter(pk=_sender_id).first()
-                out["sender_name"] = ((getattr(_su, "full_name", "") or _su.username)
-                                      if _su else "")
-                out["sender_id"] = _sender_id
-            except Exception:
-                out["sender_name"] = ""
+            out["sender_name"] = _user_name(_sender_id)
+            out["sender_id"] = _sender_id
         _mat = getattr(obj, "material", None) or getattr(
             obj, "material_type", None)
         if _mat:
@@ -1097,6 +1102,17 @@ def serialize(obj, role=None, user=None):
         pass
     out.setdefault("reference", getattr(obj, "reference", None) or getattr(obj, "reference_no", None) or f"{obj.__class__.__name__[:3].upper()}-{obj.pk}")
     out["locked"] = bool(getattr(obj, "is_locked", True))
+    # Evidence photo (2026-12-29d 2): the app loads these paths with
+    # its auth token; the server checks uploader/party/MD/GM.
+    _att_id = getattr(obj, "attachment_id", None)
+    if _att_id:
+        out["evidence_attachment_id"] = str(_att_id)
+        out["evidence"] = {
+            "attachment_id": str(_att_id),
+            "download_path": f"/api/v1/attachments/{_att_id}/download/",
+            "metadata_path": f"/api/v1/attachments/{_att_id}/",
+            "evidence_path": f"/api/v1/attachments/{_att_id}/evidence/",
+            "private": True}
     from .qr import payload_for_obj
     out["qr_payload"] = payload_for_obj(obj)
     # Nested JSON/dict field values get the same hiding rules as top level.

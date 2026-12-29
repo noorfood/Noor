@@ -125,6 +125,25 @@ class PriceConfig(models.Model):
     @classmethod
     def get_active_price(cls, channel, material_type, product_size,
                          sale_date, allow_future=False):
+        # Per-request memo on GET reads (2026-12-29d): dashboards ask
+        # for the same MD price dozens of times. Writes never run in
+        # a request-cache scope, so a price change is never stale.
+        try:
+            from api_v1.request_cache import memo as _memo
+            return _memo(
+                ("price", str(channel), str(material_type),
+                 str(product_size), str(sale_date), bool(allow_future)),
+                lambda: cls._get_active_price(
+                    channel, material_type, product_size, sale_date,
+                    allow_future))
+        except Exception:
+            return cls._get_active_price(
+                channel, material_type, product_size, sale_date,
+                allow_future)
+
+    @classmethod
+    def _get_active_price(cls, channel, material_type, product_size,
+                          sale_date, allow_future=False):
         """Price for channel/material/size on a date, or None.
 
         Channel, material and size are matched after normalisation on

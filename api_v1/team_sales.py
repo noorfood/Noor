@@ -169,6 +169,11 @@ def member_goods(person_id):
 
 
 def all_team_goods():
+    from .request_cache import memo as _memo
+    return _memo(("all_team_goods",), lambda: _all_team_goods_impl())
+
+
+def _all_team_goods_impl():
     """Goods in hand with the whole team, per material."""
     Distribution = _model("sales.SalesDistributionRecord")
     goods = {m: Decimal("0") for m in MATERIALS}
@@ -701,6 +706,11 @@ def sold_money_by_material(sm_id):
 
 
 def team_goods_for_sm(sm_id):
+    from .request_cache import memo as _memo
+    return _memo(("team_goods_for_sm", sm_id), lambda: _team_goods_for_sm_impl(sm_id))
+
+
+def _team_goods_for_sm_impl(sm_id):
     """Team goods given out by THIS sales manager only, per material.
 
     (all_team_goods() is the whole factory's team packs -- correct for

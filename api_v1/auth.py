@@ -53,6 +53,11 @@ def user_model():
 
 
 def roles_of(user):
+    from .request_cache import memo as _memo
+    return _memo(("roles_of", getattr(user,"pk",None)), lambda: _roles_of_impl(user))
+
+
+def _roles_of_impl(user):
     """All roles user may act in: own permanent + covered role."""
     try:
         from .role_management import effective_roles
@@ -65,6 +70,11 @@ def roles_of(user):
 
 
 def role_of(user):
+    from .request_cache import memo as _memo
+    return _memo(("role_of", getattr(user,"pk",None)), lambda: _role_of_impl(user))
+
+
+def _role_of_impl(user):
     # Permanent-role assignments / temporary cover win over the legacy
     # role field. A holder whose role is being covered cannot act in
     # that role; the cover acts in it under their own name and keeps

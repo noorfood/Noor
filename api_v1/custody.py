@@ -105,6 +105,12 @@ def user_out(user):
 
 # ---------------------------------------------------------------- bran ----
 def bran_balance(material=None):
+    from .request_cache import memo as _memo
+    return _memo(("bran_balance", material),
+                 lambda: _bran_balance_impl(material))
+
+
+def _bran_balance_impl(material=None):
     """Bran on hand: receipts minus confirmed bran sales, per material."""
     Receipt = _model("production.BranReceipt")
     Sale = _model("production.BrandSale")
@@ -624,6 +630,11 @@ def commission_retained_total(user, role):
 
 
 def commission_by_material(user, role=None):
+    from .request_cache import memo as _memo
+    return _memo(("commission_by_material",getattr(user,"pk",None),role), lambda: _commission_by_material_impl(user, role))
+
+
+def _commission_by_material_impl(user, role=None):
     """Retained commission split maize/wheat (Sarah 2026-12-29c 11).
     Own reported sales + team results, each by its own material;
     the pair sums to commission_retained_total."""
@@ -953,6 +964,11 @@ def sm_balances(sm):
 
 
 def custody_history(target, limit=500, role_override=None):
+    from .request_cache import memo as _memo
+    return _memo(("custody_history",getattr(target,"pk",None),limit,role_override), lambda: _custody_history_impl(target, limit, role_override))
+
+
+def _custody_history_impl(target, limit=500, role_override=None):
     """Real records performed by/for this staff, newest first.
 
     Each row carries resource + record_id so the app can open the full
@@ -1432,6 +1448,11 @@ def custody_history(target, limit=500, role_override=None):
 
 
 def custody_payload(target, role_override=None):
+    from .request_cache import memo as _memo
+    return _memo(("custody_payload", getattr(target,"pk",None), role_override), lambda: _custody_payload_impl(target, role_override))
+
+
+def _custody_payload_impl(target, role_override=None):
     role = role_override or A.role_of(target)
     balances = []
     Position = _model("bag_stock.BagPosition")
@@ -1795,10 +1816,16 @@ def staff_inventories(request, ep, user, role, data, pid):
             "totals": payload["totals"],
             "history": payload.get("history"),
         })
-    from .aggregates import who_holds_what
-    _who = who_holds_what()
+    from .aggregates import who_holds_payload
+    _who = who_holds_payload()
     return ok(staff, count=len(staff), custodians=staff,
-              who_holds_what=_who, pending_handovers=_who)
+              who_holds_what=_who["pending"],
+              pending_handovers=_who["pending"],
+              pending=_who["pending"],
+              pending_count=_who["pending_count"],
+              history=_who["history"],
+              recent_history=_who["history"],
+              history_count=_who["history_count"])
 
 
 def custody_view(request, ep, user, role, data, pid):

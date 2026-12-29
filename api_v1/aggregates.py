@@ -13,6 +13,8 @@ from django.apps import apps
 from django.db.models import Count, Sum
 from django.utils import timezone
 
+from .request_cache import memo as _memo
+
 
 def _m(label):
     try:
@@ -57,6 +59,11 @@ def _by_material(model, field, mat_field="material", **flt):
 
 
 def stock_balances(role=None, user=None, path=None):
+    return _memo(("agg", "stock_balances", (role, user, path)),
+                 lambda: _stock_balances_impl(role, user, path))
+
+
+def _stock_balances_impl(role=None, user=None, path=None):
     """One balance truth: balances are the custody tables (same rows
     custody/me and stock-by-location show), maize/wheat separate,
     each with available/pending/total. Movement sums are kept only
@@ -171,6 +178,11 @@ def stock_balances(role=None, user=None, path=None):
 
 
 def money_summary(role=None, user=None):
+    return _memo(("agg", "money_summary", (role, getattr(user,'pk',None))),
+                 lambda: _money_summary_impl(role, user))
+
+
+def _money_summary_impl(role=None, user=None):
     Handover = _m("commerce.MoneyHandover"); Receipt = _m("commerce.MoneyHandoverReceipt")
     Reported = _m("commerce.ReportedSale"); CustPay = _m("commerce.ReportedCustomerPayment")
     Direct = _m("sales.DirectSalePayment"); Expense = _m("pricing.OperationalExpense")
@@ -268,6 +280,11 @@ def money_summary(role=None, user=None):
 
 
 def customer_balances(role=None, user=None):
+    return _memo(("agg", "customer_balances", (role, getattr(user,'pk',None))),
+                 lambda: _customer_balances_impl(role, user))
+
+
+def _customer_balances_impl(role=None, user=None):
     """Per-buyer balance from reported sales minus customer payments,
     plus direct-sale balances. Matched to customer records by name."""
     from .models import ApiRecord
@@ -354,6 +371,11 @@ def customer_balances(role=None, user=None):
 
 
 def aged_handovers(role=None, user=None):
+    return _memo(("agg", "aged_handovers", (role, getattr(user,'pk',None))),
+                 lambda: _aged_handovers_impl(role, user))
+
+
+def _aged_handovers_impl(role=None, user=None):
     today = timezone.localdate()
     specs = [
         ("production_handovers", "bag_stock.ProductionTransfer", ("pending",)),
@@ -410,6 +432,11 @@ def aged_handovers(role=None, user=None):
 
 
 def oversight_counts(role=None, user=None):
+    return _memo(("agg", "oversight_counts", (role, getattr(user,'pk',None))),
+                 lambda: _oversight_counts_impl(role, user))
+
+
+def _oversight_counts_impl(role=None, user=None):
     from .models import ApiRecord, CommissionStatementRecord
     aged = aged_handovers(role, user)
     return {
@@ -680,6 +707,11 @@ def _sales_totals(start, end, user=None, scope_own=False):
 
 
 def sales_channel_totals(start=None, end=None):
+    return _memo(("agg", "sales_channel_totals", (start, end)),
+                 lambda: _sales_channel_totals_impl(start, end))
+
+
+def _sales_channel_totals_impl(start=None, end=None):
     """SM (reported + team) and direct sales; SM + direct = total."""
     def _spec(label, packs_f, amount_f, extra=None):
         model = _m(label)
@@ -713,6 +745,11 @@ def sales_channel_totals(start=None, end=None):
 
 
 def owed_to_company():
+    return _memo(("agg", "owed_to_company", ()),
+                 lambda: _owed_to_company_impl())
+
+
+def _owed_to_company_impl():
     """Owed to company without double counting (2026-12-29c 17).
 
     SM channel: expected company money from SM/team sales not yet
@@ -803,6 +840,11 @@ def owed_to_company():
 
 
 def _md_totals(role, user):
+    return _memo(("agg", "_md_totals", (role, getattr(user,'pk',None))),
+                 lambda: __md_totals_impl(role, user))
+
+
+def __md_totals_impl(role, user):
     today = timezone.localdate()
     week_start = today - timedelta(days=today.weekday())
     company = _company_packs()
@@ -888,6 +930,11 @@ def _balance_captions(role, user):
 
 
 def dashboard_figures(role, user):
+    return _memo(("agg", "dashboard_figures", (role, getattr(user,'pk',None))),
+                 lambda: _dashboard_figures_impl(role, user))
+
+
+def _dashboard_figures_impl(role, user):
     today = timezone.localdate()
     stock = stock_balances(role, user); money = money_summary(role, user)
     aged = aged_handovers(role, user)
@@ -992,6 +1039,15 @@ def dashboard_figures(role, user):
             "customer_outstanding": customer_balances(role, user)["total_outstanding"]}
     elif role in ("gm", "md"):
         figures["oversight"] = oversight_counts(role, user)
+    if role in ("md", "gm"):
+        # 2026-12-29d 1/6: every MD/GM card figure in this one
+        # response -- flattened to the top level (no card shows
+        # Unknown because its field was nested elsewhere) plus a
+        # cards object with maize/wheat/available/pending per card.
+        for _k, _v in (figures.get("md_totals") or {}).items():
+            figures.setdefault(_k, _v)
+        from .corrections_20261229d import md_cards
+        figures["cards"] = md_cards(figures)
     return figures
 
 
@@ -2216,6 +2272,11 @@ def team_ledger(person_id):
 
 
 def custodian_figures(user_id):
+    return _memo(("agg", "custodian_figures", (user_id,)),
+                 lambda: _custodian_figures_impl(user_id))
+
+
+def _custodian_figures_impl(user_id):
     today = timezone.localdate()
     # Records made / today / last activity across the person's models.
     specs = [
@@ -2232,23 +2293,29 @@ def custodian_figures(user_id):
         ("pricing.OperationalExpense", "recorded_by_id"),
     ]
     records_made = 0; records_today = 0; last = None
+    # One aggregate query per model (was count + today + latest = 3),
+    # memoised per request across custodians (2026-12-29d 7).
+    from django.db.models import Count as _Count, Max as _Max, Q as _Q
     for label, field in specs:
         model = _m(label)
         if model is None:
             continue
         try:
-            qs = model.objects.filter(**{field: user_id})
-            records_made += qs.count()
-            _df = ("date" if any(f.name == "date"
-                                 for f in model._meta.concrete_fields)
-                   else "created_at__date")
-            records_today += qs.filter(**{_df: today}).count()
-            _latest = qs.order_by("-created_at").first() \
-                if any(f.name == "created_at"
-                       for f in model._meta.concrete_fields) else None
-            if _latest is not None and _latest.created_at and (
-                    last is None or _latest.created_at > last):
-                last = _latest.created_at
+            _fields = {f.name for f in model._meta.concrete_fields}
+            _df = "date" if "date" in _fields else "created_at__date"
+            _agg = {"made": _Count("pk"),
+                    "today": _Count("pk", filter=_Q(**{_df: today}))}
+            if "created_at" in _fields:
+                _agg["last"] = _Max("created_at")
+            row = _memo(
+                ("custodian_counts", label, user_id),
+                lambda model=model, field=field, _agg=_agg:
+                model.objects.filter(**{field: user_id})
+                .aggregate(**_agg))
+            records_made += row.get("made") or 0
+            records_today += row.get("today") or 0
+            if row.get("last") and (last is None or row["last"] > last):
+                last = row["last"]
         except Exception:
             continue
     team_packs = None
@@ -2571,16 +2638,45 @@ def num_qty(v):
     return int(d) if d == d.to_integral_value() else float(d)
 
 
-def _all_handover_rows():
+def _money_confirmed_map():
+    """{handover_id: confirmed Decimal} in ONE grouped query
+    (was one query per money handover)."""
+    def build():
+        Receipt = _m("commerce.MoneyHandoverReceipt")
+        if Receipt is None:
+            return {}
+        return {row["handover_id"]: _dec(row["t"]) for row in
+                Receipt.objects.values("handover_id")
+                .annotate(t=Sum("amount"))}
+    return _memo(("money_confirmed_map",), build)
+
+
+def _all_handover_rows(statuses=None, limit=1000):
+    """Handover rows, optionally DB-filtered by status so pending /
+    history views never load every record ever made. Memoised per
+    request (incoming/needs-action/who-holds share one build)."""
+    key = ("all_handover_rows",
+           tuple(statuses) if statuses else None, limit)
+    return _memo(key, lambda: _all_handover_rows_impl(statuses, limit))
+
+
+def _all_handover_rows_impl(statuses=None, limit=1000):
     cache = {}
     rows = []
+
+    def qs(model):
+        q = model.objects.all()
+        if statuses:
+            q = q.filter(status__in=statuses)
+        return q.order_by("-pk")[:limit]
+
     Transfer = _m("bag_stock.ProductionTransfer")
-    for o in Transfer.objects.all().order_by("-pk")[:1000]:
+    for o in qs(Transfer):
         rows.append(_handover_row(
             "production-handovers", o, cache, o.sent_by_id, o.recipient_id,
             o.material, o.bags - (o.received_bags or 0) - (o.shortage_qty or 0), "bags"))
     Finished = _m("bag_stock.FinishedHandover")
-    for o in Finished.objects.all().order_by("-pk")[:1000]:
+    for o in qs(Finished):
         row = _handover_row(
             "finished-handovers", o, cache, o.sent_by_id, o.recipient_id,
             o.material, o.packs - (o.received_packs or 0) - (o.returned_packs or 0) - (o.shortage_qty or 0), "packs")
@@ -2588,7 +2684,7 @@ def _all_handover_rows():
         row["pack_size_kg"] = num_qty(o.pack_size_kg)
         rows.append(row)
     Sales = _m("bag_stock.SalesGoodsHandover")
-    for o in Sales.objects.all().order_by("-pk")[:1000]:
+    for o in qs(Sales):
         row = _handover_row(
             "sales-handovers", o, cache, o.sent_by_id, o.recipient_id,
             o.material, o.packs - (o.received_packs or 0) - (o.shortage_qty or 0), "packs")
@@ -2596,9 +2692,9 @@ def _all_handover_rows():
         row["pack_size_kg"] = num_qty(o.pack_size_kg)
         rows.append(row)
     Money = _m("commerce.MoneyHandover")
-    for o in Money.objects.all().order_by("-pk")[:1000]:
-        _confirmed = _money_confirmed_amount(o.pk) \
-            if "_money_confirmed_amount" in globals() else Decimal("0")
+    _confirmed_map = _money_confirmed_map()
+    for o in qs(Money):
+        _confirmed = _confirmed_map.get(o.pk, Decimal("0"))
         row = _handover_row(
             "money-handovers", o, cache, o.sender_id, o.recipient_id,
             None, _dec(o.amount) - _confirmed, "naira")
@@ -2610,9 +2706,10 @@ def _all_handover_rows():
             row["display_status"] = "partial"
         row["route"] = o.route
         row["method"] = o.method
+        row["attachment_id"] = getattr(o, "attachment_id", "") or None
         rows.append(row)
     Bran = _m("api_v1.BranCollection")
-    for o in Bran.objects.all().order_by("-pk")[:1000]:
+    for o in qs(Bran):
         row = _handover_row(
             "bran-collections", o, cache, o.recorded_by_id,
             o.confirmed_by_id, o.material, o.bags - (o.confirmed_bags or 0) - (o.shortage_qty or 0), "bags")
@@ -2622,11 +2719,11 @@ def _all_handover_rows():
         row["customer_name"] = o.customer_name
         rows.append(row)
     Delivery = _m("finished_store.WarehouseDelivery")
-    for o in Delivery.objects.all().order_by("-pk")[:1000]:
+    for o in qs(Delivery):
         row = _handover_row(
             "warehouse-deliveries", o, cache, o.recorded_by_id, None,
             o.material_type, o.quantity - (o.received_quantity or 0) - (o.shortage_qty or 0), "packs",
-            reason=o.confirm_note or "")
+            reason=getattr(o, "confirm_note", "") or "")
         row["decided_at"] = (o.confirmed_at.isoformat()
                              if o.confirmed_at else None)
         row["receiver"] = {"id": None, "full_name": o.supply_to,
@@ -2644,6 +2741,16 @@ def _all_handover_rows():
 
 _PENDING_STATUSES = ("pending", "partial", "disputed", "review",
                      "pending_gm")
+# 2026-12-29d item 4: "Nothing open" showed while handovers were
+# still open because returned/rejected (waiting for the sender to
+# confirm the return), pending_md and shortage_waiting_md were not
+# counted as open. Open = anyone still has to act or confirm.
+_OPEN_STATUSES = _PENDING_STATUSES + (
+    "pending_md", "shortage_waiting_md", "returned", "rejected")
+_HISTORY_STATUSES = (
+    "accepted", "received", "confirmed", "resolved",
+    "returned_confirmed", "closed", "closed_with_shortage",
+    "completed", "approved")
 
 
 def _handover_viewer(r, user, role=None):
@@ -2686,6 +2793,11 @@ def _handover_viewer(r, user, role=None):
 
 
 def incoming_handovers(user):
+    return _memo(("agg", "incoming_handovers", (getattr(user,'pk',None),)),
+                 lambda: _incoming_handovers_impl(user))
+
+
+def _incoming_handovers_impl(user):
     """Pending handovers addressed to this staff member, all types."""
     rows = [r for r in _all_handover_rows()
             if r["receiver"].get("id") == user.pk
@@ -2816,6 +2928,11 @@ def _money_confirmed_amount(handover_id):
 
 
 def needs_action_rows(user, role=None):
+    return _memo(("agg", "needs_action_rows", (getattr(user,'pk',None), role)),
+                 lambda: _needs_action_rows_impl(user, role))
+
+
+def _needs_action_rows_impl(user, role=None):
     """Everything waiting for this person's decision, decided items
     excluded (Sarah 2026-12-29c 13-15). Confirmed/part-confirmed
     money is out; shortage_waiting_md waits for MD; cleaning
@@ -2927,55 +3044,135 @@ def needs_action_rows(user, role=None):
     return rows
 
 
-def who_holds_what():
-    """Every Pending handover, goods and money (2026-12-29c 21),
-    with sender/receiver/remaining quantity-or-amount/date.
-    Part-confirmed money stays here as Partial even though it has
-    left the receiver's needs-action."""
-    rows = []
-    for r in _all_handover_rows():
-        if r["status"] in _PENDING_STATUSES or (
-                r["type"] == "money-handovers"
-                and r["status"] in ("pending", "review")):
-            row = _enrich_row(r)
-            if r["type"] == "money-handovers":
-                confirmed = _money_confirmed_amount(r["id"])
-                sent = _dec(r.get("sent_quantity") or r.get("quantity"))
-                remaining = sent - confirmed
-                row["sent_amount"] = _s(sent)
-                row["confirmed_amount"] = _s(confirmed)
-                row["remaining_amount"] = _s(remaining)
-                row["quantity"] = _s(remaining)
-                row["amount"] = _s(remaining)
-                if 0 < confirmed < sent:
-                    row["status"] = "partial"
-                    row["status_label"] = "Partial"
-                    row["viewer_status"] = "partial"
-            row["pending"] = True
-            rows.append(row)
-    # Cleaning jobs in progress: bags with cleaners.
+def _who_row(r, pending):
+    from .serializers import plain_label
+    row = _enrich_row(r)
+    if r["type"] == "money-handovers":
+        confirmed = _dec(r.get("confirmed_amount"))
+        sent = _dec(r.get("sent_amount") or r.get("sent_quantity"))
+        remaining = sent - confirmed
+        row["sent_amount"] = _s(sent)
+        row["confirmed_amount"] = _s(confirmed)
+        row["remaining_amount"] = _s(remaining)
+        if pending:
+            row["quantity"] = _s(remaining)
+            row["amount"] = _s(remaining)
+            if 0 < confirmed < sent:
+                row["status"] = "partial"
+                row["status_label"] = "Partial"
+                row["viewer_status"] = "partial"
+        else:
+            row["quantity"] = _s(sent)
+            row["amount"] = _s(sent)
+    row["is_money"] = r["type"] == "money-handovers"
+    row["is_goods"] = not row["is_money"]
+    row["pending"] = pending
+    row["open"] = pending
+    row["decided"] = not pending
+    row["history"] = not pending
+    if not row.get("status_label"):
+        row["status_label"] = plain_label(row.get("status"))
+    if not row.get("viewer_status"):
+        row["viewer_status"] = row.get("status")
+    row["receipt_ref"] = row.get("receipt_number")
+    return row
+
+
+def _cleaning_rows(statuses, limit=500):
     cache = {}
+    rows = []
     Job = _m("bag_stock.CleaningJob")
-    if Job is not None:
-        for o in Job.objects.filter(status="in_progress")[:500]:
-            returned = _sum(_m("bag_stock.CleaningReturn"),
-                            "clean_bags", job_id=o.pk)
-            remaining = max((o.issued_bags or 0) - int(returned)
-                            - (o.shortage_qty or 0), 0)
-            row = _handover_row(
-                "cleaning-jobs", o, cache, o.issued_by_id, None,
-                o.material, remaining, "bags")
-            row["receiver"] = {"id": None, "full_name": o.cleaner,
-                               "username": ""}
-            row["receiver_name"] = o.cleaner
-            row["staff_name"] = o.cleaner
-            row["pending"] = True
-            rows.append(_enrich_row(row, "View"))
-    rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    if Job is None:
+        return rows
+    # One grouped query for returns (was one per job).
+    Return = _m("bag_stock.CleaningReturn")
+    returned_map = {}
+    if Return is not None:
+        returned_map = {row["job_id"]: row["t"] or 0 for row in
+                        Return.objects.values("job_id")
+                        .annotate(t=Sum("clean_bags"))}
+    for o in Job.objects.filter(status__in=statuses) \
+            .order_by("-pk")[:limit]:
+        returned = returned_map.get(o.pk, 0)
+        remaining = max((o.issued_bags or 0) - int(returned)
+                        - (o.shortage_qty or 0), 0)
+        qty = remaining if o.status == "in_progress" \
+            else (o.shortage_qty or remaining)
+        row = _handover_row(
+            "cleaning-jobs", o, cache, o.issued_by_id, None,
+            o.material, qty, "bags")
+        row["receiver"] = {"id": None, "full_name": o.cleaner,
+                           "username": ""}
+        row["receiver_name"] = o.cleaner
+        row["staff_name"] = o.cleaner
+        rows.append(row)
     return rows
 
 
+def who_holds_what():
+    """Every OPEN handover, goods and money (2026-12-29d 4):
+    pending/partial/disputed/review, waiting-for-GM/MD, shortage
+    waiting for MD, and returned/rejected still waiting for the
+    sender to confirm the return, plus bags with cleaners.
+    Part-confirmed money stays here as Partial. Sender, receiver,
+    quantity-or-amount, material, date, status and receipt ref on
+    every row. Recent decided history: who_holds_history()."""
+    def build():
+        rows = [_who_row(r, pending=True)
+                for r in _all_handover_rows(statuses=_OPEN_STATUSES)]
+        for r in _cleaning_rows(("in_progress", "shortage_waiting_md")):
+            row = _who_row(r, pending=True)
+            row["action_label"] = (
+                "Review" if r["status"] == "shortage_waiting_md"
+                else "View")
+            rows.append(row)
+        rows.sort(key=lambda r: r.get("created_at") or "",
+                  reverse=True)
+        return rows
+    return _memo(("who_holds_what",), build)
+
+
+def who_holds_history(limit=100):
+    """Recent decided handovers (completed/accepted/confirmed,
+    resolved, return confirmed, closed with shortage), newest
+    first, labelled with their real status. Same row shape as
+    who_holds_what() with pending=False, decided=True."""
+    limit = max(1, min(int(limit or 100), 500))
+
+    def build():
+        rows = [_who_row(r, pending=False) for r in
+                _all_handover_rows(statuses=_HISTORY_STATUSES,
+                                   limit=limit)]
+        for r in _cleaning_rows(
+                ("closed", "closed_with_shortage"), limit=limit):
+            rows.append(_who_row(r, pending=False))
+        rows.sort(key=lambda r: (r.get("decided_at")
+                                 or r.get("created_at") or ""),
+                  reverse=True)
+        return rows[:limit]
+    return _memo(("who_holds_history", limit), build)
+
+
+def who_holds_payload(history_limit=100):
+    pending = who_holds_what()
+    history = who_holds_history(history_limit)
+    # Lean aliases only: each extra alias duplicates every row in
+    # the JSON body. Oversight/staff-inventories add
+    # pending_handovers for the existing app screens.
+    return {"pending": pending,
+            "who_holds_what": pending,
+            "pending_count": len(pending),
+            "open_count": len(pending),
+            "history": history, "recent_history": history,
+            "history_count": len(history)}
+
+
 def custodians_payload():
+    return _memo(("agg", "custodians_payload", ()),
+                 lambda: _custodians_payload_impl())
+
+
+def _custodians_payload_impl():
     """All custodians with real name/initials/role/holdings (22)."""
     User = _m("accounts.User")
     out = []

@@ -93,6 +93,12 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ["-id"]
+        indexes = [
+            models.Index(fields=["user_id", "is_read"],
+                         name="notif_user_unread_idx"),
+            models.Index(fields=["user_id", "kind"],
+                         name="notif_user_kind_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["user_id", "event_key"],
@@ -172,7 +178,7 @@ class BranCollection(models.Model):
     customer_name = models.CharField(max_length=200)
     customer_phone = models.CharField(max_length=40, blank=True)
     bags = models.PositiveIntegerField()
-    status = models.CharField(max_length=24, default="pending_gm",
+    status = models.CharField(max_length=24, default="pending_gm", db_index=True,
         choices=[("pending_gm", "Waiting GM confirmation"),
                  ("partial", "Part confirmed"),
                  ("confirmed", "Confirmed"),

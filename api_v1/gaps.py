@@ -476,12 +476,22 @@ def staff_delete(user, role, data, pid):
 
 # ---------------------------------------------------------------- G13
 def attachment_download(user, role, pid, download=True):
-    att = Attachment.objects.filter(pk=pid).first()
+    """Evidence photo serving (2026-12-29d 2). Auth is enforced by
+    dispatch (401 unauthenticated); here only the uploader, a party
+    to the record referencing the attachment, or MD/GM oversight
+    may view it -- never other staff. The app loads the download
+    path with its Bearer token; there is no public URL."""
+    try:
+        att = Attachment.objects.filter(pk=pid).first()
+    except Exception:
+        att = None
     if att is None:
         return err(404, "not_found", "Attachment not found.")
-    if att.owner_id != user.pk and role not in ("md", "gm"):
+    from .corrections_20261229d import attachment_allowed
+    if not attachment_allowed(att, user, role):
         return err(403, "forbidden_role",
-                   "Only the uploader, MD or GM can view this attachment.")
+                   "Only the uploader, the other party to this "
+                   "record, the MD or GM can view this evidence photo.")
     if not download:
         # Metadata mode carries a data URL the app can decode with
         # its auth header already applied (no public signed URL).
@@ -502,7 +512,11 @@ def attachment_download(user, role, pid, download=True):
                    "owner_id": att.owner_id, "private": True, "locked": True,
                    "url": _data_url, "download_url": _data_url,
                    "file": _data_url,
-                   "download_path": f"attachments/{att.id}/download/"})
+                   "download_path": f"/api/v1/attachments/{att.id}/download/",
+                   "evidence_path": f"/api/v1/attachments/{att.id}/evidence/",
+                   "metadata_path": f"/api/v1/attachments/{att.id}/",
+                   "created_at": att.created_at.isoformat()
+                   if att.created_at else None})
     if not att.file:
         return err(404, "not_found", "Attachment file is missing.")
     try:
@@ -1097,7 +1111,9 @@ def handle_v2(request, ep, user, role, params, data):
     if path == "/api/v1/staff/{id}/delete/" or \
             (path == "/api/v1/staff/{id}/" and method == "DELETE"):
         return staff_delete(user, role, data, pid)
-    if path == "/api/v1/attachments/{id}/download/":
+    if path in ("/api/v1/attachments/{id}/download/",
+                "/api/v1/attachments/{id}/evidence/",
+                "/api/v1/evidence/{id}/"):
         return attachment_download(user, role, pid, download=True)
     if path == "/api/v1/attachments/{id}/":
         return attachment_download(user, role, pid, download=False)

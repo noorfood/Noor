@@ -519,6 +519,21 @@ ENDPOINTS.append(_flow(
     "POST", "/api/v1/bran/collections/{id}/shortage-decision/",
     "MD", ["md"], "action", "bran-collections", "api_v1.BranCollection"))
 
+# Sarah corrections 2026-12-29d: batched home payload (dashboard +
+# custody + needs-action + notification counts in one response),
+# explicit who-holds-what (pending + recent history), and evidence
+# photo aliases for the attachment download (same permission check).
+ENDPOINTS += [
+    _flow("GET", "/api/v1/home/", "Shared", _ALL,
+          "aggregate", "home", None),
+    _flow("GET", "/api/v1/oversight/who-holds-what/", "MD", ["md"],
+          "aggregate", "oversight", None),
+    _flow("GET", "/api/v1/attachments/{id}/evidence/", "Shared", _ALL,
+          "detail", "attachments", "api_v1.Attachment"),
+    _flow("GET", "/api/v1/evidence/{id}/", "Shared", _ALL,
+          "detail", "attachments", "api_v1.Attachment"),
+]
+
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail
 # endpoints already in the catalogue. First row wins for routing; roles are
 # unioned so the intended receipt readers keep access, and the schema count

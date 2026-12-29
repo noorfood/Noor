@@ -84,6 +84,11 @@ def legacy_for(role):
 
 
 def user_by_id(user_id):
+    from .request_cache import memo as _memo
+    return _memo(("user_by_id", str(user_id)), lambda: _user_by_id_impl(user_id))
+
+
+def _user_by_id_impl(user_id):
     if not str(user_id or "").isdigit():
         return None
     return A.user_model().objects.filter(pk=int(user_id)).first()
@@ -105,6 +110,11 @@ def ensure_permanent_roles():
 
 
 def legacy_holders(role):
+    from .request_cache import memo as _memo
+    return _memo(("legacy_holders",role), lambda: _legacy_holders_impl(role), copy_result=False)
+
+
+def _legacy_holders_impl(role):
     legacy, store = LEGACY[role]
     qs = A.user_model().objects.filter(role=legacy, status="active")
     if store:
@@ -113,11 +123,21 @@ def legacy_holders(role):
 
 
 def current_assignment(role, cover=False):
+    from .request_cache import memo as _memo
+    return _memo(("current_assignment",role,cover), lambda: _current_assignment_impl(role, cover), copy_result=False)
+
+
+def _current_assignment_impl(role, cover=False):
     return RoleAssignment.objects.filter(
         role=role, is_current=True, is_cover=cover).first()
 
 
 def current_holder(role):
+    from .request_cache import memo as _memo
+    return _memo(("current_holder",role), lambda: _current_holder_impl(role), copy_result=False)
+
+
+def _current_holder_impl(role):
     """Return (user, conflict_users). Assignment wins; an unambiguous
     legacy holder is recognised (and seeded lazily on role reads)."""
     assignment = current_assignment(role)
@@ -132,6 +152,11 @@ def current_holder(role):
 
 
 def holder_role(user):
+    from .request_cache import memo as _memo
+    return _memo(("holder_role", getattr(user,"pk",None)), lambda: _holder_role_impl(user))
+
+
+def _holder_role_impl(user):
     if user is None:
         return None
     assignment = RoleAssignment.objects.filter(
@@ -158,6 +183,11 @@ def holder_role(user):
 
 
 def effective_roles(user):
+    from .request_cache import memo as _memo
+    return _memo(("effective_roles", getattr(user,"pk",None)), lambda: _effective_roles_impl(user))
+
+
+def _effective_roles_impl(user):
     """Every role the user may act in now.
 
     A permanent holder may cover another role (owner 2026-12-27) and
@@ -210,25 +240,36 @@ def sync_existing_assignments(changed_by=None):
 
 
 def role_at_time(user_id, when=None):
-    """Role held by a person when a record was made (report snapshot)."""
+    """Role held by a person when a record was made (report snapshot).
+
+    Assignments for the person are fetched once per request and the
+    at-time logic runs in Python (2026-12-29d query reduction: this
+    was up to 4 queries per handover row)."""
     if not user_id:
         return None
-    qs = RoleAssignment.objects.filter(user_id=user_id, is_cover=False)
+    from .request_cache import memo as _memo
+
+    def assignments():
+        return list(RoleAssignment.objects.filter(
+            user_id=user_id).order_by("-started_at", "-id"))
+    rows = _memo(("role_assignments", user_id), assignments)
     if when is not None:
-        row = qs.filter(started_at__lte=when).filter(
-            models_q_ended_after(when)).order_by("-started_at").first()
-        if row:
-            return row.role
-        cover = RoleAssignment.objects.filter(
-            user_id=user_id, is_cover=True, started_at__lte=when).filter(
-            models_q_ended_after(when)).order_by("-started_at").first()
-        if cover:
-            return cover.role
+        def _covers(row):
+            return (row.started_at is not None
+                    and row.started_at <= when
+                    and (row.ended_at is None or row.ended_at >= when))
+        for row in rows:  # newest first
+            if not row.is_cover and _covers(row):
+                return row.role
+        for row in rows:
+            if row.is_cover and _covers(row):
+                return row.role
         # Records made before assignments were seeded: the assignment
         # that later ended for this person is the role they held then.
-        later = qs.filter(ended_at__gte=when).order_by("ended_at").first()
+        later = [r for r in rows if not r.is_cover
+                 and r.ended_at is not None and r.ended_at >= when]
         if later:
-            return later.role
+            return min(later, key=lambda r: r.ended_at).role
     u = user_by_id(user_id)
     return holder_role(u) if u else None
 

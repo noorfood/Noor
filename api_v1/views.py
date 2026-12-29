@@ -600,7 +600,8 @@ def paginate(request, items):
         except Exception: start = 0
     page = items[start:start + limit]
     nxt = base64.urlsafe_b64encode(str(start + limit).encode()).decode().rstrip("=") if start + limit < len(items) else None
-    return page, {"next_cursor": nxt, "limit": limit, "count": len(page)}
+    return page, {"next_cursor": nxt, "limit": limit,
+                  "count": len(page), "total": len(items)}
 
 
 def filtered_qs(request, model):
@@ -637,6 +638,12 @@ def filtered_qs(request, model):
             if f.get_internal_type() in ("CharField", "TextField"):
                 q |= Q(**{f"{f.name}__icontains": request.GET["q"]})
         if q: qs = qs.filter(q)
+    # select_related every FK so serialising a page is one query,
+    # not one per row per person field (2026-12-29d 7).
+    _fks = [f.name for f in model._meta.concrete_fields
+            if f.is_relation and f.many_to_one]
+    if _fks:
+        qs = qs.select_related(*_fks)
     return qs.order_by("-pk")[:500]
 
 
@@ -1304,8 +1311,40 @@ def aggregate(request, ep, user, role, params):
     try:
         from . import aggregates as _AG
         _path = ep["path"]
-        if ep["resource"] == "dashboards":
+        if _path == "/api/v1/home/":
+            # Batched home (2026-12-29d 7): dashboard + custody +
+            # needs-action + notification counts in one response.
+            from .corrections_20261229d import home_payload
+            _home = home_payload(user, role)
+            data.update(_home)
+            data["figures"] = _home["figures"]
+            return ok(data)
+        elif _path == "/api/v1/oversight/who-holds-what/":
+            # Pending/open + recent history (2026-12-29d 4).
+            try:
+                _hist_limit = int(request.GET.get("history_limit")
+                                  or request.GET.get("limit") or 100)
+            except (TypeError, ValueError):
+                _hist_limit = 100
+            _who_payload = _AG.who_holds_payload(_hist_limit)
+            data.update(_who_payload)
+            data["pending_handovers"] = _who_payload["pending"]
+            data["count"] = _who_payload["pending_count"]
+            return ok(data)
+        elif ep["resource"] == "dashboards":
             data["figures"] = _AG.dashboard_figures(role, user)
+            # Cards + flattened MD figures at top level too (1/6).
+            if isinstance(data["figures"], dict):
+                for _k in ("cards", "md_totals", "owed_to_company",
+                           "sales_by_channel", "raw_bags", "clean_bags",
+                           "raw_clean_bags", "production_bags",
+                           "finished_packs", "sales_manager_packs",
+                           "company_packs", "sales_week_packs",
+                           "sales_week_amount", "sales_today_packs",
+                           "sales_today_amount", "owed_total",
+                           "customer_owed_total"):
+                    if _k in data["figures"]:
+                        data[_k] = data["figures"][_k]
         elif _path.startswith("/api/v1/stock/"):
             data["balances"] = _AG.stock_balances(role, user, _path)
             data["figures"] = data["balances"]
@@ -1319,13 +1358,13 @@ def aggregate(request, ep, user, role, params):
             _cid = params.get("id")
             if _cid in (None, ""):
                 _custodians = _AG.custodians_payload()
-                _who = _AG.who_holds_what()
+                _who_payload = _AG.who_holds_payload()
+                _who = _who_payload["pending"]
                 data["figures"] = {"custodians": _custodians,
-                                   "who_holds_what": _who,
-                                   "pending_handovers": _who}
+                                   **_who_payload}
                 data["custodians"] = _custodians
-                data["who_holds_what"] = _who
-                data["pending_handovers"] = _who
+                data.update(_who_payload)
+                data["pending_handovers"] = _who_payload["pending"]
             else:
                 _fig = _AG.custodian_figures(_cid)
                 _staff = _user_by_id(_cid)
@@ -1345,16 +1384,15 @@ def aggregate(request, ep, user, role, params):
             data["figures"] = _AG.oversight_counts(role, user)
             if role in ("md", "gm"):
                 _custodians = _AG.custodians_payload()
-                _who = _AG.who_holds_what()
+                _who_payload = _AG.who_holds_payload()
                 data["figures"].update({
                     "custodians": _custodians,
-                    "who_holds_what": _who,
-                    "pending_handovers": _who,
+                    **_who_payload,
                     "owed_to_company": _AG.owed_to_company(),
                     "sales_by_channel": _AG.sales_channel_totals()})
                 data["custodians"] = _custodians
-                data["who_holds_what"] = _who
-                data["pending_handovers"] = _who
+                data.update(_who_payload)
+                data["pending_handovers"] = _who_payload["pending"]
         elif _path == "/api/v1/customers/balances/":
             data["figures"] = _AG.customer_balances(role, user)
             data["balances"] = data["figures"]["customers"]
@@ -1556,6 +1594,59 @@ def dispatch(request, ep, **params):
         if code:
             return err(401 if code != "account_suspended" else 403, code,
                        "Sign in required." if code == "authentication_required" else "Token or account is not valid.")
+    # --- MD read-only view-as (Sarah 2026-12-29d item 5) ---
+    # ?view_as=<staff_id> (aliases view_as_id/as_staff_id/staff_id in
+    # the query, X-View-As-Staff-Id header, or view_as in a body):
+    # MD only, GET only, and every read is then scoped exactly as
+    # the viewed staff member (their role, balances, lists, details,
+    # receipts, notifications, reports). ANY mutation carrying
+    # view-as context is refused 403, whoever sends it. MD writes
+    # without view-as context are unaffected.
+    from .corrections_20261229d import view_as_raw as _view_as_raw
+    # JSON body only: reading a multipart upload stream here would
+    # break the attachment upload itself.
+    _va_body = body_of(request) if (
+        request.content_type
+        and "application/json" in request.content_type) else None
+    _va_raw = _view_as_raw(request, _va_body)
+    _view_as = None
+    if _va_raw is not None:
+        if method != "GET":
+            return err(403, "view_as_read_only",
+                       "View-as is read-only. Remove view-as to make "
+                       "changes as yourself.")
+        if user is None:
+            return err(401, "authentication_required",
+                       "Sign in required.")
+        if "md" not in A.roles_of(user):
+            return err(403, "view_as_forbidden",
+                       "Only the Managing Director can view as "
+                       "another staff member.")
+        if ep["resource"] in ("devices", "factory-reset"):
+            return err(403, "view_as_read_only",
+                       "This cannot be used while viewing as "
+                       "another staff member.")
+        if not str(_va_raw).isdigit():
+            return err(422, "validation_failed",
+                       "Choose the staff member to view as.",
+                       {"view_as": ["Staff id must be a number."]})
+        _target = A.user_model().objects.filter(
+            pk=int(_va_raw)).first()
+        if _target is None:
+            return err(404, "not_found", "Staff member not found.")
+        _target_role = A.role_of(_target)
+        if not _target_role:
+            return err(422, "view_as_no_role",
+                       "That staff member has no role to view.")
+        _view_as = {"actor_id": user.pk, "target_id": _target.pk,
+                    "target_role": _target_role,
+                    "staff_id": _target.pk,
+                    "staff_name": getattr(_target, "full_name", "")
+                    or getattr(_target, "username", ""),
+                    "role": _target_role, "read_only": True}
+        request._view_as = _view_as
+        user, role = _target, _target_role
+    if not ep["public"]:
         # A permanent holder covering another role may use both roles'
         # endpoints; act in the role this endpoint belongs to.
         _roles = A.roles_of(user)
@@ -1565,6 +1656,8 @@ def dispatch(request, ep, **params):
                 role = _match[0]
         # role gate: writes strict; reads also allow md/gm oversight (MD cannot submit operational records)
         allowed = ep["roles"]
+        if _view_as and ep["resource"] in ("dashboards", "home"):
+            allowed = []  # target-role figures, whatever dashboard path
         if allowed and role not in allowed:
             # Oversight reads: MD/GM may GET operational records, but MD-only
             # areas (staff, audit, decisions, settings, exports, view-as,
@@ -1637,13 +1730,55 @@ def dispatch(request, ep, **params):
             if prev is not None:
                 return JsonResponse(prev.response, status=prev.status_code)
 
-    try:
-        response = handle(request, ep, user, role, params)
-    except S.SigningError as e:
-        _audit_api(request, ep, user, role, params,
-                   err(e.status, e.code, e.message, e.fields))
-        return err(e.status, e.code, e.message, e.fields)
+    from . import corrections_20261229d as _D
+    response = None
+    if method == "GET":
+        # Short-TTL dashboard/home/oversight cache (per user/role/
+        # view-as target; cleared by any successful write).
+        response = _D.cached_dashboard_response(
+            request, user, role,
+            _view_as["target_id"] if _view_as else None)
+    if response is None:
+        try:
+            if method == "GET":
+                # Per-request memo scope: repeated role/user/price/
+                # aggregate lookups in one read happen once. Writes
+                # never run in a scope, so nothing goes stale.
+                from .request_cache import request_scope
+                with request_scope(view_as=_view_as):
+                    response = handle(request, ep, user, role, params)
+            else:
+                response = handle(request, ep, user, role, params)
+        except S.SigningError as e:
+            _audit_api(request, ep, user, role, params,
+                       err(e.status, e.code, e.message, e.fields))
+            return err(e.status, e.code, e.message, e.fields)
+        if _view_as and response.status_code == 200 and \
+                "application/json" in (response.get("Content-Type")
+                                       or ""):
+            try:
+                _body = json.loads(response.content or b"{}")
+                if isinstance(_body, dict):
+                    _body["view_as"] = _view_as
+                    if isinstance(_body.get("data"), dict):
+                        _body["data"]["view_as"] = _view_as
+                        _body["data"]["read_only"] = True
+                    response = JsonResponse(
+                        _body, status=response.status_code)
+            except Exception:
+                pass
+            try:
+                from .custody import _audit as _va_audit
+                _va_audit(_user_by_id(_view_as["actor_id"]), user,
+                          "view_as")
+            except Exception:
+                pass
+        _D.store_dashboard_response(
+            request, user, role,
+            _view_as["target_id"] if _view_as else None, response)
     _audit_api(request, ep, user, role, params, response)
+    if method != "GET" and 200 <= response.status_code < 300:
+        _D.invalidate_dashboard_cache()
 
     if _auto_key and response.status_code == 201:
         try:
@@ -1669,7 +1804,8 @@ def dispatch(request, ep, **params):
                 response=json.loads(response.content or b"{}"))
         except IntegrityError:
             pass
-    return response
+    from .corrections_20261229d import apply_etag
+    return apply_etag(request, response)
 
 
 def _direct_sale_price(material, size_label, on):
@@ -2475,6 +2611,7 @@ def handle(request, ep, user, role, params):
             items, _catch_up = _notifications_catch_up(request, user, role)
             if items is None:
                 return _catch_up
+            page, meta = paginate(request, items)
         elif model is not None:
             try:
                 _qs = filtered_qs(request, model)
@@ -2502,18 +2639,27 @@ def handle(request, ep, user, role, params):
                         _qs = [o for o in _qs
                                if getattr(o, "recipient_id", None) == user.pk
                                or _sender_id(o) == user.pk]
-                    items = [serialize(o, role, user=user) for o in _qs]
+                    _objects = list(_qs)
                 else:
-                    items = [serialize(o, role, user=user) for o in _qs]
-            except Exception: items = [serialize(o, role, user=user) for o in generic_qs(ep, user, role)]
+                    _objects = list(_qs)
+            except Exception:
+                _objects = list(generic_qs(ep, user, role))
+            # Serialise only the requested page (limit<=100), never
+            # all 500 rows then throw most away (2026-12-29d 7).
+            _page_objects, meta = paginate(request, _objects)
+            if ep["resource"] == "targets":
+                from .target_rewards import target_out
+                page = [target_out(o, role) for o in _page_objects]
+            else:
+                page = [serialize(o, role, user=user)
+                        for o in _page_objects]
+            items = page
         else:
-            items = [serialize(o, role, user=user) for o in generic_qs(ep, user, role)]
-        pass  # empty list is honest; seed_demo_data provides demo products
-        if ep["resource"] == "targets" and model is not None:
-            from .target_rewards import target_out
-            items = [target_out(o, role) for o in
-                     filtered_qs(request, model)]
-        page, meta = paginate(request, items)
+            _objects = list(generic_qs(ep, user, role))
+            _page_objects, meta = paginate(request, _objects)
+            page = [serialize(o, role, user=user)
+                    for o in _page_objects]
+            items = page
         if ep["resource"] == "notifications":
             meta["unread_count"] = _unread_count(user)
             meta["needs_action_count"] = _needs_action_count(user)
@@ -2524,7 +2670,7 @@ def handle(request, ep, user, role, params):
                 _catch_up["next_cursor"] = meta.get("next_cursor")
                 _catch_up["has_more"] = bool(
                     meta.get("next_cursor")
-                    or _catch_up["total"] > len(items))
+                    or _catch_up["total"] > meta.get("total", 0))
                 _catch_up["unread_count"] = meta["unread_count"]
                 _catch_up["needs_action_count"] = meta[
                     "needs_action_count"]
@@ -2532,6 +2678,11 @@ def handle(request, ep, user, role, params):
                 meta["catch_up"] = _catch_up
         return ok(page, **meta)
 
+    if ep["resource"] == "attachments" and method == "GET":
+        from .gaps import attachment_download
+        return attachment_download(
+            user, role, pid,
+            download=ep["path"] != "/api/v1/attachments/{id}/")
     if kind == "detail":
         obj = None
         if model is not None:
@@ -2548,8 +2699,9 @@ def handle(request, ep, user, role, params):
             # an undecided record stays in Needs your action.
             if getattr(obj, "user_id", None) != user.pk:
                 return err(404, "not_found", "Notification not found.")
-            from .notifications import mark_notification_read
-            mark_notification_read(obj)
+            if not getattr(request, "_view_as", None):
+                from .notifications import mark_notification_read
+                mark_notification_read(obj)
             out = serialize(obj, role, user=user)
             out["unread_count"] = _unread_count(user)
             out["needs_action_count"] = _needs_action_count(user)

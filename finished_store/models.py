@@ -212,7 +212,7 @@ class WarehouseDelivery(models.Model):
         related_name='warehouse_deliveries',
         help_text='Stock record for this delivery',
     )
-    status = models.CharField(max_length=24, choices=DELIVERY_STATUS, default='pending')
+    status = models.CharField(db_index=True, max_length=24, choices=DELIVERY_STATUS, default='pending')
     received_quantity = models.PositiveIntegerField(default=0)
     shortage_qty = models.PositiveIntegerField(default=0)
     shortage_reason = models.CharField(max_length=500, blank=True)

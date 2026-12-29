@@ -191,6 +191,11 @@ def money_incoming(user_id):
 
 # ------------------------------------------------------------- bran ------
 def bran_balances():
+    from .request_cache import memo as _memo
+    return _memo(("bran_balances",), lambda: _bran_balances_impl())
+
+
+def _bran_balances_impl():
     """One bran balance per material, unit bags: total/pending/available."""
     from .custody import bran_balance
     totals = bran_balance()
@@ -214,6 +219,11 @@ def _sum_field(label, field, **flt):
 
 
 def stock_by_location():
+    from .request_cache import memo as _memo
+    return _memo(("stock_by_location",), lambda: _stock_by_location_impl())
+
+
+def _stock_by_location_impl():
     """Real stock at every location, maize/wheat separate, each row the
     one balance shape. Zero is shown as 0 -- never a dash/unknown."""
     rows = []
@@ -284,6 +294,11 @@ def stock_by_location():
 
 
 def location_totals():
+    from .request_cache import memo as _memo
+    return _memo(("location_totals",), lambda: _location_totals_impl())
+
+
+def _location_totals_impl():
     """{key: {material: row}} convenience for aggregates/hero chain."""
     out = {}
     for row in stock_by_location():

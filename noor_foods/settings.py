@@ -140,6 +140,19 @@ NOOR_ALLOW_LEGACY_SHA256 = os.getenv('NOOR_ALLOW_LEGACY_SHA256', 'False') == 'Tr
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Dashboard/home/oversight aggregate cache (2026-12-29d): per
+# user/role/view-as target, cleared by any successful write, and
+# aged out within this TTL (clamped to <=30s in code) for other
+# staff members' writes. Off under the test runner so seeded test
+# data is never masked; tests opt in with override_settings.
+import sys as _sys
+CACHES = {'default': {
+    'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+    'LOCATION': 'noor-aggregates',
+}}
+NOOR_DASHBOARD_CACHE_TTL = 0 if 'test' in _sys.argv else int(
+    os.getenv('NOOR_DASHBOARD_CACHE_TTL', '15'))
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 LOGGING = {

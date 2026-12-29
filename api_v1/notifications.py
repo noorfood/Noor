@@ -383,11 +383,15 @@ def notification_record_status(notification):
     if not spec or rid is None:
         return None
     from django.apps import apps
-    try:
-        model = apps.get_model(spec[0])
-        obj = model.objects.filter(pk=rid).first()
-    except Exception:
-        return None
+    from .request_cache import memo as _memo
+    def _fetch():
+        try:
+            model = apps.get_model(spec[0])
+            return model.objects.filter(pk=rid).first()
+        except Exception:
+            return None
+    obj = _memo(("notif_target", resource, str(rid)), _fetch,
+                copy_result=False)
     if obj is None:
         return None  # unknown target: never hide blindly
     return str(getattr(obj, "status", "") or
@@ -445,7 +449,9 @@ def needs_action_count(user_id):
     still need action, and an unread outcome needs none."""
     if user_id is None:
         return 0
-    return len(needs_action_notifications(user_id))
+    from .request_cache import memo as _memo
+    return _memo(("needs_action_count", user_id),
+                 lambda: len(needs_action_notifications(user_id)))
 
 def resolve_decided_notifications(user_id):
     """Mark waiting notifications whose record is already decided as
@@ -505,8 +511,14 @@ def unread_count(user_id):
     auth/me, custody and dashboard alike."""
     if user_id is None:
         return 0
-    resolve_decided_notifications(user_id)
-    return unread_notifications(user_id).count()
+    from .request_cache import memo as _memo, view_as_context
+    def _count():
+        # MD view-as is read-only: never mark the viewed staff
+        # member's decided notifications read on their behalf.
+        if view_as_context() is None:
+            resolve_decided_notifications(user_id)
+        return unread_notifications(user_id).count()
+    return _memo(("unread_count", user_id), _count)
 #: Call-site extra_roles may only widen to these roles per event; any other
 #: extra role is ignored so a create/issue can never broadcast to a team.
 ALLOWED_EXTRA_ROLES = {

@@ -72,7 +72,7 @@ class MoneyHandover(models.Model):
     amount=models.DecimalField(max_digits=14,decimal_places=2)
     reference=models.CharField(max_length=150,blank=True)
     note=models.CharField(max_length=500,blank=True)
-    status=models.CharField(max_length=20,choices=[('pending','Pending'),('confirmed','Confirmed'),('review','Needs review'),('returned','Returned'),('returned_confirmed','Return confirmed')],default='pending')
+    status=models.CharField(db_index=True, max_length=20,choices=[('pending','Pending'),('confirmed','Confirmed'),('review','Needs review'),('returned','Returned'),('returned_confirmed','Return confirmed')],default='pending')
     return_confirmed_qty=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
     return_confirmed_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='money_handover_return_confirmed')
     return_confirmed_at=models.DateTimeField(null=True,blank=True)
