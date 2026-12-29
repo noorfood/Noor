@@ -477,8 +477,8 @@ class EntryShortageTests(Base):
                        "shortage_reason": "2 bags torn"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
-        self.assertEqual(data["status"], "closed_with_shortage")
-        self.assertEqual(data["status_label"], "Closed with shortage")
+        self.assertEqual(data["status"], "shortage_waiting_md")
+        self.assertEqual(data["status_label"], "Shortage: waiting for MD")
         self.assertEqual(data["shortage_qty"], 2)
         self.assertTrue(data["shortage_by_name"])
         # Missing bags never added to stock: sender 10 -> 0 total

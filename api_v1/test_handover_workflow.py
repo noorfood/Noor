@@ -51,6 +51,15 @@ class HandoverWorkflowTests(TestCase):
         self.sm = make_user("sm1", "sales_manager")
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+        for channel, mat, price in (
+                ("sales_manager", "maize", "9000"),
+                ("sales_manager", "wheat", "10000"),
+                ("company", "maize", "7500"),
+                ("company", "wheat", "8000")):
+            PriceConfig.objects.create(
+                channel=channel, material_type=mat,
+                product_size="10kg", price_per_unit=Decimal(price),
+                effective_from="2026-01-01", created_by=self.md)
 
     def seed_stage2(self):
         """Opening stock for Stage 2 balance block (test fixture)."""
@@ -600,6 +609,8 @@ class HandoverWorkflowTests(TestCase):
         # Price endpoint for the form; no MD price -> clear 422.
         r = self.get("gm1", "/api/v1/direct-sales/price/?material=maize")
         self.assertEqual(r.json()["data"]["unit_price"], "7500.00")
+        PriceConfig.objects.filter(channel="company",
+                                   material_type="wheat").delete()
         r = self.post("gm1", "/api/v1/direct-sales/",
                       {"material_type": "wheat", "qty_sold": 1,
                        "amount_paid": "0", "payment_method": "cash",
@@ -655,8 +666,8 @@ class HandoverWorkflowTests(TestCase):
                        "shortage_reason": "2 bags torn"})
         self.assertEqual(r.status_code, 200, r.content)
         d = r.json()["data"]
-        self.assertEqual(d["status"], "closed_with_shortage")
-        self.assertEqual(d["status_label"], "Closed with shortage")
+        self.assertEqual(d["status"], "shortage_waiting_md")
+        self.assertEqual(d["status_label"], "Shortage: waiting for MD")
         self.assertEqual(d["return_confirmed_qty"], "8")
         self.assertEqual(d["return_short_qty"], "2")
         self.assertEqual(BagPosition.objects.get(

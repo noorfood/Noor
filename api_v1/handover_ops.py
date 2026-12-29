@@ -21,8 +21,10 @@ _log = logging.getLogger(__name__)
 
 PARTIAL_IS_FULL = "This is full, not partial."
 FULL_IS_PARTIAL = "This is partial, not full."
-SHORTAGE_STATUS = "closed_with_shortage"
-SHORTAGE_LABEL = "Closed with shortage"
+SHORTAGE_STATUS = "shortage_waiting_md"
+SHORTAGE_LABEL = "Shortage: waiting for MD"
+SHORTAGE_CLOSED_STATUS = "closed_with_shortage"
+SHORTAGE_CLOSED_LABEL = "Closed with shortage"
 
 # resource -> (model, sent field, received field, returned field|None,
 #              sender id attr, receiver id attr|None, accepted status)
@@ -357,7 +359,7 @@ def accept_goods(resource, pid, data, user, role):
                 extra_roles=("md",),
                 extra_users=(sender,) if sender else (),
                 reference=f"api:{resource}:{obj.pk}",
-                dedupe_suffix="closed_with_shortage",
+                dedupe_suffix=f"shortage_waiting_md:{obj.shortage_at.isoformat() if obj.shortage_at else obj.pk}",
                 payload={"resource": resource, "record_id": obj.pk,
                          "material": _material_of(obj),
                          "shortage_qty": obj.shortage_qty,
@@ -400,7 +402,7 @@ def reverse_acceptance(resource, pid, data, user, role):
                              "Only the General Manager reverses warehouse "
                              "deliveries.")
         if obj.status not in ("accepted", "received", "partial",
-                              SHORTAGE_STATUS):
+                              SHORTAGE_CLOSED_STATUS):
             raise E.ApiError(409, "invalid_transition",
                              f"This handover is {obj.status}; only an "
                              "accepted handover can be reversed.",
@@ -699,4 +701,189 @@ def edit_pending(resource, pid, data, user, role):
                         f"{old} -> {fields_in}")
     except Exception:
         _log.exception("edit audit failed")
+    return obj
+
+
+# ------------------------------------------------ shortage MD decision ----
+# Sarah 2026-12-29c item 3: a shortage no longer closes the record.
+# It waits for the MD ("Shortage: waiting for MD"); the MD either
+# closes it ("OK, close" -> "Closed with shortage") or sends it back
+# for correction, which reopens it for the responsible staff with the
+# shortage cleared (stock credited back) so it can be re-recorded.
+SHORTAGE_RESOURCES = {
+    "cleaning-jobs": "bag_stock.CleaningJob",
+    "production-handovers": "bag_stock.ProductionTransfer",
+    "finished-handovers": "bag_stock.FinishedHandover",
+    "sales-handovers": "bag_stock.SalesGoodsHandover",
+    "direct-sales-issues": "bag_stock.SalesGoodsHandover",
+    "warehouse-deliveries": "finished_store.WarehouseDelivery",
+    "bran-collections": "api_v1.BranCollection",
+    "bran/collections": "api_v1.BranCollection",
+}
+
+
+def record_shortage(obj, user, qty, reason=""):
+    """Stamp a shortage and park the record waiting for the MD."""
+    obj.shortage_qty = int(obj.shortage_qty or 0) + int(qty)
+    obj.shortage_reason = str(reason or "")[:500]
+    obj.shortage_by_id = user.pk
+    obj.shortage_by_name = getattr(user, "full_name", "") or ""
+    obj.shortage_at = timezone.now()
+    obj.shortage_md_decision = ""
+    obj.shortage_md_decided_by_id = None
+    obj.shortage_md_decided_by_name = ""
+    obj.shortage_md_decided_at = None
+    obj.shortage_md_decision_note = ""
+    obj.status = SHORTAGE_STATUS
+    return obj
+
+
+def _credit_shortage_back(resource, obj, qty):
+    """Undo move_shortage: the missing quantity is outstanding again,
+    back in the sender's custody (Available/Pending as before)."""
+    mat, size = _material_of(obj), _size_of(obj)
+    if resource == "cleaning-jobs":
+        credit("bag_stock.BagPosition", "bags", qty,
+               material=mat, location="cleaning")
+    elif resource == "production-handovers":
+        credit("bag_stock.BagPosition", "bags", qty,
+               material=mat, location="clean_store")
+    elif resource == "finished-handovers":
+        credit("bag_stock.FinishedProductionStock", "packs", qty,
+               officer_id=obj.sent_by_id, material=mat,
+               pack_size_kg=size)
+    elif resource in ("sales-handovers", "direct-sales-issues",
+                      "warehouse-deliveries"):
+        credit("bag_stock.FinishedStoreStock", "packs", qty,
+               material=mat, pack_size_kg=size)
+    # bran-collections: balance is derived; clearing shortage_qty
+    # restores it, nothing to credit.
+
+
+def _reopened_status(resource, obj):
+    if resource == "cleaning-jobs":
+        return "in_progress"
+    if resource == "bran-collections":
+        return "partial" if (obj.confirmed_bags or 0) > 0 else "pending_gm"
+    received = int(getattr(obj, "received_packs", 0)
+                   or getattr(obj, "received_bags", 0)
+                   or getattr(obj, "received_quantity", 0) or 0)
+    if getattr(obj, "return_confirmed_qty", None):
+        return "returned"
+    return "partial" if received > 0 else "pending"
+
+
+def shortage_decision(resource, pid, data, user, role):
+    """MD decision on a shortage_waiting_md record. Returns the object.
+
+    decision: "close" (aliases ok/ok_close/approve/closed) or
+    "return" (aliases send_back/correction/reopen), note/reason
+    required when sending back.
+    """
+    if role != "md":
+        raise E.ApiError(403, "forbidden_role",
+                         "Only the Managing Director decides shortages.")
+    label = SHORTAGE_RESOURCES.get(resource)
+    if label is None:
+        raise E.ApiError(422, "validation_failed",
+                         "This record cannot carry a shortage decision.",
+                         {"resource": ["Unknown shortage record."]})
+    raw = str(data.get("decision") or data.get("action")
+              or data.get("outcome") or "").strip().lower()
+    raw = raw.replace("-", "_").replace(" ", "_")
+    if raw in ("close", "ok", "ok_close", "approve", "approved",
+               "closed", "close_with_shortage", "confirm"):
+        decision = "close"
+    elif raw in ("return", "send_back", "correction", "reopen",
+                 "return_for_correction", "send_back_for_correction",
+                 "reject"):
+        decision = "return"
+    else:
+        raise E.ApiError(
+            422, "validation_failed", "Choose what to do with the shortage.",
+            {"decision": ["Use close (OK, close) or return "
+                          "(send back for correction)."]})
+    note = str(data.get("note") or data.get("reason")
+               or data.get("decision_note") or "").strip()
+    if decision == "return" and not note:
+        raise E.ApiError(422, "reason_required",
+                         "Write what must be corrected.",
+                         {"note": ["Write what must be corrected."]})
+    Model = _model(label)
+    with transaction.atomic():
+        obj = Model.objects.select_for_update().filter(pk=pid).first() \
+            if str(pid).isdigit() else None
+        if obj is None:
+            raise E.ApiError(404, "not_found", "Record not found.")
+        if obj.status == SHORTAGE_CLOSED_STATUS and decision == "close":
+            return obj  # idempotent
+        if obj.status != SHORTAGE_STATUS:
+            raise E.ApiError(
+                409, "invalid_transition",
+                f"This record is {obj.status}, not waiting for the MD "
+                "on a shortage.",
+                {"current_status": [obj.status]})
+        shortage_qty = int(obj.shortage_qty or 0)
+        history = list(getattr(obj, "edit_history", []) or [])
+        history.append({
+            "action": "shortage_md_decision", "decision": decision,
+            "shortage_qty": shortage_qty,
+            "shortage_reason": obj.shortage_reason,
+            "shortage_by_id": obj.shortage_by_id,
+            "shortage_by_name": obj.shortage_by_name,
+            "note": note, "by": user.pk,
+            "by_name": getattr(user, "full_name", "") or "",
+            "at": timezone.now().isoformat()})
+        if hasattr(obj, "edit_history"):
+            obj.edit_history = history
+        obj.shortage_md_decision = ("closed" if decision == "close"
+                                    else "returned")
+        obj.shortage_md_decided_by_id = user.pk
+        obj.shortage_md_decided_by_name = \
+            getattr(user, "full_name", "") or ""
+        obj.shortage_md_decided_at = timezone.now()
+        obj.shortage_md_decision_note = note[:500]
+        if decision == "close":
+            obj.status = SHORTAGE_CLOSED_STATUS
+        else:
+            _credit_shortage_back(resource, obj, shortage_qty)
+            obj.status = _reopened_status(resource, obj)
+            if obj.status == "returned":
+                obj.return_confirmed_qty = None
+                obj.return_confirmed_by_id = None
+                obj.return_confirmed_at = None
+            # Shortage cleared: responsible staff correct the record
+            # and may record a shortage again.
+            obj.shortage_qty = 0
+            obj.shortage_reason = ""
+            obj.shortage_by_id = None
+            obj.shortage_by_name = ""
+            obj.shortage_at = None
+            if resource == "cleaning-jobs":
+                obj.counts_differ = True
+        if hasattr(obj, "version"):
+            obj.version = int(getattr(obj, "version", 1) or 1) + 1
+        obj.save()
+    responsible = _user(getattr(obj, "shortage_by_id", None)) or _user(
+        getattr(obj, "sent_by_id", None)
+        or getattr(obj, "issued_by_id", None)
+        or getattr(obj, "recorded_by_id", None))
+    # After a send-back shortage_by was cleared; history kept the name.
+    if responsible is None and history:
+        responsible = _user(history[-1].get("shortage_by_id"))
+    sender = _user(getattr(obj, "sent_by_id", None)
+                   or getattr(obj, "issued_by_id", None)
+                   or getattr(obj, "recorded_by_id", None))
+    receiver = _user(getattr(obj, "recipient_id", None))
+    _notify("shortage_decided", actor=user, sender=sender,
+            receiver=responsible or receiver,
+            extra_users=tuple(x for x in (responsible, sender, receiver)
+                              if x),
+            reference=f"api:{resource}:{obj.pk}",
+            dedupe_suffix=(f"shortage_decided:{decision}:"
+                           f"{obj.shortage_md_decided_at.isoformat()}"),
+            payload={"resource": resource, "record_id": obj.pk,
+                     "decision": decision, "status": obj.status,
+                     "material": _material_of(obj),
+                     "shortage_qty": shortage_qty, "note": note})
     return obj

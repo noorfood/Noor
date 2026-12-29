@@ -242,7 +242,7 @@ class ShortageTeamStockTests(Base):
                        "missing_bags": 2, "reason": "Torn"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
-        self.assertEqual(data["status"], "closed_with_shortage")
+        self.assertEqual(data["status"], "shortage_waiting_md")
         self.assertTrue(data["shortage_confirmed"])
         self.assertEqual(data["shortage_quantity"], 2)
         self.assertEqual(data["missing_quantity"], 2)
@@ -260,7 +260,7 @@ class ShortageTeamStockTests(Base):
                        "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
-        self.assertEqual(data["status"], "closed_with_shortage")
+        self.assertEqual(data["status"], "shortage_waiting_md")
         self.assertTrue(data["shortage_confirmed"])
         self.assertEqual(data["shortage_quantity"], 3)
         self.assertEqual(data["missing_quantity"], 3)

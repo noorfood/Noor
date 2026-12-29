@@ -158,11 +158,11 @@ class GapTests(TestCase):
         job = self.get("md1", f"/api/v1/cleaning-jobs/{jid}/").json()["data"]
         # Sarah 2026-12-29: final short + shortage confirmed closes
         # as Closed with shortage, flagged to the MD.
-        self.assertEqual(job["status"], "closed_with_shortage")
+        self.assertEqual(job["status"], "shortage_waiting_md")
         self.assertTrue(job["counts_differ"])
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/close/", {"accept_difference": True})
         self.assertEqual(r.json()["data"]["status"],
-                         "closed_with_shortage")
+                         "shortage_waiting_md")
 
     # G6 thread + review
     def test_thread_and_production_review(self):

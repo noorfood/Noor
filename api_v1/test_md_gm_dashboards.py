@@ -213,7 +213,7 @@ class MdGmDashboardTests(TestCase):
                        "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         job2.refresh_from_db()
-        self.assertEqual(job2.status, "closed_with_shortage")
+        self.assertEqual(job2.status, "shortage_waiting_md")
         self.assertTrue(job2.counts_differ)
         # Close button with empty body closes a differing job.
         job3 = CleaningJob.objects.create(
@@ -227,7 +227,7 @@ class MdGmDashboardTests(TestCase):
                        "shortage_reason": "Bags missing"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["data"]["status"],
-                         "closed_with_shortage")
+                         "shortage_waiting_md")
 
     def test_staff_inventories_md_only(self):
         ProductionHolding.objects.create(officer=self.prod, material="wheat",

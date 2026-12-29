@@ -27,7 +27,7 @@ ENDPOINTS += [
 # Role widenings on existing routes (reads only; writes stay strict):
 for _ep in ENDPOINTS:
     if _ep["method"] == "GET" and _ep["path"] == "/api/v1/prices/":
-        _ep["roles"] = ["md", "gm", "sales_manager"]  # G2 price picker for SM/GM
+        _ep["roles"] = ["md", "gm", "sales_manager", "finished_store"]  # locked price picker (FG Send to SM, 2026-12-29c)
     if _ep["method"] == "GET" and _ep["path"] == "/api/v1/production-handovers/":
         _ep["roles"] = ["raw_store", "production"]  # G4 incoming list
     if _ep["method"] == "GET" and _ep["path"] in ("/api/v1/finished-handovers/",
@@ -320,7 +320,11 @@ ENDPOINTS += [
           "aggregate", "handovers-incoming", None),
     # MD-set direct-sale price (locked) for the GM direct-sale form.
     _v2("GET", "/api/v1/direct-sales/price/", "Direct sales",
-        ["gm", "md", "finished_store"], "special", "direct-sales", None),
+        ["gm", "md", "finished_store", "sales_manager"], "special", "direct-sales", None),
+    _v2("GET", "/api/v1/prices/current/", "Prices",
+        ["gm", "md", "finished_store", "sales_manager"], "special", "prices", None),
+    _v2("GET", "/api/v1/sales-handovers/price/", "Sales",
+        ["gm", "md", "finished_store", "sales_manager"], "special", "sales-handovers", None),
     # Factory reset (owner 2026-12-26): MD wipes the database for fresh
     # records; only the MD account survives. Confirm text + password.
     _v2("POST", "/api/v1/factory-reset/", "MD", ["md"], "special",
@@ -496,6 +500,24 @@ ENDPOINTS += [
     _flow("GET", "/api/v1/needs-action/", "Handovers", _ALL,
           "aggregate", "handovers-incoming", None),
 ]
+
+
+# Shortage MD decision (Sarah 2026-12-29c item 3): MD closes a
+# shortage_waiting_md record or sends it back for correction.
+for _res, _model_label in (
+        ("cleaning-jobs", "bag_stock.CleaningJob"),
+        ("production-handovers", "bag_stock.ProductionTransfer"),
+        ("finished-handovers", "bag_stock.FinishedHandover"),
+        ("sales-handovers", "bag_stock.SalesGoodsHandover"),
+        ("direct-sales-issues", "bag_stock.SalesGoodsHandover"),
+        ("warehouse-deliveries", "finished_store.WarehouseDelivery"),
+        ("bran-collections", "api_v1.BranCollection")):
+    ENDPOINTS.append(_flow(
+        "POST", f"/api/v1/{_res}/{{id}}/shortage-decision/",
+        "MD", ["md"], "action", _res, _model_label))
+ENDPOINTS.append(_flow(
+    "POST", "/api/v1/bran/collections/{id}/shortage-decision/",
+    "MD", ["md"], "action", "bran-collections", "api_v1.BranCollection"))
 
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail
 # endpoints already in the catalogue. First row wins for routing; roles are

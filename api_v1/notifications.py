@@ -66,6 +66,7 @@ __all__ = [
     "register_device", "unregister_device", "deactivate_user_devices",
     "attention_notifications", "unread_notifications", "unread_count",
     "resend_unread_push", "notification_needs_action",
+    "needs_action_notifications", "needs_action_count",
     "resolve_decided_notifications", "mark_notification_read",
     "remind_responsible",
     "mark_all_notifications_read",
@@ -117,6 +118,14 @@ MATRIX = {
     "needs_review": _e(
         ["gm"], True, "review", "Item needs review",
         "An item is waiting for review.", "review_queue"),
+    "shortage_waiting_md": _e(
+        ["md"], True, "review", "Shortage: waiting for MD",
+        "A shortage is waiting for the Managing Director.",
+        "handover_detail"),
+    "shortage_decided": _e(
+        ["receiver"], True, "review", "Shortage decided",
+        "The Managing Director decided a shortage.",
+        "handover_detail"),
     "correction_requested": _e(
         ["md", "receiver"], True, "review", "Correction requested",
         "A correction was requested and needs a decision.",
@@ -310,7 +319,7 @@ REVIEWER_DECISION_EVENTS = frozenset({
     "credit_override_requested", "credit_blocked", "merge_suggestion",
     "warehouse_waiting_verification", "bran_confirm_needed",
     "damaged_decision_needed", "discrepancy",
-    "cleaning_count_difference",
+    "cleaning_count_difference", "shortage_waiting_md",
 })
 #: accounts.User.role values that may review/decide the events above.
 _REVIEWER_ROLES = ("md", "manager")
@@ -328,6 +337,7 @@ WAITING_KINDS = frozenset({
     "damaged_decision_needed", "discrepancy", "merge_suggestion",
     "cleaning_count_difference", "cleaning_return_waiting",
     "returns_waiting", "ageing_reminder", "ageing_escalation",
+    "shortage_waiting_md",
 })
 # resource -> (model, undecided statuses). Anything else = decided.
 _UNDECIDED = {
@@ -336,15 +346,15 @@ _UNDECIDED = {
     "corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
     "record-corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
     "record_correction": ("api_v1.RecordCorrection", {"pending", "approved"}),
-    "production-handovers": ("bag_stock.ProductionTransfer", {"pending", "partial", "disputed"}),
-    "finished-handovers": ("bag_stock.FinishedHandover", {"pending", "partial", "disputed"}),
-    "sales-handovers": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed"}),
-    "direct-sales-issues": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed"}),
-    "warehouse-deliveries": ("finished_store.WarehouseDelivery", {"pending"}),
-    "bran-collections": ("api_v1.BranCollection", {"pending_gm", "pending"}),
-    "bran_collection": ("api_v1.BranCollection", {"pending_gm", "pending"}),
+    "production-handovers": ("bag_stock.ProductionTransfer", {"pending", "partial", "disputed", "shortage_waiting_md"}),
+    "finished-handovers": ("bag_stock.FinishedHandover", {"pending", "partial", "disputed", "shortage_waiting_md"}),
+    "sales-handovers": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed", "shortage_waiting_md"}),
+    "direct-sales-issues": ("bag_stock.SalesGoodsHandover", {"pending", "partial", "disputed", "shortage_waiting_md"}),
+    "warehouse-deliveries": ("finished_store.WarehouseDelivery", {"pending", "partial", "shortage_waiting_md"}),
+    "bran-collections": ("api_v1.BranCollection", {"pending_gm", "pending", "partial", "shortage_waiting_md"}),
+    "bran_collection": ("api_v1.BranCollection", {"pending_gm", "pending", "partial", "shortage_waiting_md"}),
     "stock-adjustments": ("api_v1.ApiRecord", {"pending"}),
-    "cleaning-jobs": ("bag_stock.CleaningJob", {"in_progress", "pending", "received"}),
+    "cleaning-jobs": ("bag_stock.CleaningJob", {"in_progress", "pending", "received", "needs_review", "shortage_waiting_md"}),
     "milling-records": ("bag_stock.MillingRecord", {"needs_review"}),
     "packaging-records": ("bag_stock.PackagingRecord", {"needs_review"}),
     # Direct sales are Completed on save: no status is undecided.
@@ -384,16 +394,58 @@ def notification_record_status(notification):
                getattr(obj, "review_status", "") or "")
 
 def notification_needs_action(notification):
-    """True only while the underlying record still awaits a decision.
-    Reading a notification never changes this; deciding the record does."""
+    """True only while the underlying record still awaits a decision
+    from this notification's recipient. Reading a notification never
+    changes this; deciding the record does (Sarah 2026-12-29c 15/20)."""
     if notification.kind not in WAITING_KINDS:
         return False
-    resource, _rid = _record_ref(notification)
+    resource, rid = _record_ref(notification)
     spec = _UNDECIDED.get(resource)
     status = notification_record_status(notification)
     if status is None:
         return True  # unknown target: keep visible, never hide blindly
+    payload = notification.payload or {}
+    # A shortage notification waits only while the record itself is
+    # shortage_waiting_md; MD close/send-back both decide it, even
+    # though a sent-back record is pending again for its owner.
+    if notification.kind == "shortage_waiting_md" or \
+            payload.get("status") == "shortage_waiting_md":
+        return status == "shortage_waiting_md"
+    if notification.kind == "cleaning_count_difference":
+        return status in ("in_progress", "needs_review", "pending",
+                          "received")
+    if resource == "money-handovers" and status in ("pending", "review"):
+        # Part-confirmed money: the receiver has acted on this send;
+        # the shortfall stays owing on the sender and needs action
+        # again only when additional money is sent (new handover).
+        try:
+            from django.apps import apps as _apps
+            from django.db.models import Sum as _Sum
+            _H = _apps.get_model("commerce.MoneyHandover")
+            _obj = _H.objects.filter(pk=rid).first()
+            if _obj is not None:
+                _rec = _obj.receipts.exclude(
+                    corrections__status="approved").aggregate(
+                    t=_Sum("amount"))["t"] or 0
+                if _rec and _rec < _obj.amount:
+                    return False
+        except Exception:
+            pass
     return status in spec[1]
+
+
+def needs_action_notifications(user_id):
+    """Attention notifications whose record still awaits this user."""
+    return [n for n in attention_notifications(user_id)[:500]
+            if notification_needs_action(n)]
+
+
+def needs_action_count(user_id):
+    """Undecided count, separate from unread_count: a read item can
+    still need action, and an unread outcome needs none."""
+    if user_id is None:
+        return 0
+    return len(needs_action_notifications(user_id))
 
 def resolve_decided_notifications(user_id):
     """Mark waiting notifications whose record is already decided as
@@ -459,6 +511,7 @@ def unread_count(user_id):
 #: extra role is ignored so a create/issue can never broadcast to a team.
 ALLOWED_EXTRA_ROLES = {
     "needs_review": {"gm", "md"},
+    "shortage_waiting_md": {"md"},
     "bran_event": {"gm", "md"},
     "warehouse_waiting_verification": {"gm"},
     "expense_approval_needed": {"md"},

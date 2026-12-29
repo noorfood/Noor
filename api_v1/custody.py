@@ -123,7 +123,8 @@ def bran_balance(material=None):
         # Shortage-closed bran is missing for good: it never returns
         # to the balance (Sarah 2026-12-29).
         shortage = BranCollection.objects.filter(
-            material=mat, status="closed_with_shortage").aggregate(
+            material=mat, status__in=("closed_with_shortage",
+                                             "shortage_waiting_md")).aggregate(
             n=Sum("shortage_qty"))["n"] or 0
         out[mat] = received - sold + opening - shortage
     return out
@@ -176,7 +177,7 @@ def _bran_out(c, user=None, role=None):
             "shortage_qty": c.shortage_qty,
             "shortage_confirmed": bool(
                 (c.shortage_qty or 0) > 0
-                or c.status == "closed_with_shortage"),
+                or c.status in ("closed_with_shortage", "shortage_waiting_md")),
             "shortage_quantity": c.shortage_qty or 0,
             "missing_quantity": c.shortage_qty or 0,
             "shortage_reason": c.shortage_reason,
@@ -376,7 +377,7 @@ def bran_collections(request, ep, user, role, data, pid):
                 c.shortage_by_id = user.pk
                 c.shortage_by_name = getattr(user, "full_name", "") or ""
                 c.shortage_at = timezone.now()
-                c.status = "closed_with_shortage"
+                c.status = "shortage_waiting_md"
             elif c.confirmed_bags >= c.bags:
                 c.status = "confirmed"
             else:
@@ -399,8 +400,8 @@ def bran_collections(request, ep, user, role, data, pid):
                 extra_users=(recorder,) if recorder else (),
                 
                 reference=f"api:bran_collection:{c.pk}",
-                dedupe_suffix=("closed_with_shortage"
-                               if c.status == "closed_with_shortage"
+                dedupe_suffix=(f"shortage_waiting_md:{c.shortage_at.isoformat() if c.shortage_at else c.pk}"
+                               if c.status == "shortage_waiting_md"
                                else "confirmed_over" if over
                                else f"confirmed:{c.confirmed_bags}"),
                 payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
@@ -412,24 +413,25 @@ def bran_collections(request, ep, user, role, data, pid):
                     dedupe_suffix="over_balance",
                     payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                              "bran_balance_before": balance_before})
-        if c.status == "closed_with_shortage":
+        if c.status == "shortage_waiting_md":
             _notify("needs_review", actor=user, sender=recorder,
                     receiver=recorder, extra_roles=("md",),
                     reference=f"api:bran_collection:{c.pk}",
-                    dedupe_suffix="closed_with_shortage",
+                    dedupe_suffix=f"shortage_waiting_md:{c.shortage_at.isoformat() if c.shortage_at else c.pk}",
                     payload={"resource": "bran-collections",
                              "record_id": c.pk, "material": c.material,
                              "shortage_qty": c.shortage_qty,
                              "shortage_reason": c.shortage_reason,
                              "responsible": c.shortage_by_name,
-                             "status": "closed_with_shortage",
-                             "status_label": "Closed with shortage"})
+                             "status": "shortage_waiting_md",
+                             "status_label": "Shortage: waiting for MD",
+                             "action_label": "Review"})
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
         from .balances import bran_balances as _brows
         out["balances"] = list(_brows().values())
         out["flagged_for_md"] = bool(
-            over or c.status == "closed_with_shortage")
+            over or c.status in ("closed_with_shortage", "shortage_waiting_md"))
         return ok(out)
     if path in ("/api/v1/bran/collections/{id}/edit/",
                 "/api/v1/bran/collections/{id}/",
@@ -619,6 +621,28 @@ def commission_retained_total(user, role):
     # Owner 2026-12-25: commission is sales-manager/team only. Direct
     # sales (GM) have no commission.
     return Decimal("0")
+
+
+def commission_by_material(user, role=None):
+    """Retained commission split maize/wheat (Sarah 2026-12-29c 11).
+    Own reported sales + team results, each by its own material;
+    the pair sums to commission_retained_total."""
+    out = {m: Decimal("0") for m in MATERIALS}
+    role = role or A.role_of(user)
+    if role != "sales_manager":
+        return out
+    Sale = _model("commerce.ReportedSale")
+    for m in MATERIALS:
+        out[m] += dec(Sale.objects.filter(
+            recorded_by_id=user.pk, material=m).aggregate(
+            n=Sum("commission_amount"))["n"], Decimal("0"))
+    Result = _model("sales.SalesResult")
+    for m in MATERIALS:
+        out[m] += dec(Result.objects.filter(
+            recorded_by_id=user.pk, material_type=m,
+            is_corrected=False).aggregate(
+            n=Sum("commission_amount"))["n"], Decimal("0"))
+    return out
 
 
 # ------------------------------------------- MD / GM money dashboards ----
@@ -917,13 +941,18 @@ def sm_balances(sm):
     rows.append(_balance("money_in_hand", "Company Money", None, "naira",
                          money_in_hand(sm, "sales_manager"),
                          pending=_mp(sm.pk)))
+    _comm = commission_by_material(sm, "sales_manager")
+    for mat in MATERIALS:
+        rows.append(_balance(f"commission_{mat}",
+                             f"Commission {mat.title()}", mat, "naira",
+                             _comm[mat]))
     rows.append(_balance("commission_retained", "Commission", None,
                          "naira",
                          commission_retained_total(sm, "sales_manager")))
     return rows
 
 
-def custody_history(target, limit=50, role_override=None):
+def custody_history(target, limit=500, role_override=None):
     """Real records performed by/for this staff, newest first.
 
     Each row carries resource + record_id so the app can open the full
@@ -952,6 +981,17 @@ def custody_history(target, limit=50, role_override=None):
                       if (on or when) else None,
                       "created_at": when.isoformat() if when else None,
                       "_sort": when})
+        from .serializers import receipt_number_for as _rnf
+        items[-1].update({
+            "receipt_number": _rnf(resource, record_id),
+            "staff_name": getattr(target, "full_name", "") or "",
+            "action_label": label,
+            "amount": (num(qty) if unit == "naira" else None),
+            "target_resource": resource,
+            "target_record_id": record_id,
+            "target_route": (f"/api/v1/{resource}/{record_id}/"
+                             if resource and record_id else None),
+        })
 
     def mat(m):
         return (m or "").title()
@@ -965,7 +1005,7 @@ def custody_history(target, limit=50, role_override=None):
         direct_qs = Direct.objects.exclude(status="rejected")
         if role == "gm":
             direct_qs = direct_qs.filter(recorded_by_id=target.pk)
-        for s_ in direct_qs[:50]:
+        for s_ in direct_qs[:500]:
             add("direct_sale_money", f"Direct {mat(s_.material_type)}",
                 s_.material_type, s_.expected_company_amount, "naira",
                 f"direct_sale:{s_.pk}", s_.created_at, s_.date,
@@ -988,7 +1028,7 @@ def custody_history(target, limit=50, role_override=None):
                     record_id=s_.pk)
         if role == "md":
             Reported = _model("commerce.ReportedSale")
-            for r in Reported.objects.all()[:50]:
+            for r in Reported.objects.all().order_by("-created_at")[:500]:
                 add("manager_sale_money", f"Manager {mat(r.material)}",
                     r.material, r.expected_company_amount, "naira",
                     f"reported_sale:{r.pk}", r.created_at, r.date,
@@ -1002,7 +1042,7 @@ def custody_history(target, limit=50, role_override=None):
                     direction="in", resource="reported-sales",
                     record_id=r.pk, payment_method=r.payment_method or None)
             TeamResult = _model("sales.SalesResult")
-            for r in TeamResult.objects.filter(is_corrected=False)[:50]:
+            for r in TeamResult.objects.filter(is_corrected=False).order_by("-created_at")[:500]:
                 add("manager_sale_money", f"Manager {mat(r.material_type)}",
                     r.material_type, r.net_due_to_company, "naira",
                     f"team_sale:{r.pk}", r.created_at, r.date,
@@ -1014,11 +1054,11 @@ def custody_history(target, limit=50, role_override=None):
                     balance_key=f"total_sales_{r.material_type}",
                     direction="in", resource="team-sales", record_id=r.pk)
             Goods = _model("bag_stock.SalesGoodsHandover")
-            for h in Goods.objects.filter(status__in=("received", "resolved")).select_related("recipient")[:50]:
+            for h in Goods.objects.filter(status__in=("received", "resolved")).select_related("recipient")[:500]:
                 recip_role = A.role_of(h.recipient)
                 if recip_role not in ("sales_manager", "gm"):
                     continue
-                value = h.packs * _expected_pack_value(
+                value = h.received_packs * _expected_pack_value(
                     recip_role, h.material, h.pack_size_kg)
                 add("expected_goods", f"Expected {mat(h.material)}",
                     h.material, value, "naira",
@@ -1026,9 +1066,82 @@ def custody_history(target, limit=50, role_override=None):
                     balance_key=f"expected_goods_{h.material}",
                     direction="in", resource="sales-handovers",
                     record_id=h.pk)
+        if role == "md":
+            # Money actually received by MD + expected-goods sold out,
+            # so MD history reconciles like other roles (29c 16).
+            ReceiptM = _model("commerce.MoneyHandoverReceipt")
+            for r in ReceiptM.objects.filter(
+                    actor_id=target.pk).exclude(
+                    corrections__status="approved").order_by(
+                    "-created_at")[:500]:
+                add("money_received_md", "Money Received", None,
+                    r.amount, "naira",
+                    f"money_handover:{r.handover_id}", r.created_at,
+                    None, balance_key="money_received",
+                    direction="in", resource="money-handovers",
+                    record_id=r.handover_id)
+            for r in Reported.objects.all().order_by("-created_at")[:500]:
+                add("expected_goods_sold", f"Expected {mat(r.material)}",
+                    r.material, r.expected_company_amount, "naira",
+                    f"reported_sale:{r.pk}", r.created_at, r.date,
+                    balance_key=f"expected_goods_{r.material}",
+                    direction="out", resource="reported-sales",
+                    record_id=r.pk)
+            for s_ in direct_qs.order_by("-created_at")[:500]:
+                add("expected_goods_sold",
+                    f"Expected {mat(s_.material_type)}",
+                    s_.material_type, s_.expected_company_amount,
+                    "naira", f"direct_sale:{s_.pk}", s_.created_at,
+                    s_.date,
+                    balance_key=f"expected_goods_{s_.material_type}",
+                    direction="out", resource="direct-sales",
+                    record_id=s_.pk)
+            _GoodsH = _model("bag_stock.SalesGoodsHandover")
+            for h in _GoodsH.objects.filter(
+                    received_packs__gt=0).order_by("-created_at")[:500]:
+                add("goods_to_sales", f"Packs {mat(h.material)}",
+                    h.material, h.received_packs, "packs",
+                    f"sales_handover:{h.pk}", h.created_at, h.date,
+                    balance_key="packs_in_hand", direction="in",
+                    resource="sales-handovers", record_id=h.pk)
+                add("goods_from_finished", f"Packs {mat(h.material)}",
+                    h.material, h.received_packs, "packs",
+                    f"sales_handover:{h.pk}", h.created_at, h.date,
+                    balance_key="finished_store_packs",
+                    direction="out", resource="sales-handovers",
+                    record_id=h.pk)
+            _Job = _model("bag_stock.CleaningJob")
+            for j in _Job.objects.all().order_by("-created_at")[:500]:
+                add("cleaning_sent", f"Cleaning {mat(j.material)}",
+                    j.material, j.issued_bags, "bags",
+                    f"cleaning_job:{j.pk}", j.created_at, j.date,
+                    balance_key="cleaning_bags", direction="in",
+                    resource="cleaning-jobs", record_id=j.pk)
+            _Raw = _model("procurement.RawMaterialReceipt")
+            for r in _Raw.objects.all().order_by("-created_at")[:500]:
+                add("raw_receipt", f"Raw {mat(r.material_type)}",
+                    r.material_type, r.num_bags, "bags",
+                    f"raw_receipt:{r.pk}", r.created_at, r.date,
+                    balance_key="raw_store_bags", direction="in",
+                    resource="raw-receipts", record_id=r.pk)
+            _Transfer = _model("bag_stock.ProductionTransfer")
+            for h in _Transfer.objects.filter(
+                    received_bags__gt=0).order_by("-created_at")[:500]:
+                add("production_received", f"Clean {mat(h.material)}",
+                    h.material, h.received_bags, "bags",
+                    f"production_handover:{h.pk}", h.created_at,
+                    h.date, balance_key="production_bags",
+                    direction="in", resource="production-handovers",
+                    record_id=h.pk)
+                add("clean_sent", f"Clean {mat(h.material)}",
+                    h.material, h.received_bags, "bags",
+                    f"production_handover:{h.pk}", h.created_at,
+                    h.date, balance_key="clean_store_bags",
+                    direction="out", resource="production-handovers",
+                    record_id=h.pk)
         if role == "gm":
             Goods = _model("bag_stock.SalesGoodsHandover")
-            for h in Goods.objects.filter(recipient_id=target.pk, status__in=("received", "resolved"))[:50]:
+            for h in Goods.objects.filter(recipient_id=target.pk, status__in=("received", "resolved"))[:500]:
                 add("goods_collected", f"Goods {mat(h.material)}",
                     h.material, h.packs, "packs",
                     f"sales_handover:{h.pk}", h.created_at, h.date,
@@ -1041,7 +1154,7 @@ def custody_history(target, limit=50, role_override=None):
             for r in Receipt.objects.filter(
                     actor_id=target.pk,
                     handover__route="sales_to_gm").select_related(
-                    "handover")[:50]:
+                    "handover").order_by("-created_at")[:500]:
                 mix = {m: _agg(Sale.objects.filter(
                     recorded_by_id=r.handover.sender_id, material=m),
                     "expected_company_amount") for m in MATERIALS}
@@ -1064,7 +1177,7 @@ def custody_history(target, limit=50, role_override=None):
                 handover__route="gm_to_md"), "amount")
             for h in Handover.objects.filter(
                     sender_id=target.pk, route="gm_to_md",
-                    status="confirmed")[:50]:
+                    status="confirmed").order_by("-created_at")[:500]:
                 # Manager share of this send, split by received mix.
                 share_of_pool = (manager_sent / sent_total
                                  if sent_total > 0 else Decimal("0"))
@@ -1086,13 +1199,13 @@ def custody_history(target, limit=50, role_override=None):
 
     # Raw store history: receipts in, cleaning out/in (Stage 2).
     Receipt = _model("procurement.RawMaterialReceipt")
-    for r in Receipt.objects.filter(received_by_id=target.pk)[:50]:
+    for r in Receipt.objects.filter(received_by_id=target.pk).order_by("-created_at")[:500]:
         add("raw_receipt", f"Raw {mat(r.material_type)}", r.material_type,
             r.num_bags, "bags", f"raw_receipt:{r.pk}", r.created_at, r.date,
             balance_key="raw_store_bags", direction="in",
             resource="raw-receipts", record_id=r.pk)
     Job = _model("bag_stock.CleaningJob")
-    for j in Job.objects.filter(issued_by_id=target.pk)[:50]:
+    for j in Job.objects.filter(issued_by_id=target.pk).order_by("-created_at")[:500]:
         add("cleaning_sent", f"Cleaning {mat(j.material)}", j.material,
             j.issued_bags, "bags", f"cleaning_job:{j.pk}", j.created_at,
             j.date, balance_key="cleaning_bags", direction="in",
@@ -1102,7 +1215,7 @@ def custody_history(target, limit=50, role_override=None):
             j.date, balance_key="raw_store_bags", direction="out",
             resource="cleaning-jobs", record_id=j.pk)
     CReturn = _model("bag_stock.CleaningReturn")
-    for r in CReturn.objects.filter(received_by_id=target.pk)[:50]:
+    for r in CReturn.objects.filter(received_by_id=target.pk).order_by("-created_at")[:500]:
         add("cleaning_return", f"Clean {mat(r.job.material)}",
             r.job.material, r.clean_bags, "bags",
             f"cleaning_return:{r.pk}", r.created_at, r.date,
@@ -1117,7 +1230,7 @@ def custody_history(target, limit=50, role_override=None):
     for m in Movement.objects.filter(recorded_by_id=target.pk).exclude(
             kind__in=("receipt", "cleaning_issue", "cleaning_input",
                       "cleaning_output", "milling_input",
-                      "production_accepted"))[:50]:
+                      "production_accepted"))[:500]:
         add("bag_movement", f"Bags {mat(m.material)}", m.material, m.bags,
             "bags", f"bag_movement:{m.pk}", m.created_at, m.occurred_on,
             balance_key=("clean_bags_in_hand" if m.to_location == "production"
@@ -1127,7 +1240,7 @@ def custody_history(target, limit=50, role_override=None):
             resource="bag-movements", record_id=m.pk)
     Event = _model("bag_stock.FinishedStockEvent")
     for e in Event.objects.filter(recorded_by_id=target.pk).exclude(
-            kind__in=("packaged", "sent", "received", "returned"))[:50]:
+            kind__in=("packaged", "sent", "received", "returned"))[:500]:
         add("finished_event", f"Packs {mat(e.material)}", e.material, e.packs,
             "packs", f"finished_event:{e.pk}", e.created_at, e.occurred_on,
             balance_key=("finished_store_packs" if e.kind == "received"
@@ -1135,7 +1248,7 @@ def custody_history(target, limit=50, role_override=None):
             direction="out" if e.kind == "sent" else "in",
             resource="finished-events", record_id=e.pk)
     Milling = _model("bag_stock.MillingRecord")
-    for r in Milling.objects.filter(officer_id=target.pk)[:50]:
+    for r in Milling.objects.filter(officer_id=target.pk).order_by("-created_at")[:500]:
         add("milling", f"Milling {mat(r.material)}", r.material, r.powder_kg,
             "kg", f"milling_record:{r.pk}", r.created_at, r.date,
             balance_key="milled_flour", direction="in",
@@ -1145,7 +1258,7 @@ def custody_history(target, limit=50, role_override=None):
             balance_key="clean_bags_in_hand", direction="out",
             resource="milling-records", record_id=r.pk)
     Packaging = _model("bag_stock.PackagingRecord")
-    for r in Packaging.objects.filter(officer_id=target.pk)[:50]:
+    for r in Packaging.objects.filter(officer_id=target.pk).order_by("-created_at")[:500]:
         add("packaging", f"Packaging {mat(r.material)}", r.material, r.packs,
             "packs", f"packaging_record:{r.pk}", r.created_at, r.date,
             balance_key="packs_in_hand", direction="in",
@@ -1157,34 +1270,34 @@ def custody_history(target, limit=50, role_override=None):
                 direction="out", resource="packaging-records", record_id=r.pk)
     # Handovers performed by / for this staff.
     Transfer = _model("bag_stock.ProductionTransfer")
-    for h in Transfer.objects.filter(sent_by_id=target.pk, status="accepted")[:50]:
+    for h in Transfer.objects.filter(sent_by_id=target.pk, status="accepted").order_by("-created_at")[:500]:
         add("production_handover_sent", f"Clean {mat(h.material)}", h.material,
             h.bags, "bags", f"production_handover:{h.pk}", h.created_at,
             h.date, balance_key="clean_store_bags", direction="out",
             resource="production-handovers", record_id=h.pk)
-    for h in Transfer.objects.filter(recipient_id=target.pk, status="accepted")[:50]:
+    for h in Transfer.objects.filter(recipient_id=target.pk, status="accepted").order_by("-created_at")[:500]:
         add("production_handover_received", f"Clean {mat(h.material)}",
             h.material, h.bags, "bags", f"production_handover:{h.pk}",
             h.created_at, h.date, balance_key="clean_bags_in_hand",
             direction="in", resource="production-handovers", record_id=h.pk)
     FinishedH = _model("bag_stock.FinishedHandover")
-    for h in FinishedH.objects.filter(sent_by_id=target.pk, received_packs__gt=0)[:50]:
+    for h in FinishedH.objects.filter(sent_by_id=target.pk, received_packs__gt=0).order_by("-created_at")[:500]:
         add("finished_handover_sent", f"Packs {mat(h.material)}", h.material,
-            h.packs, "packs", f"finished_handover:{h.pk}", h.created_at,
+            h.received_packs, "packs", f"finished_handover:{h.pk}", h.created_at,
             h.date, balance_key="packs_in_hand", direction="out",
             resource="finished-handovers", record_id=h.pk)
-    for h in FinishedH.objects.filter(recipient_id=target.pk, received_packs__gt=0)[:50]:
+    for h in FinishedH.objects.filter(recipient_id=target.pk, received_packs__gt=0).order_by("-created_at")[:500]:
         add("finished_handover_received", f"Packs {mat(h.material)}",
-            h.material, h.packs, "packs", f"finished_handover:{h.pk}",
+            h.material, h.received_packs, "packs", f"finished_handover:{h.pk}",
             h.created_at, h.date, balance_key="finished_store_packs",
             direction="in", resource="finished-handovers", record_id=h.pk)
     Goods = _model("bag_stock.SalesGoodsHandover")
-    for h in Goods.objects.filter(sent_by_id=target.pk, status__in=("received", "resolved"))[:50]:
+    for h in Goods.objects.filter(sent_by_id=target.pk, status__in=("received", "resolved"))[:500]:
         add("goods_sent", f"Packs {mat(h.material)}", h.material, h.packs,
             "packs", f"sales_handover:{h.pk}", h.created_at, h.date,
             balance_key="finished_store_packs", direction="out",
             resource="sales-handovers", record_id=h.pk)
-    for h in Goods.objects.filter(recipient_id=target.pk, status__in=("received", "resolved"))[:50]:
+    for h in Goods.objects.filter(recipient_id=target.pk, status__in=("received", "resolved"))[:500]:
         add("goods_collected", f"Goods {mat(h.material)}", h.material,
             h.packs, "packs", f"sales_handover:{h.pk}", h.created_at, h.date,
             balance_key="packs_in_hand", direction="in",
@@ -1193,26 +1306,26 @@ def custody_history(target, limit=50, role_override=None):
     _bran_history = [] if A.role_of(target) == "production" else None
     BranReceipt = _model("production.BranReceipt")
     for r in ([] if _bran_history is not None else
-              BranReceipt.objects.filter(received_by_id=target.pk)[:50]):
+              BranReceipt.objects.filter(received_by_id=target.pk).order_by("-created_at")[:500]):
         add("bran_receipt", f"Bran {mat(r.material_type)}", r.material_type,
             r.qty_sacks, "bags", f"bran_receipt:{r.pk}", r.created_at, r.date,
             balance_key="bran_bags", direction="in",
             resource="bran-receipts", record_id=r.pk)
     BrandSale = _model("production.BrandSale")
     for r in ([] if _bran_history is not None else
-              BrandSale.objects.filter(recorded_by_id=target.pk)[:50]):
+              BrandSale.objects.filter(recorded_by_id=target.pk).order_by("-created_at")[:500]):
         add("bran_sale", f"Bran {mat(r.material_type)}", r.material_type,
             r.qty_sacks, "bags", f"bran_sale:{r.pk}", r.created_at, r.date,
             balance_key="bran_bags", direction="out",
             resource="bran-sales", record_id=r.pk)
     for c in ([] if _bran_history is not None else
-              BranCollection.objects.filter(recorded_by_id=target.pk, status="confirmed")[:50]):
+              BranCollection.objects.filter(recorded_by_id=target.pk, status="confirmed").order_by("-created_at")[:500]):
         add("bran_collection", f"Bran {mat(c.material)}", c.material, c.bags,
             "bags", f"bran_collection:{c.pk}", c.created_at, None,
             balance_key="bran_bags", direction="out",
             resource="bran-collections", record_id=c.pk)
     Direct = _model("sales.DirectSalePayment")
-    for s_ in Direct.objects.filter(recorded_by_id=target.pk)[:50]:
+    for s_ in Direct.objects.filter(recorded_by_id=target.pk).order_by("-created_at")[:500]:
         add("direct_sale", f"Direct {mat(s_.material_type)}", s_.material_type,
             s_.qty_sold, "packs", f"direct_sale:{s_.pk}", s_.created_at,
             s_.date, balance_key="packs_in_hand", direction="out",
@@ -1223,7 +1336,7 @@ def custody_history(target, limit=50, role_override=None):
             direction="in", resource="direct-sales", record_id=s_.pk,
                 payment_method=("cash" if s_.amount_received_cash and not s_.amount_received_transfer else "transfer" if s_.amount_received_transfer and not s_.amount_received_cash else "mixed" if s_.amount_received_cash and s_.amount_received_transfer else None))
     Reported = _model("commerce.ReportedSale")
-    for r in Reported.objects.filter(recorded_by_id=target.pk)[:50]:
+    for r in Reported.objects.filter(recorded_by_id=target.pk).order_by("-created_at")[:500]:
         add("sale_expected", f"Sale {mat(r.material)}", r.material,
             r.expected_company_amount, "naira", f"reported_sale:{r.pk}",
             r.created_at, r.date, balance_key="money_in_hand", direction="in",
@@ -1236,12 +1349,34 @@ def custody_history(target, limit=50, role_override=None):
         if r.commission_amount:
             add("commission_retained", "Commission", r.material,
                 r.commission_amount, "naira", f"reported_sale:{r.pk}",
-                r.created_at, r.date, balance_key="commission_retained",
+                r.created_at, r.date,
+                balance_key=f"commission_{r.material}",
                 direction="in", resource="reported-sales", record_id=r.pk)
+    # SM packs movement completeness (2026-12-29c 9): own sales and
+    # distributions to team members take packs out of the SM's hand;
+    # team returns (below) bring them back.
+    if role == "sales_manager":
+        for r in Reported.objects.filter(
+                recorded_by_id=target.pk).order_by("-created_at")[:500]:
+            _sold_packs = getattr(r, "packs", None) or 0
+            if _sold_packs:
+                add("sale_packs_out", f"Packs {mat(r.material)}",
+                    r.material, _sold_packs, "packs",
+                    f"reported_sale:{r.pk}", r.created_at, r.date,
+                    balance_key="packs_in_hand", direction="out",
+                    resource="reported-sales", record_id=r.pk)
+        Distribution = _model("sales.SalesDistributionRecord")
+        for d in Distribution.objects.filter(
+                recorded_by_id=target.pk).order_by("-created_at")[:500]:
+            add("distribution_out", f"Packs {mat(d.material_type)}",
+                d.material_type, d.qty_given, "packs",
+                f"distribution:{d.pk}", d.created_at, d.date,
+                balance_key="packs_in_hand", direction="out",
+                resource="distributions", record_id=d.pk)
     # Team sales: company due accumulates to the SM (2026-12-27).
     TeamResult = _model("sales.SalesResult")
     for r in TeamResult.objects.filter(
-            recorded_by_id=target.pk, is_corrected=False)[:50]:
+            recorded_by_id=target.pk, is_corrected=False).order_by("-created_at")[:500]:
         add("team_sale_expected", f"Sold {mat(r.material_type)}",
             r.material_type, r.net_due_to_company, "naira",
             f"team_sale:{r.pk}", r.created_at, r.date,
@@ -1254,7 +1389,8 @@ def custody_history(target, limit=50, role_override=None):
         if r.commission_amount:
             add("commission_retained", "Commission", r.material_type,
                 r.commission_amount, "naira", f"team_sale:{r.pk}",
-                r.created_at, r.date, balance_key="commission_retained",
+                r.created_at, r.date,
+                balance_key=f"commission_{r.material_type}",
                 direction="in", resource="team-sales", record_id=r.pk)
         if r.qty_returned:
             add("team_returned", f"Packs {mat(r.material_type)}",
@@ -1267,7 +1403,7 @@ def custody_history(target, limit=50, role_override=None):
         GoodsH = _model("bag_stock.SalesGoodsHandover")
         for h in GoodsH.objects.filter(
                 recipient_id=target.pk,
-                status__in=("received", "resolved"))[:50]:
+                status__in=("received", "resolved"))[:500]:
             value = h.packs * _expected_pack_value(
                 "sales_manager", h.material, h.pack_size_kg)
             add("expected_goods", f"Expected {mat(h.material)}",
@@ -1277,13 +1413,13 @@ def custody_history(target, limit=50, role_override=None):
                 direction="in", resource="sales-handovers",
                 record_id=h.pk)
     Handover = _model("commerce.MoneyHandover")
-    for h in Handover.objects.filter(sender_id=target.pk, status="confirmed")[:50]:
+    for h in Handover.objects.filter(sender_id=target.pk, status="confirmed").order_by("-created_at")[:500]:
         add("money_sent", "Money Sent", None, h.amount, "naira",
             f"money_handover:{h.pk}", h.created_at, h.date,
             balance_key="money_in_hand", direction="out",
             resource="money-handovers", record_id=h.pk,
             payment_method=h.method)
-    for h in Handover.objects.filter(recipient_id=target.pk, status="confirmed")[:50]:
+    for h in Handover.objects.filter(recipient_id=target.pk, status="confirmed").order_by("-created_at")[:500]:
         add("money_received", "Money Received", None, h.amount, "naira",
             f"money_handover:{h.pk}", h.created_at, h.date,
             balance_key="money_in_hand", direction="in",
@@ -1557,11 +1693,51 @@ def custody_payload(target, role_override=None):
         _roles = _eff_roles(target)
     except Exception:
         _roles = [role] if role else []
+    _comm = commission_by_material(target, role)
+    totals.update({
+        "commission_by_material": {
+            m: money_str(_comm[m]) for m in MATERIALS},
+        "commission_maize": money_str(_comm.get("maize", 0)),
+        "commission_wheat": money_str(_comm.get("wheat", 0)),
+        "commission_total": money_str(sum(_comm.values())),
+        "packs_total": totals.get("total_packs"),
+        "packs_maize": (totals.get("packs_by_material") or {}).get("maize"),
+        "packs_wheat": (totals.get("packs_by_material") or {}).get("wheat"),
+    })
+    try:
+        from .notifications import needs_action_count as _nac
+        _needs = _nac(target.pk)
+    except Exception:
+        _needs = 0
+    _stock_balances = []
+    if role == "md":
+        try:
+            from .balances import location_totals as _lt
+            _loc2 = _lt()
+            for _key in ("raw_store_bags", "clean_store_bags",
+                         "cleaning_bags", "production_bags",
+                         "finished_store_packs", "sales_packs",
+                         "bran_bags"):
+                for _mat in MATERIALS:
+                    _row = (_loc2.get(_key) or {}).get(_mat)
+                    if _row:
+                        _stock_balances.append(dict(_row))
+            for _mat in MATERIALS:
+                _row = (_loc2.get("sales_packs") or {}).get(_mat)
+                if _row:
+                    _alias = dict(_row)
+                    _alias["key"] = "packs_in_hand"
+                    _alias["unique_key"] = f"packs_in_hand_{_mat}"
+                    _stock_balances.append(_alias)
+        except Exception:
+            _stock_balances = []
     return {"user": user_out(target), "role": role, "roles": _roles,
+            "stock_balances": _stock_balances,
             "home_screen_id": HOME_SCREEN.get(role),
             "balances": balances, "totals": totals,
             "stock_by_location": _stock_locations,
             "notifications_unread": _unread, "unread_count": _unread,
+            "needs_action_count": _needs,
             "history": custody_history(target, role_override=role)}
 
 
@@ -1599,14 +1775,30 @@ def staff_inventories(request, ep, user, role, data, pid):
         payload = custody_payload(member)
         by_material = {m: [b for b in payload["balances"]
                            if b["material"] == m] for m in MATERIALS}
+        from .aggregates import custodian_figures
+        _fig = custodian_figures(member.pk)
         staff.append({
+            "id": member.pk, "user_id": member.pk,
+            "name": _fig.get("name"), "full_name": _fig.get("full_name"),
+            "staff_name": _fig.get("staff_name"),
+            "initials": _fig.get("initials"),
             "user": payload["user"], "role": member_role,
+            "role_title": _fig.get("role_title"),
+            "role_label": _fig.get("role_label"),
+            "holdings": _fig.get("holdings"),
+            "packs": _fig.get("packs"), "bags": _fig.get("bags"),
+            "flour_kg": _fig.get("flour_kg"),
+            "money": _fig.get("money"),
             "home_screen_id": payload["home_screen_id"],
             "balances": payload["balances"],
             "balances_by_material": by_material,
             "totals": payload["totals"],
+            "history": payload.get("history"),
         })
-    return ok(staff)
+    from .aggregates import who_holds_what
+    _who = who_holds_what()
+    return ok(staff, count=len(staff), custodians=staff,
+              who_holds_what=_who, pending_handovers=_who)
 
 
 def custody_view(request, ep, user, role, data, pid):

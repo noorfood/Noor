@@ -63,7 +63,8 @@ LABELS = {"pending": "Pending", "waiting": "Waiting",
           "remove_role": "Remove role", "remove_staff": "Remove staff",
           "resolve_conflict": "Resolve conflict",
           "signed_out": "Signed out", "ready": "Ready",
-          "closed_with_shortage": "Closed with shortage"}
+          "closed_with_shortage": "Closed with shortage",
+          "shortage_waiting_md": "Shortage: waiting for MD"}
 
 
 def plain_label(value):
@@ -137,6 +138,102 @@ def _user_name(uid):
         return ""
 
 
+RECEIPT_PREFIXES = {
+    "cleaning-jobs": "CLN", "production-handovers": "PRO",
+    "finished-handovers": "FIN", "sales-handovers": "SAL",
+    "direct-sales-issues": "SAL", "money-handovers": "MON",
+    "warehouse-deliveries": "WAR", "bran-collections": "BRN",
+    "bran/collections": "BRN", "raw-receipts": "RAW",
+    "milling-records": "MIL", "packaging-records": "PAC",
+    "reported-sales": "SALE", "direct-sales": "DIR",
+    "team-sales": "TEAM", "expenses": "EXP",
+    "record-corrections": "COR", "corrections": "COR",
+    "bran-receipts": "BRN", "bran-sales": "BRN",
+    "distributions": "DIST", "stock-adjustments": "ADJ",
+}
+
+RESOURCE_LABELS = {
+    "cleaning-jobs": "Cleaning job",
+    "production-handovers": "Clean bags to production",
+    "finished-handovers": "Finished goods handover",
+    "sales-handovers": "Sales goods handover",
+    "direct-sales-issues": "Direct sales goods",
+    "money-handovers": "Money handover",
+    "warehouse-deliveries": "Warehouse delivery",
+    "bran-collections": "Bran collection",
+    "raw-receipts": "Raw material receipt",
+    "milling-records": "Milling record",
+    "packaging-records": "Packaging record",
+    "reported-sales": "Sales manager sale",
+    "direct-sales": "Direct sale",
+    "team-sales": "Team sale",
+    "expenses": "Expense",
+    "record-corrections": "Record correction",
+    "corrections": "Record correction",
+    "prices": "Price",
+    "staff": "Staff",
+    "stock-adjustments": "Stock adjustment",
+    "bran-receipts": "Bran received",
+    "bran-sales": "Bran sale",
+    "distributions": "Team distribution",
+    "audit": "Audit",
+}
+
+
+def receipt_number_for(resource, record_id):
+    if record_id in (None, ""):
+        return None
+    prefix = RECEIPT_PREFIXES.get(str(resource or ""))
+    return f"{prefix}-{record_id}" if prefix else f"REC-{record_id}"
+
+
+def initials_of(name):
+    parts = [w for w in str(name or "").strip().split() if w]
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def _target_record(resource, record_id):
+    """(object, resource) for a notification/audit target, or (None, r)."""
+    models = {
+        "cleaning-jobs": "bag_stock.CleaningJob",
+        "production-handovers": "bag_stock.ProductionTransfer",
+        "finished-handovers": "bag_stock.FinishedHandover",
+        "sales-handovers": "bag_stock.SalesGoodsHandover",
+        "direct-sales-issues": "bag_stock.SalesGoodsHandover",
+        "money-handovers": "commerce.MoneyHandover",
+        "warehouse-deliveries": "finished_store.WarehouseDelivery",
+        "bran-collections": "api_v1.BranCollection",
+        "bran_collection": "api_v1.BranCollection",
+        "raw-receipts": "procurement.RawMaterialReceipt",
+        "milling-records": "bag_stock.MillingRecord",
+        "packaging-records": "bag_stock.PackagingRecord",
+        "reported-sales": "commerce.ReportedSale",
+        "direct-sales": "sales.DirectSalePayment",
+        "team-sales": "sales.SalesResult",
+        "expenses": "pricing.OperationalExpense",
+        "record-corrections": "api_v1.RecordCorrection",
+        "corrections": "api_v1.RecordCorrection",
+        "prices": "pricing.PriceConfig",
+        "staff": "accounts.User",
+        "bran-receipts": "production.BranReceipt",
+        "bran-sales": "production.BrandSale",
+        "distributions": "sales.SalesDistributionRecord",
+    }
+    label = models.get(str(resource or ""))
+    if not label or record_id in (None, ""):
+        return None
+    try:
+        from django.apps import apps as _apps
+        return _apps.get_model(label).objects.filter(
+            pk=record_id).first()
+    except Exception:
+        return None
+
+
 def _dec_or_none(v):
     try:
         return decimal.Decimal(str(v)) if v is not None else None
@@ -203,6 +300,85 @@ def serialize(obj, role=None, user=None):
         except Exception:
             out["needs_action"] = False
             out["decided"] = False
+        # Clean target fields (Sarah 2026-12-29c 15/20): receipt,
+        # staff, material, quantity/amount, action and route, derived
+        # from the real record when the payload did not carry them.
+        _res = out.get("resource") or ""
+        _rid = out.get("record_id")
+        _tgt = _target_record(_res, _rid)
+        out["receipt_number"] = (
+            _pl.get("receipt_number")
+            or receipt_number_for(_res, _rid))
+        out["target_resource"] = _res or None
+        out["target_record_id"] = _rid
+        out["target_route"] = (
+            f"/api/v1/{_res}/{_rid}/" if _res and _rid else None)
+        out["target_screen"] = obj.screen or None
+        out["route"] = out["target_route"]
+        _staff_id = None
+        if _tgt is not None:
+            _staff_id = next((getattr(_tgt, a, None) for a in (
+                "shortage_by_id", "sender_id", "sent_by_id",
+                "recorded_by_id", "issued_by_id", "requested_by_id",
+                "officer_id", "owner_id") if getattr(_tgt, a, None)),
+                None)
+        _staff_name = (_pl.get("staff_name") or _pl.get("sender_name")
+                       or _pl.get("responsible")
+                       or _user_name(_staff_id)
+                       or (getattr(_tgt, "cleaner", "") if _tgt else "")
+                       or (getattr(_tgt, "customer_name", "")
+                           if _tgt else ""))
+        out["staff_name"] = _staff_name or ""
+        out["sender_name"] = out["staff_name"]
+        _mat = (_pl.get("material") or _pl.get("material_type")
+                or (getattr(_tgt, "material", None) if _tgt else None)
+                or (getattr(_tgt, "material_type", None)
+                    if _tgt else None))
+        out["material"] = _mat
+        out["material_label"] = _mat.title() if _mat else None
+        _qty = None; _amt = None
+        if _tgt is not None:
+            _qty = next((getattr(_tgt, a, None) for a in (
+                "shortage_qty", "bags", "packs", "quantity",
+                "issued_bags", "qty_sold", "num_bags")
+                if getattr(_tgt, a, None) not in (None, 0)), None)
+            if getattr(_tgt, "status", "") == "shortage_waiting_md":
+                _qty = getattr(_tgt, "shortage_qty", None)
+            _amt = next((getattr(_tgt, a, None) for a in (
+                "amount", "total", "total_sale_value", "total_amount")
+                if getattr(_tgt, a, None) is not None), None)
+        if _qty is None:
+            _qty = _pl.get("quantity") or _pl.get("shortage_qty") \
+                or _pl.get("bags") or _pl.get("packs")
+        if _amt is None:
+            _amt = _pl.get("amount") or _pl.get("total")
+        out["quantity"] = _qty
+        out["amount"] = (format(decimal.Decimal(str(_amt)), "f")
+                         if _amt is not None else None)
+        _kind = obj.kind or ""
+        if _tgt is not None and getattr(_tgt, "status", "") == \
+                "shortage_waiting_md":
+            _action = "Review"
+        elif _kind in ("cleaning_count_difference", "needs_review",
+                       "shortage_waiting_md", "discrepancy",
+                       "damaged_decision_needed",
+                       "correction_requested",
+                       "expense_approval_needed",
+                       "warehouse_waiting_verification",
+                       "bran_confirm_needed"):
+            _action = "Review"
+        elif _kind in ("money_waiting", "handover_waiting",
+                       "cleaning_return_waiting", "returns_waiting"):
+            _action = "Confirm"
+        elif _kind in ("handover_returned", "money_returned"):
+            _action = "Confirm return"
+        else:
+            _action = _pl.get("action_label") or "View"
+        out["action_label"] = _action
+        out["record_label"] = (
+            f"{RESOURCE_LABELS.get(_res, 'Record')} "
+            f"{out['receipt_number']}" if out["receipt_number"]
+            else RESOURCE_LABELS.get(_res, "Record"))
     if "expected_company_amount" in out and "commission_amount" in out:
         out["gross_amount"] = out.get("total") or out.get("total_sale_value")
         out["commission_retained"] = out["commission_amount"]
@@ -346,13 +522,30 @@ def serialize(obj, role=None, user=None):
         out["customer_name"] = obj.buyer_name
     # App shortage aliases (integration 2026-12-29).
     _sq = getattr(obj, "shortage_qty", None)
-    if _sq is not None or getattr(obj, "status", "") == \
-            "closed_with_shortage":
+    if _sq is not None or getattr(obj, "status", "") in (
+            "closed_with_shortage", "shortage_waiting_md"):
         out["shortage_confirmed"] = bool(
             (_sq or 0) > 0
-            or getattr(obj, "status", "") == "closed_with_shortage")
+            or getattr(obj, "status", "") in (
+                "closed_with_shortage", "shortage_waiting_md"))
         out["shortage_quantity"] = _sq or 0
         out["missing_quantity"] = _sq or 0
+        out["shortage_status"] = getattr(obj, "status", "")
+        out["shortage_decision"] = (
+            "pending" if getattr(obj, "status", "")
+            == "shortage_waiting_md"
+            else "closed" if getattr(obj, "status", "")
+            == "closed_with_shortage"
+            else getattr(obj, "shortage_md_decision", "") or None)
+        out["shortage_waiting_md"] = (
+            getattr(obj, "status", "") == "shortage_waiting_md")
+        out["md_decision_required"] = out["shortage_waiting_md"]
+        if out["shortage_waiting_md"]:
+            out["action_label"] = "Review"
+            out["md_actions"] = [
+                {"decision": "close", "label": "OK, close"},
+                {"decision": "return",
+                 "label": "Send back for correction"}]
     if _cls == "SalesDistributionRecord":
         try:
             from django.db.models import Sum as _Sum
@@ -374,7 +567,8 @@ def serialize(obj, role=None, user=None):
                "confirm_return": "Confirm return", "recorded": "Recorded",
                "normal": "Normal", "full": "Paid in full", "part": "Part paid",
                "partial": "Part received", "closed": "Closed",
-               "closed_with_shortage": "Closed with shortage"}
+               "closed_with_shortage": "Closed with shortage",
+               "shortage_waiting_md": "Shortage: waiting for MD"}
     if obj.__class__.__name__ == "CleaningJob":
         _returns = list(obj.returns.order_by("date", "id")) if obj.pk else []
         _ret = sum(r.clean_bags for r in _returns)
@@ -505,6 +699,47 @@ def serialize(obj, role=None, user=None):
         out["payment_method"] = obj.method
         out["receiver_name"] = _user_name(obj.recipient_id)
         out["received_at"] = out["confirmed_at"]
+        # Sarah 2026-12-29c 13/14: part-confirmed / shortfall money
+        # is Partial with the shortfall still owing on the sender.
+        # The send itself is decided (out of to-confirm/needs-action)
+        # once the receiver has confirmed what was sent; it needs
+        # action again only when additional money is sent.
+        _expected = (decimal.Decimal(str(obj.expected_amount))
+                     if obj.expected_amount is not None else _amt)
+        _still_owing = max(_expected - _confirmed,
+                           decimal.Decimal("0"))
+        _remaining_sent = max(_amt - _confirmed, decimal.Decimal("0"))
+        out["expected_amount"] = format(_expected, "f")
+        out["still_owing"] = format(_still_owing, "f")
+        out["still_owing_amount"] = out["still_owing"]
+        out["still_expected"] = out["still_owing"]
+        out["still_expected_amount"] = out["still_owing"]
+        out["shortfall_amount"] = out["still_owing"]
+        out["remaining_sent_amount"] = format(_remaining_sent, "f")
+        _is_partial = bool(_confirmed > 0 and (
+            _remaining_sent > 0 or _still_owing > 0))
+        out["is_partial"] = _is_partial
+        out["is_decided"] = bool(obj.status == "confirmed"
+                                 or _confirmed > 0)
+        out["amount_sent"] = format(_amt, "f")
+        out["amount_received"] = format(_confirmed, "f")
+        out["remaining_to_confirm"] = format(
+            _remaining_sent if _confirmed == 0
+            else decimal.Decimal("0"), "f")
+        out["outstanding_amount"] = out["still_owing"]
+        out["decided"] = bool(obj.status == "confirmed"
+                              or (_confirmed > 0
+                                  and _remaining_sent > 0))
+        out["needs_action"] = bool(
+            obj.status in ("pending", "review") and _confirmed == 0)
+        if _is_partial:
+            out["confirmation_status"] = obj.status
+            out["status"] = "partial"
+            out["status_label"] = "Partial"
+            out["viewer_status"] = "partial"
+        elif obj.status == "confirmed":
+            out["confirmation_status"] = "confirmed"
+            out["status_label"] = "Confirmed"
     if _cls2 in ("ProductionTransfer", "FinishedHandover",
                  "SalesGoodsHandover", "WarehouseDelivery"):
         _recv_qty = next((getattr(obj, a, None) for a in (
@@ -560,13 +795,20 @@ def serialize(obj, role=None, user=None):
         out["value_basis"] = ("Packs x MD price (gross)"
                               if _price is not None else
                               "Unknown - MD price not set yet")
+        out["md_price"] = out["price_per_pack"]
+        out["locked_price"] = out["price_per_pack"]
+        out["price_locked"] = _price is not None
+        out["price_channel"] = _channel if '_channel' in locals() else None
+        out["expected_total"] = out["value"]
+        out["expected_amount"] = out["value"]
     if _cls2 == "CleaningJob":
         _final = None
         try:
             _final = obj.returns.filter(is_final=True).order_by(
                 "id").last() or (
                 obj.returns.order_by("id").last()
-                if obj.status in ("closed", "closed_with_shortage")
+                if obj.status in ("closed", "closed_with_shortage",
+                                      "shortage_waiting_md")
                 else None)
         except Exception:
             _final = None
@@ -591,6 +833,9 @@ def serialize(obj, role=None, user=None):
                                  "f") if _total is not None else None)
         out["recorded_by_name"] = _user_name(obj.recorded_by_id)
         out["confirmed_by_name"] = _user_name(obj.confirmed_by_id)
+    if _cls2 == "WarehouseDelivery":
+        out["delivery_state"] = getattr(obj, "state", "") or None
+        out["state"] = out["delivery_state"]
     if _cls2 == "BrandSale":
         _paid = (decimal.Decimal(str(obj.amount_cash or 0))
                  + decimal.Decimal(str(obj.amount_transfer or 0)))
@@ -606,14 +851,66 @@ def serialize(obj, role=None, user=None):
         out["tender"] = getattr(obj, "tender", "") or ""
         out["decided_by_name"] = _user_name(obj.decided_by_id)
     if _cls2 == "AuditLog":
-        _ref = (f"{obj.object_type} #{obj.object_id}"
-                if obj.object_type and obj.object_id else None)
+        _module = str(obj.module or "")
+        _receipt = receipt_number_for(_module, obj.object_id) \
+            if obj.object_id else None
+        _label = RESOURCE_LABELS.get(
+            _module, _module.replace("-", " ").replace("_", " ")
+            .strip().title() or "Record")
+        _ref = _receipt or (
+            f"{obj.object_type} #{obj.object_id}"
+            if obj.object_type and obj.object_id else None)
         out["record_reference"] = _ref
         out["reference"] = _ref
+        out["receipt_number"] = _receipt
+        out["record_label"] = (f"{_label} {_receipt}" if _receipt
+                               else _label)
+        out["record_type"] = _module or out.get("record_type")
+        out["resource"] = _module or out.get("resource")
+        out["target_resource"] = _module or None
+        out["target_record_id"] = (int(obj.object_id)
+                                   if str(obj.object_id).isdigit()
+                                   else obj.object_id or None)
+        out["target_route"] = (
+            f"/api/v1/{_module}/{obj.object_id}/"
+            if _module and obj.object_id else None)
+        _action_map = {
+            "create": "Created", "update": "Updated",
+            "delete": "Deleted", "accept": "Accepted",
+            "reject": "Rejected", "return": "Returned",
+            "confirm": "Confirmed", "confirm_return": "Return confirmed",
+            "close": "Closed", "shortage_decision": "Shortage decided",
+            "decision": "Decided", "approve": "Approved",
+            "verify": "Verified", "resolve": "Resolved",
+            "reverse": "Reversed", "edit": "Edited",
+            "view_as": "Viewed as", "custody_view": "Viewed custody",
+            "login": "Signed in", "logout": "Signed out",
+        }
+        _act = str(obj.action or "")
+        _refused = _act.endswith("_refused")
+        _base_act = _act[:-8] if _refused else _act
+        out["action_label"] = _action_map.get(
+            _base_act, _base_act.replace("_", " ").strip().title()
+            or "Recorded") + (" (refused)" if _refused else "")
+        out["staff_name"] = obj.user_name or _user_name(obj.user_id)
+        out["actor_name"] = out["staff_name"]
         out["entry_id"] = obj.pk
         out["amount"] = None
-        out["device"] = None
-        out["device_name"] = None
+        # Device capture is not stored on the audit row; name the
+        # actor's most recent device platform when known, else null
+        # (app shows a dash) -- never invent a device.
+        _device_name = None
+        try:
+            from .models import Device as _Device
+            _dev = _Device.objects.filter(
+                user_id=obj.user_id).order_by("-last_seen_at").first() \
+                if obj.user_id else None
+            if _dev is not None and (_dev.platform or "").strip():
+                _device_name = f"{_dev.platform.strip().title()} device"
+        except Exception:
+            _device_name = None
+        out["device"] = _device_name
+        out["device_name"] = _device_name
     if _cls2 == "User":
         try:
             from .models import RefreshTokenRecord, Device
@@ -633,8 +930,21 @@ def serialize(obj, role=None, user=None):
         try:
             from .aggregates import custodian_figures
             _cf = custodian_figures(obj.pk)
+            out["name"] = obj.full_name or obj.username or ""
+            out["staff_name"] = out["name"]
+            out["initials"] = initials_of(out["name"])
+            out["role"] = _cf.get("role")
+            out["role_title"] = _cf.get("role_title")
+            out["role_label"] = _cf.get("role_title")
+            out["holdings"] = _cf.get("holdings")
+            out["packs"] = _cf.get("packs")
+            out["packs_in_hand"] = _cf.get("packs")
+            out["bags"] = _cf.get("bags")
+            out["flour_kg"] = _cf.get("flour_kg")
+            out["money"] = _cf.get("money")
             out["open_items"] = sum(v for k, v in _cf.items()
-                                    if k.endswith("_waiting"))
+                                    if k.endswith("_waiting")
+                                    and isinstance(v, (int, float)))
             out["open_count"] = out["open_items"]
             out["team_packs"] = _cf.get("team_packs")
             out["last_activity"] = _cf.get("last_activity")
@@ -643,6 +953,27 @@ def serialize(obj, role=None, user=None):
             out["records_count"] = out["records_made"]
         except Exception:
             pass
+    if _cls2 == "PriceConfig":
+        _price = format(obj.price_per_unit, "f") \
+            if obj.price_per_unit is not None else None
+        out["material"] = obj.material_type
+        out["material_label"] = (obj.material_type or "").title()
+        out["pack_size"] = obj.product_size
+        try:
+            out["pack_size_kg"] = format(
+                decimal.Decimal(str(obj.product_size).replace("kg", "")),
+                "f")
+        except Exception:
+            out["pack_size_kg"] = None
+        out["price"] = _price
+        out["unit_price"] = _price
+        out["price_per_pack"] = _price
+        out["md_price"] = _price
+        out["locked_price"] = _price
+        out["price_locked"] = True
+        out["channel_label"] = {
+            "sales_manager": "Sales Manager",
+            "company": "Company direct"}.get(obj.channel, obj.channel)
     if _cls2 == "PackagingCostConfig":
         out["label"] = "Packaging cost"
         out["name"] = "Packaging cost"
@@ -705,6 +1036,9 @@ def serialize(obj, role=None, user=None):
     elif _st == "pending_gm":
         out["viewer_status"] = "waiting" if role == "gm" else "pending"
         out["status_label"] = "Waiting" if role == "gm" else "Pending"
+    elif _cls == "MoneyHandover" and out.get("status") == "partial":
+        out["viewer_status"] = "partial"
+        out["status_label"] = "Partial"
     elif _st == "pending":
         out["viewer_status"] = ("waiting" if out["direction"] == "incoming"
                                 else "pending")
@@ -716,9 +1050,18 @@ def serialize(obj, role=None, user=None):
                                 if out["direction"] == "outgoing"
                                 else "returned")
         out["status_label"] = plain_label(out["viewer_status"])
+    elif _st == "shortage_waiting_md":
+        out["viewer_status"] = "waiting" if role == "md" else "pending"
+        out["status_label"] = "Shortage: waiting for MD"
+        out["action_label"] = "Review" if role == "md" else None
+        out["needs_action"] = role == "md"
+    elif _cls == "MoneyHandover" and out.get("status") == "partial":
+        out["viewer_status"] = "partial"
+        out["status_label"] = "Partial"
     elif _st == "partial":
         out["viewer_status"] = "partial"
-        out["status_label"] = "Part received"
+        out["status_label"] = ("Partial" if _cls == "MoneyHandover"
+                               else "Part received")
     elif _st:
         out["viewer_status"] = _st
         out["status_label"] = plain_label(_st)

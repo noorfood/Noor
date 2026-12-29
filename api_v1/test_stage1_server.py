@@ -18,6 +18,17 @@ class Stage1ServerTests(TestCase):
         self.sm = make_user("sm1", "sales_manager")
         self.tokens = {n: self.login(n) for n in
                        ("md1", "gm1", "raw1", "prod1", "fin1", "sm1")}
+        from decimal import Decimal as _Dec
+        from pricing.models import PriceConfig as _PC
+        for _ch, _mat, _price in (
+                ("sales_manager", "maize", "9000"),
+                ("sales_manager", "wheat", "10000"),
+                ("company", "maize", "7500"),
+                ("company", "wheat", "8000")):
+            _PC.objects.create(
+                channel=_ch, material_type=_mat, product_size="10kg",
+                price_per_unit=_Dec(_price),
+                effective_from="2026-01-01", created_by=self.md)
         # Stage 2 opening stock fixture.
         from bag_stock.models import FinishedStoreStock as _FSS
         from api_v1.models import OpeningBalance as _OB

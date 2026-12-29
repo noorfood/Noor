@@ -177,6 +177,7 @@ class BranCollection(models.Model):
                  ("partial", "Part confirmed"),
                  ("confirmed", "Confirmed"),
                  ("rejected", "Rejected"),
+                 ("shortage_waiting_md", "Shortage: waiting for MD"),
                  ("closed_with_shortage", "Closed with shortage")])
     confirmed_bags = models.PositiveIntegerField(default=0)
     shortage_qty = models.PositiveIntegerField(default=0)
@@ -184,6 +185,11 @@ class BranCollection(models.Model):
     shortage_by_id = models.IntegerField(null=True, blank=True)
     shortage_by_name = models.CharField(max_length=200, blank=True)
     shortage_at = models.DateTimeField(null=True, blank=True)
+    shortage_md_decision = models.CharField(max_length=20,blank=True,default='')
+    shortage_md_decided_by_id = models.IntegerField(null=True,blank=True)
+    shortage_md_decided_by_name = models.CharField(max_length=200,blank=True)
+    shortage_md_decided_at = models.DateTimeField(null=True,blank=True)
+    shortage_md_decision_note = models.CharField(max_length=500,blank=True)
     version = models.PositiveIntegerField(default=1)
     edit_history = models.JSONField(default=list, blank=True)
     recorded_by_id = models.IntegerField(db_index=True)

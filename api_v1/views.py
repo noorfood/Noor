@@ -83,6 +83,14 @@ def _unread_count(user):
             user_id=user.pk, is_read=False, read_at__isnull=True).count()
 
 
+def _needs_action_count(user):
+    try:
+        from .notifications import needs_action_count
+        return needs_action_count(user.pk)
+    except Exception:
+        return 0
+
+
 def _notifications_catch_up(request, user, role):
     """GET notifications list body + catch_up meta (offline reconnect).
 
@@ -92,12 +100,19 @@ def _notifications_catch_up(request, user, role):
     datetime/date (exclusive; naive = Africa/Lagos server time).
     Returns (items, catch_up_meta) or (None, error_response).
     """
-    from .notifications import attention_notifications
+    from .notifications import (attention_notifications,
+                                notification_needs_action)
     qs = attention_notifications(user.pk)
-    unread_only = str(request.GET.get("unread")
-                      or request.GET.get("unread_only") or "").strip().lower() \
+    _filter = str(request.GET.get("filter") or "").strip().lower()
+    needs_only = _filter in ("needs_action", "needs-action",
+                             "action") or str(
+        request.GET.get("needs_action") or "").strip().lower() in (
+            "1", "true", "yes", "y")
+    unread_only = _filter == "unread" or str(
+        request.GET.get("unread")
+        or request.GET.get("unread_only") or "").strip().lower() \
         in ("1", "true", "yes", "y")
-    if unread_only:
+    if unread_only and not needs_only:
         qs = qs.filter(is_read=False, read_at__isnull=True)
     since_raw = str(request.GET.get("since")
                     or request.GET.get("since_id") or "").strip()
@@ -124,12 +139,17 @@ def _notifications_catch_up(request, user, role):
             if _tz.is_naive(dt):
                 dt = _tz.make_aware(dt)
             qs = qs.filter(created_at__gt=dt)
-    total = qs.count()
     rows = list(qs[:500])
+    if needs_only:
+        rows = [o for o in rows if notification_needs_action(o)]
+    total = len(rows) if needs_only else qs.count()
     latest = attention_notifications(user.pk).first()
     unread = _unread_count(user)
     meta = {"since": since_raw or None, "unread_only": unread_only,
+            "filter": ("needs_action" if needs_only else
+                       "unread" if unread_only else "all"),
             "total": total, "unread_count": unread,
+            "needs_action_count": _needs_action_count(user),
             "notifications_unread": unread,
             "latest_id": latest.pk if latest else None,
             "latest_created_at": (latest.created_at.isoformat()
@@ -760,6 +780,15 @@ def _bind_handover_recipient(ep, data, user, role):
         data.setdefault("route", route)
     elif res in HANDOVER_TARGET_ROLES:
         targets = HANDOVER_TARGET_ROLES[res]
+        _want_role = str(data.get("recipient_role") or "").strip().lower()
+        if _want_role:
+            if _want_role not in targets:
+                return err(422, "validation_failed",
+                           "Recipient role is not valid for this handover.",
+                           {"recipient_role": [
+                               "Choose a valid recipient role."]})
+            targets = (_want_role,)
+            data["recipient_role"] = _want_role
     else:
         return None
     label = " or ".join(HANDOVER_ROLE_LABELS[r] for r in targets)
@@ -1208,6 +1237,7 @@ def special(request, ep, user, role, params):
         me = A.public_user(user)
         me["notifications_unread"] = _unread_count(user)
         me["unread_count"] = me["notifications_unread"]
+        me["needs_action_count"] = _needs_action_count(user)
         return ok(me)
     if path == "/api/v1/auth/password/change/":
         # Force-shown after MD create/reset, but staff may keep the
@@ -1286,11 +1316,45 @@ def aggregate(request, ep, user, role, params):
         elif _path == "/api/v1/oversight/aged/":
             data["figures"] = _AG.aged_handovers(role, user)
         elif _path.startswith("/api/v1/oversight/custodians/"):
-            data["figures"] = _AG.custodian_figures(params.get("id"))
+            _cid = params.get("id")
+            if _cid in (None, ""):
+                _custodians = _AG.custodians_payload()
+                _who = _AG.who_holds_what()
+                data["figures"] = {"custodians": _custodians,
+                                   "who_holds_what": _who,
+                                   "pending_handovers": _who}
+                data["custodians"] = _custodians
+                data["who_holds_what"] = _who
+                data["pending_handovers"] = _who
+            else:
+                _fig = _AG.custodian_figures(_cid)
+                _staff = _user_by_id(_cid)
+                _history = []
+                if _staff is not None:
+                    from .custody import custody_history
+                    _history = custody_history(_staff)
+                _fig = {**_fig, "staff": _fig, "history": _history}
+                data["figures"] = _fig
+                data.update({k: _fig.get(k) for k in (
+                    "name", "full_name", "staff_name", "initials",
+                    "role", "role_title", "holdings", "balances",
+                    "totals", "history")})
         elif _path == "/api/v1/decisions/":
             data["figures"] = _AG.decisions_queue(role, user)
         elif _path in ("/api/v1/oversight/", "/api/v1/settings/"):
             data["figures"] = _AG.oversight_counts(role, user)
+            if role in ("md", "gm"):
+                _custodians = _AG.custodians_payload()
+                _who = _AG.who_holds_what()
+                data["figures"].update({
+                    "custodians": _custodians,
+                    "who_holds_what": _who,
+                    "pending_handovers": _who,
+                    "owed_to_company": _AG.owed_to_company(),
+                    "sales_by_channel": _AG.sales_channel_totals()})
+                data["custodians"] = _custodians
+                data["who_holds_what"] = _who
+                data["pending_handovers"] = _who
         elif _path == "/api/v1/customers/balances/":
             data["figures"] = _AG.customer_balances(role, user)
             data["balances"] = data["figures"]["customers"]
@@ -1309,6 +1373,10 @@ def aggregate(request, ep, user, role, params):
                 data["figures"].update(_cust)
         elif ep["resource"] == "handovers-incoming":
             data["figures"] = _AG.incoming_handovers(user)
+            _needs = _AG.needs_action_rows(user, role)
+            data["figures"]["needs_action"] = _needs
+            data["figures"]["needs_action_count"] = len(_needs)
+            data["figures"]["unread_count"] = _unread_count(user)
             data.update(data["figures"])
         elif _path.startswith("/api/v1/reports/"):
             _params = dict(params or {})
@@ -1357,7 +1425,8 @@ def aggregate(request, ep, user, role, params):
         data.update({"custody_summary": {"records": _rec_qs.count()},
                      "actions_waiting": waiting,
                      "quick_counts": {"notifications_unread": _unread_count(user),
-                                  "unread_count": _unread_count(user)},
+                                  "unread_count": _unread_count(user),
+                                  "needs_action_count": _needs_action_count(user)},
                      "daily_record_status": "recorded" if ApiRecord.objects.filter(kind="daily-records", owner_id=user.pk).exists() else "unknown"})
     if ep["resource"] == "ledger":
         data["count"] = len(data.get("movements") or [])
@@ -1988,8 +2057,11 @@ def _normalise_warehouse_delivery(data, user):
     data["warehouse_id"] = None
     data.pop("warehouse", None)
     data["warehouse_name"] = typed_name[:200]
+    if not data.get("state") and data.get("delivery_state"):
+        data["state"] = data["delivery_state"]
     if data.get("state"):
         data["state"] = str(data["state"]).strip()[:100]
+        data["delivery_state"] = data["state"]
     fields = {}
     if material not in ("wheat", "maize"):
         fields["material"] = ["Choose wheat or maize."]
@@ -1999,6 +2071,7 @@ def _normalise_warehouse_delivery(data, user):
         fields["warehouse_name"] = ["Type the warehouse name."]
     if not str(data.get("state") or "").strip():
         fields["state"] = ["Enter the state."]
+        fields["delivery_state"] = ["Enter the state."]
     if not str(data.get("driver_name") or "").strip():
         fields["driver_name"] = ["Enter the driver name."]
     if not str(data.get("driver_phone") or "").strip():
@@ -2139,7 +2212,7 @@ def _confirm_return(ep, pid, data, user, role):
                 obj.shortage_by_id = user.pk
                 obj.shortage_by_name = getattr(user, "full_name", "") or ""
                 obj.shortage_at = _tz.now()
-                obj.status = "closed_with_shortage"
+                obj.status = "shortage_waiting_md"
                 obj.return_confirmed_qty = qty
                 obj.return_confirmed_by_id = user.pk
                 obj.return_confirmed_at = _tz.now()
@@ -2151,13 +2224,14 @@ def _confirm_return(ep, pid, data, user, role):
                 receiver=receiver, extra_roles=("md",),
                 extra_users=(receiver,) if receiver else (),
                 reference=f"api:{ep['resource']}:{pid}",
-                dedupe_suffix="closed_with_shortage",
+                dedupe_suffix=f"shortage_waiting_md:{obj.shortage_at.isoformat() if obj.shortage_at else pid}",
                 payload={"resource": ep["resource"], "record_id": pid,
                          "shortage_qty": int(_short),
                          "shortage_reason": obj.shortage_reason,
                          "responsible": obj.shortage_by_name,
-                         "status": "closed_with_shortage",
-                         "status_label": "Closed with shortage"})
+                         "status": "shortage_waiting_md",
+                         "status_label": "Shortage: waiting for MD",
+                         "action_label": "Review"})
         _notify("return_confirmed", actor=user, sender=user,
                 receiver=receiver,
                 extra_users=(receiver,) if receiver else (),
@@ -2167,7 +2241,7 @@ def _confirm_return(ep, pid, data, user, role):
                          "action": "confirm-return",
                          "return_confirmed_qty": str(qty),
                          "sent_qty": str(sent_d), "short": True,
-                         "status": "closed_with_shortage"})
+                         "status": "shortage_waiting_md"})
         out = serialize(obj, role, user=user)
         out["return_confirmed_qty"] = format(qty, "f")
         out["return_short_qty"] = format(_short, "f")
@@ -2223,6 +2297,18 @@ def handle(request, ep, user, role, params):
     if ep.get("source") == "custody-batch":
         from .custody import handle_custody
         return handle_custody(request, ep, user, role, params, data)
+    if ep["path"].endswith("/shortage-decision/") and method == "POST":
+        from .handover_ops import shortage_decision
+        try:
+            _obj = shortage_decision(ep["resource"], pid, data, user, role)
+        except E.ApiError as e:
+            return err(e.status, e.code, e.message, e.fields)
+        if ep["resource"] == "bran-collections":
+            from .custody import _bran_out, bran_balance
+            _out = _bran_out(_obj, user, role)
+            _out["bran_balance"] = bran_balance()
+            return ok(_out)
+        return ok(serialize(_obj, role, user=user))
     # Team members/sales (owner 2026-12-27): picker list carries goods
     # in hand; team sale stamps SM price/commission server-side.
     if ep["path"].startswith("/api/v1/team-sales/") or \
@@ -2430,6 +2516,7 @@ def handle(request, ep, user, role, params):
         page, meta = paginate(request, items)
         if ep["resource"] == "notifications":
             meta["unread_count"] = _unread_count(user)
+            meta["needs_action_count"] = _needs_action_count(user)
             meta["notifications_unread"] = meta["unread_count"]
             meta["preferences"] = _get_preferences(user)
             if _catch_up is not None:
@@ -2439,6 +2526,8 @@ def handle(request, ep, user, role, params):
                     meta.get("next_cursor")
                     or _catch_up["total"] > len(items))
                 _catch_up["unread_count"] = meta["unread_count"]
+                _catch_up["needs_action_count"] = meta[
+                    "needs_action_count"]
                 _catch_up["notifications_unread"] = meta["unread_count"]
                 meta["catch_up"] = _catch_up
         return ok(page, **meta)
@@ -2463,6 +2552,7 @@ def handle(request, ep, user, role, params):
             mark_notification_read(obj)
             out = serialize(obj, role, user=user)
             out["unread_count"] = _unread_count(user)
+            out["needs_action_count"] = _needs_action_count(user)
             out["notifications_unread"] = out["unread_count"]
             return ok(out)
         if ep["resource"] in ("production-handovers", "finished-handovers",
@@ -2476,6 +2566,28 @@ def handle(request, ep, user, role, params):
         if ep["resource"] == "targets":
             from .target_rewards import target_out
             return ok(target_out(obj, role))
+        if ep["resource"] == "staff" and method == "GET":
+            # Staff detail with real balances + history (29c 22).
+            from . import aggregates as _AG
+            _fig = _AG.custodian_figures(obj.pk)
+            from .custody import custody_history, custody_payload
+            _payload = custody_payload(obj)
+            out = serialize(obj, role, user=user)
+            out.update({
+                "name": _fig.get("name"),
+                "staff_name": _fig.get("staff_name"),
+                "initials": _fig.get("initials"),
+                "role": _fig.get("role"),
+                "role_title": _fig.get("role_title"),
+                "role_label": _fig.get("role_label"),
+                "holdings": _fig.get("holdings"),
+                "balances": _payload["balances"],
+                "totals": _payload["totals"],
+                "history": custody_history(obj),
+                "custody": _payload,
+                "figures": _fig,
+            })
+            return ok(out)
         return ok(serialize(obj, role, user=user))
 
     if kind in ("create", "config_write"):
@@ -2514,10 +2626,59 @@ def handle(request, ep, user, role, params):
             if e.code in ("credit_limit_exceeded", "credit_override_forbidden"):
                 _notify_credit_blocked(ep, data, user, role)
             return err(e.status, e.code, e.message, e.fields)
+        if ep["resource"] in ("sales-handovers",
+                              "direct-sales-issues") and method == "POST":
+            if data.get("packs") in (None, "") and \
+                    data.get("quantity") not in (None, ""):
+                data["packs"] = data["quantity"]
+            if not data.get("material") and data.get("material_type"):
+                data["material"] = data["material_type"]
         if method == "POST":
             _recip_err = _bind_handover_recipient(ep, data, user, role)
             if _recip_err is not None:
                 return _recip_err
+        if ep["resource"] in ("sales-handovers",
+                              "direct-sales-issues") and method == "POST":
+            # MD locked price, server-side (2026-12-29c 7): the
+            # handover value comes from the MD price for the
+            # recipient channel/material/pack size. No price set is
+            # a clear 422, never a silent empty price.
+            _recip = _user_by_id(data.get("recipient_id")
+                                 or data.get("recipient"))
+            _recip_role = A.role_of(_recip) if _recip else None
+            _channel = ("sales_manager"
+                        if _recip_role == "sales_manager"
+                        else "company")
+            _material = str(data.get("material")
+                            or data.get("material_type") or "").lower()
+            _size = data.get("pack_size_kg") or data.get("pack_size") \
+                or data.get("product_size") or 10
+            try:
+                from decimal import Decimal as _D
+                _size_d = _D(str(_size).replace("kg", ""))
+            except Exception:
+                _size_d = _D("10")
+            from .aggregates import _md_pack_price
+            _price = _md_pack_price(_channel, _material, _size_d) \
+                if _material in ("maize", "wheat") else None
+            if _price is None:
+                _who = ("Sales Manager" if _channel == "sales_manager"
+                        else "Company direct")
+                return err(
+                    422, "md_price_not_set",
+                    f"The MD has not set the {_who} price for "
+                    f"{_material or 'this material'} "
+                    f"{_size_d:f}kg packs yet. "
+                    "Ask the MD to set the price first.",
+                    {"unit_price": [
+                        "MD price is not set for this material and "
+                        "pack size."],
+                     "price_per_pack": [
+                        "MD price is not set for this material and "
+                        "pack size."]})
+            data["unit_price"] = format(_price, "f")
+            data["price_per_pack"] = format(_price, "f")
+            data["price_channel"] = _channel
         if ep["resource"] == "staff" and method == "POST":
             return create_staff(data, user, role)
         if ep["resource"] == "milling-records" and method == "POST":
@@ -2821,7 +2982,8 @@ def handle(request, ep, user, role, params):
                     _Receipt.objects.create(
                         handover_id=_obj.pk, packs=int(_qty_in),
                         is_final=_obj.status in (
-                            "accepted", "closed_with_shortage"),
+                            "accepted", "closed_with_shortage",
+                            "shortage_waiting_md"),
                         recorded_by_id=user.pk)
             _rec = make_generic(ep, {**data, "action": action,
                                      "parent_id": pid}, user, role,
@@ -3266,7 +3428,8 @@ def _close_cleaning_job(user, role, data, pid):
     job = Job.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if job is None:
         return err(404, "not_found", "Cleaning job not found.")
-    if job.status in ("closed", "closed_with_shortage"):
+    if job.status in ("closed", "closed_with_shortage",
+                          "shortage_waiting_md"):
         return ok(serialize(job, role))
     from django.db.models import Sum as _Sum
     clean_total = job.returns.aggregate(t=_Sum("clean_bags"))["t"] or 0
@@ -3296,7 +3459,7 @@ def _close_cleaning_job(user, role, data, pid):
                 job.shortage_by_name = getattr(user, "full_name", "") or ""
                 from django.utils import timezone as _tz
                 job.shortage_at = _tz.now()
-                job.status = "closed_with_shortage"
+                job.status = "shortage_waiting_md"
                 job.save()
         except _E.ApiError as e:
             return err(e.status, e.code, e.message, e.fields)
@@ -3324,7 +3487,11 @@ def _close_cleaning_job(user, role, data, pid):
                              "shortfall_bags": max(job.issued_bags - clean_total, 0),
                              "over_received": max(clean_total - job.issued_bags, 0),
                              "over_issued": clean_total > job.issued_bags,
-                             "reason": str(data.get("reason") or data.get("note") or "")[:500]})
+                             "reason": str(data.get("reason") or data.get("note") or "")[:500],
+                             "status": job.status,
+                             "status_label": ("Shortage: waiting for MD" if job.status == "shortage_waiting_md" else job.status),
+                             "shortage_qty": job.shortage_qty or 0,
+                             "action_label": "Review"})
     out = serialize(job, role)
     out["clean_bags_total"] = clean_total
     return ok(out)

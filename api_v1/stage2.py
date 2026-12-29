@@ -292,7 +292,8 @@ def check_cleaning_return(job, data):
     messages; Final short closes only with shortage_confirmed."""
     if job is None:
         return
-    if job.status in ("closed", "closed_with_shortage"):
+    if job.status in ("closed", "closed_with_shortage",
+                      "shortage_waiting_md"):
         raise E.ApiError(409, "invalid_transition",
                          "This cleaning job is closed. Returns cannot "
                          "be added to it.",

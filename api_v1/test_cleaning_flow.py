@@ -72,7 +72,7 @@ class CleaningFlowTests(TestCase):
                        "reason": "Two bags torn", "date": "2026-12-22"})
         self.assertEqual(r.status_code, 201, r.content)
         job.refresh_from_db()
-        self.assertEqual(job.status, "closed_with_shortage")
+        self.assertEqual(job.status, "shortage_waiting_md")
         self.assertEqual(job.shortage_qty, 3)
         self.assertTrue(job.counts_differ)
         rows = Notification.objects.filter(
@@ -90,8 +90,8 @@ class CleaningFlowTests(TestCase):
         r = self.call("raw1", "GET", f"/api/v1/cleaning-jobs/{jid}/")
         self.assertEqual(r.status_code, 200, r.content)
         out = r.json()["data"]
-        self.assertEqual(out["status"], "closed_with_shortage")
-        self.assertEqual(out["status_label"], "Closed with shortage")
+        self.assertEqual(out["status"], "shortage_waiting_md")
+        self.assertEqual(out["status_label"], "Shortage: waiting for MD")
         self.assertEqual(out["quantity_sent"], 20)
         self.assertEqual(out["total_received"], 17)
         self.assertEqual(out["shortfall_bags"], 3)
@@ -109,7 +109,7 @@ class CleaningFlowTests(TestCase):
                        "date": "2026-12-21"})
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual(CleaningJob.objects.get(pk=jid).status,
-                         "closed_with_shortage")
+                         "shortage_waiting_md")
         row = Notification.objects.get(
             kind="cleaning_count_difference", user_id=self.md.pk)
         self.assertEqual(row.payload["cleaner"], "Bello")

@@ -1023,14 +1023,26 @@ def handle_v2(request, ep, user, role, params, data):
         return sales_dispute_resolve(request, user, role, data, pid)
     if path == "/api/v1/money-handovers/{id}/confirm/":
         return money_confirm(user, role, data, pid)
-    if path == "/api/v1/direct-sales/price/" and method == "GET":
+    if path in ("/api/v1/direct-sales/price/", "/api/v1/prices/current/",
+                "/api/v1/sales-handovers/price/") and method == "GET":
         # MD-set company/direct price, locked for the GM form. Same
         # robust lookup as the direct-sale save (views._direct_sale_
         # price): alias/case/size variants and a future start date
         # still return the price the form displays.
         from datetime import date as _date
-        from pricing.models import (normalize_price_material,
+        from pricing.models import (normalize_price_channel,
+                                    normalize_price_material,
                                     normalize_price_size)
+        # Channel-aware (2026-12-29c 7): Finished Store Send to
+        # Sales Manager loads the MD sales_manager price; direct
+        # sale loads company. Default stays company for old clients.
+        _channel_raw = (request.GET.get("channel")
+                        or request.GET.get("price_channel")
+                        or request.GET.get("recipient_role")
+                        or ("sales_manager"
+                            if path == "/api/v1/sales-handovers/price/"
+                            else "company"))
+        channel = normalize_price_channel(_channel_raw) or "company"
         material = normalize_price_material(
             request.GET.get("material")
             or request.GET.get("material_type") or "")
@@ -1048,14 +1060,38 @@ def handle_v2(request, ep, user, role, params, data):
         mats = [material] if material in ("wheat", "maize") else ["wheat", "maize"]
         for mat in mats:
             price = PriceConfig.get_active_price(
-                "company", mat, size, on, allow_future=True)
+                channel, mat, size, on, allow_future=True)
             prices[mat] = (format(price.quantize(Decimal("0.01")), "f")
                            if price is not None else None)
-        return ok({"channel": "company", "product_size": size,
+        _both = {}
+        for _ch in ("sales_manager", "company"):
+            _both[_ch] = {}
+            for mat in ("wheat", "maize"):
+                _p = PriceConfig.get_active_price(
+                    _ch, mat, size, on, allow_future=True)
+                _both[_ch][mat] = (
+                    format(_p.quantize(Decimal("0.01")), "f")
+                    if _p is not None else None)
+        _unit = prices.get(material) if material in mats else None
+        return ok({"channel": channel,
+                   "channel_label": ("Sales Manager"
+                                     if channel == "sales_manager"
+                                     else "Company direct"),
+                   "product_size": size, "pack_size": size,
+                   "pack_size_kg": size.replace("kg", ""),
                    "material": material if material in mats else None,
+                   "material_label": (material.title()
+                                      if material in mats else None),
                    "date": on.isoformat(),
-                   "prices": prices, "price_locked": True,
-                   "unit_price": prices.get(material) if material else None})
+                   "prices": prices,
+                   "prices_by_channel": _both,
+                   "price_locked": True,
+                   "price_set": _unit is not None,
+                   "price": _unit,
+                   "price_per_pack": _unit,
+                   "md_price": _unit,
+                   "locked_price": _unit,
+                   "unit_price": _unit})
     if path == "/api/v1/staff/{id}/" and method in ("PATCH", "PUT", "POST"):
         return staff_edit(user, role, data, pid)
     if path == "/api/v1/staff/{id}/delete/" or \

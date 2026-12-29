@@ -122,7 +122,14 @@ class Pass3AggregatesTests(TestCase):
         self.assertEqual(totals["company_packs"], "27.00")
         self.assertEqual(totals["company_maize"], "19.00")
         self.assertEqual(totals["company_wheat"], "8.00")
-        self.assertEqual(totals["owed_total"], "15000.00")
+        # 2026-12-29c: owed_total = with_sales_managers +
+        # with_customers; customer-only total kept separate.
+        self.assertEqual(totals["customer_owed_total"], "15000.00")
+        from decimal import Decimal as _D
+        self.assertEqual(
+            _D(totals["with_sales_managers"])
+            + _D(totals["with_customers"]),
+            _D(totals["owed_total"]))
         self.assertEqual(totals["owed_customers"], 2)
         self.assertEqual(totals["sales_week_packs"], "4.00")
         self.assertEqual(totals["sales_week_amount"], "35000.00")
