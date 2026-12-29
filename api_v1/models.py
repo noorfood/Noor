@@ -172,15 +172,31 @@ class BranCollection(models.Model):
     customer_name = models.CharField(max_length=200)
     customer_phone = models.CharField(max_length=40, blank=True)
     bags = models.PositiveIntegerField()
-    status = models.CharField(max_length=16, default="pending_gm",
+    status = models.CharField(max_length=24, default="pending_gm",
         choices=[("pending_gm", "Waiting GM confirmation"),
+                 ("partial", "Part confirmed"),
                  ("confirmed", "Confirmed"),
-                 ("rejected", "Rejected")])
+                 ("rejected", "Rejected"),
+                 ("closed_with_shortage", "Closed with shortage")])
+    confirmed_bags = models.PositiveIntegerField(default=0)
+    shortage_qty = models.PositiveIntegerField(default=0)
+    shortage_reason = models.CharField(max_length=500, blank=True)
+    shortage_by_id = models.IntegerField(null=True, blank=True)
+    shortage_by_name = models.CharField(max_length=200, blank=True)
+    shortage_at = models.DateTimeField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    edit_history = models.JSONField(default=list, blank=True)
     recorded_by_id = models.IntegerField(db_index=True)
     confirmed_by_id = models.IntegerField(null=True, blank=True)
     confirmed_at = models.DateTimeField(null=True, blank=True)
     amount_paid = models.DecimalField(max_digits=14, decimal_places=2,
                                       null=True, blank=True)
+    # Integration 2026-12-29b: GM-entered total price for the bags
+    # (no bran price config exists; never invented server-side).
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2,
+                                     null=True, blank=True)
+    total_amount = models.DecimalField(max_digits=14, decimal_places=2,
+                                       null=True, blank=True)
     payment_status = models.CharField(max_length=10, blank=True,
         choices=[("partial", "Partial"), ("full", "Full")])
     payment_method = models.CharField(max_length=10, blank=True)
@@ -212,6 +228,14 @@ class RecordCorrection(models.Model):
                  ("applied", "Applied")])
     old_values = models.JSONField(default=dict)
     new_values = models.JSONField(default=dict)
+    # Sarah 2026-12-29: structured correct figure the MD approves,
+    # discussed-with-receiver tick, other party + receiver stance.
+    proposed_fields = models.JSONField(default=dict, blank=True)
+    discussed_with_receiver = models.BooleanField(default=False)
+    other_party_id = models.IntegerField(null=True, blank=True)
+    receiver_stance = models.CharField(max_length=20, blank=True)
+    receiver_reason = models.TextField(blank=True)
+    receiver_decided_at = models.DateTimeField(null=True, blank=True)
     decided_by_id = models.IntegerField(null=True, blank=True)
     decided_at = models.DateTimeField(null=True, blank=True)
     decision_note = models.CharField(max_length=500, blank=True)

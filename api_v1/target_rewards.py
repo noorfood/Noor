@@ -78,7 +78,12 @@ def target_progress(target):
         pct = round(float(gross * 100 / target_amount), 1)
     return {
         "period_start": start.isoformat(), "period_end": end.isoformat(),
-        "packs_sold": packs, "gross_amount": _money(gross),
+        "packs_sold": packs,
+        "own_packs_sold": int(agg["packs"] or 0),
+        "team_packs_sold": int(team["packs"] or 0),
+        "own_gross_amount": _money(_dec(agg["gross"])),
+        "team_gross_amount": _money(_dec(team["gross"])),
+        "gross_amount": _money(gross),
         "commission_retained": _money(
             _dec(agg["commission"]) + _dec(team["commission"])),
         "expected_company_amount": _money(

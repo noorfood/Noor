@@ -72,9 +72,8 @@ def _pending_sum(label, qty_field, **flt):
 
 
 def available_clean_bags(material):
-    pending = _pending_sum("bag_stock.ProductionTransfer", "bags",
-                           material=material, status="pending")
-    return bag_position(material, "clean_store") - pending
+    from .balances import pending_clean_bags
+    return bag_position(material, "clean_store") - pending_clean_bags(material)
 
 
 def production_packs(user_id, material, size):
@@ -88,8 +87,9 @@ def production_packs(user_id, material, size):
     for h in Handover.objects.filter(
             sent_by_id=user_id, material=material, pack_size_kg=size,
             status__in=("pending", "partial", "disputed")):
-        reserved += max(0, h.packs - (h.received_packs or 0)
-                        - (getattr(h, "returned_packs", 0) or 0))
+        reserved += h.packs - (h.received_packs or 0) \
+            - (getattr(h, "returned_packs", 0) or 0) \
+            - (getattr(h, "shortage_qty", 0) or 0)
     return held - reserved
 
 
@@ -97,14 +97,8 @@ def finished_packs(material, size):
     Stock = _model("bag_stock.FinishedStoreStock")
     row = Stock.objects.filter(material=material, pack_size_kg=size).first()
     held = row.packs if row else 0
-    reserved = _pending_sum("bag_stock.SalesGoodsHandover", "packs",
-                            material=material, pack_size_kg=size,
-                            status="pending")
-    Delivery = _model("finished_store.WarehouseDelivery")
-    reserved += Delivery.objects.filter(
-        material_type=material, status__in=("recorded", "pending")
-    ).aggregate(n=Sum("quantity"))["n"] or 0
-    return held - reserved
+    from .balances import pending_finished_packs
+    return held - pending_finished_packs(material, size)
 
 
 def staff_packs(user_id, material, size=Decimal("10")):
@@ -115,22 +109,25 @@ def staff_packs(user_id, material, size=Decimal("10")):
 
 
 def bran_available(material):
+    from .balances import pending_bran_bags
     from .custody import bran_balance
-    from .models import BranCollection
-    pending = BranCollection.objects.filter(
-        material=material, status="pending_gm").aggregate(
-        n=Sum("bags"))["n"] or 0
-    return bran_balance(material)[material] - pending
+    return bran_balance(material)[material] - pending_bran_bags(material)
 
 
-def money_available(user, role):
+def money_available(user, role, source=None):
+    from .balances import money_pending
+    if role == "gm" and source:
+        from .balances import gm_money_pools
+        pool = gm_money_pools(user).get(source)
+        available = dec(pool["available"]) if pool else Decimal("0")
+        # Unattributed opening money may sit in either pool.
+        from .models import OpeningBalance
+        opening = OpeningBalance.objects.filter(
+            staff_id=user.pk, balance_type="money").aggregate(
+            n=Sum("delta"))["n"] or Decimal("0")
+        return available + dec(opening)
     from .custody import money_in_hand
-    held = money_in_hand(user, role)
-    Handover = _model("commerce.MoneyHandover")
-    pending = Handover.objects.filter(
-        sender_id=user.pk, status="pending").aggregate(
-        n=Sum("amount"))["n"] or Decimal("0")
-    return held - pending
+    return money_in_hand(user, role) - money_pending(user.pk)
 
 
 # ------------------------------------------------- zero/negative guard ----
@@ -148,6 +145,16 @@ NONNEGATIVE_FIELDS = (
     "qty_returned", "qty_pieces_sold", "qty_pieces_returned",
     "counted_packs", "amount_paid", "paid_now", "balance",
     "amount_received_cash", "amount_received_transfer", "loss_weight_kg",
+    "shortage_qty", "amount_received", "money_received",
+)
+# Packs/bags are whole numbers (Sarah item 19); kg/money may decimal.
+WHOLE_FIELDS = (
+    "bags", "packs", "quantity", "qty", "qty_sold", "qty_given",
+    "issued_bags", "num_bags", "clean_bags", "input_bags_accounted",
+    "received_packs", "received_qty", "qty_received", "bags_used",
+    "qty_returned", "qty_pieces_sold", "qty_pieces_returned",
+    "qty_sacks", "confirmed_bags", "received_bags", "counted_packs",
+    "shortage_qty", "powder_bags", "powder_used_bags", "target_packs",
 )
 
 
@@ -163,6 +170,11 @@ def validate_positive(data):
             value = dec(data.get(name))
             if value is None or value < 0:
                 fields[name] = ["Enter zero or a positive number."]
+    for name in WHOLE_FIELDS:
+        if data.get(name) is not None:
+            value = dec(data.get(name))
+            if value is None or value != value.to_integral_value():
+                fields[name] = ["Enter a whole number."]
     if fields:
         raise E.ApiError(422, "validation_failed",
                          "Quantities and prices must be greater than zero.",
@@ -226,8 +238,38 @@ def check_create(ep, data, user, role):
                    _qty(data, "qty_sold", "packs", "quantity"),
                    f"{material} packs")
     elif res == "money-handovers" and ep["kind"] == "create":
-        check_held(money_available(user, role), _qty(data, "amount"),
-                   "company money")
+        source = str(data.get("source") or data.get("money_source")
+                     or data.get("source_type") or "").strip().lower()
+        source = {"sales_manager": "sales_manager_money",
+                  "manager_sales": "sales_manager_money",
+                  "direct": "direct_sales",
+                  "direct_sale": "direct_sales"}.get(source, source)
+        if role == "gm":
+            # GM Send to MD: choose the pool; capped at that pool.
+            if source not in ("direct_sales", "sales_manager_money",
+                              "bran_money"):
+                from .balances import gm_money_pools
+                pools = gm_money_pools(user)
+                raise E.ApiError(
+                    422, "validation_failed",
+                    "Choose whether this money is from direct sales or "
+                    "sales manager money.",
+                    {"source": ["Choose direct_sales or "
+                                "sales_manager_money."],
+                     "direct_sales_balance": [
+                         str(pools["direct_sales"]["available"])],
+                     "sales_manager_money_balance": [
+                         str(pools["sales_manager_money"]["available"])]})
+            data["source"] = source
+            check_held(money_available(user, role, source),
+                       _qty(data, "amount"),
+                       "direct sales money" if source == "direct_sales"
+                       else "sales manager money")
+        else:
+            if role == "sales_manager":
+                data["source"] = "sales_manager_money"
+            check_held(money_available(user, role), _qty(data, "amount"),
+                       "company money")
     elif res == "bran-collections" and ep["kind"] == "create":
         check_held(bran_available(material), _qty(data, "bags", "qty_sacks"),
                    f"bran {material} bags")
@@ -245,29 +287,31 @@ def check_create(ep, data, user, role):
 
 
 def check_cleaning_return(job, data):
-    """Closed job / zero return / over-accounted return blocked."""
+    """Sarah 16-19: never more than remaining with the cleaner;
+    Partial == remaining and Final < remaining refused with her exact
+    messages; Final short closes only with shortage_confirmed."""
     if job is None:
         return
-    if job.status == "closed":
+    if job.status in ("closed", "closed_with_shortage"):
         raise E.ApiError(409, "invalid_transition",
                          "This cleaning job is closed. Returns cannot "
                          "be added to it.",
                          {"status": ["Closed."]})
-    clean = _qty(data, "clean_bags", "bags")
+    from .handover_ops import validate_entry, whole_qty
+    clean = whole_qty(data.get("clean_bags", data.get("bags")), "clean_bags")
+    already = job.returns.aggregate(n=Sum("clean_bags"))["n"] or 0
+    remaining = job.issued_bags - already - (job.shortage_qty or 0)
+    entry_data = dict(data)
+    if data.get("return_type"):
+        entry_data["entry_type"] = data["return_type"]
+    validate_entry(remaining, clean, entry_data, goods=True,
+                   field="clean_bags")
     accounted = data.get("input_bags_accounted")
-    if clean <= 0 and not data.get("is_final"):
-        raise E.ApiError(422, "validation_failed",
-                         "Enter the clean bags received.",
-                         {"clean_bags": ["Enter a number greater than zero."]})
     if accounted is not None and dec(accounted, Decimal("0")) <= 0:
         raise E.ApiError(422, "validation_failed",
                          "Enter the bags accounted for.",
                          {"input_bags_accounted":
                           ["Enter a number greater than zero."]})
-    # Clean bags out cannot exceed bags still with the cleaner, unless
-    # the count genuinely differs -- owner rule: record-and-flag count
-    # differences on cleaning, so over-return is flagged, not blocked.
-    # Zero/closed are the hard blocks here.
 
 
 def check_team_result(distribution, data):
@@ -296,10 +340,9 @@ def _move_bags(material, source, destination, bags, actor, kind, **ref):
     Movement = _model("bag_stock.BagMovement")
     from datetime import date as _date
     if source:
-        pos, _ = Position.objects.get_or_create(
-            material=material, location=source)
-        pos.bags = max(0, pos.bags - int(bags))
-        pos.save(update_fields=["bags"])
+        from .handover_ops import debit as _debit
+        _debit("bag_stock.BagPosition", "bags", int(bags),
+               f"{material} bags", material=material, location=source)
     if destination:
         pos, _ = Position.objects.get_or_create(
             material=material, location=destination)
@@ -312,20 +355,16 @@ def _move_bags(material, source, destination, bags, actor, kind, **ref):
 
 
 def _debit_staff_packs(user_id, material, size, packs):
-    Stock = _model("bag_stock.SalesManagerStock")
-    row = Stock.objects.filter(officer_id=user_id, material=material,
-                               pack_size_kg=size).first()
-    if row:
-        row.packs = max(0, row.packs - int(packs))
-        row.save(update_fields=["packs"])
+    from .handover_ops import debit as _debit
+    _debit("bag_stock.SalesManagerStock", "packs", int(packs),
+           f"{material} packs", officer_id=user_id, material=material,
+           pack_size_kg=size)
 
 
 def _credit_staff_packs(user_id, material, size, packs):
-    Stock = _model("bag_stock.SalesManagerStock")
-    row, _ = Stock.objects.get_or_create(
-        officer_id=user_id, material=material, pack_size_kg=size)
-    row.packs += int(packs)
-    row.save(update_fields=["packs"])
+    from .handover_ops import credit as _credit
+    _credit("bag_stock.SalesManagerStock", "packs", int(packs),
+            officer_id=user_id, material=material, pack_size_kg=size)
 
 
 def post_create(ep, obj, data, user, role):

@@ -341,8 +341,10 @@ class HandoverWorkflowTests(TestCase):
         by_key = {b["key"]: b["quantity"] for b in cust["balances"]}
         self.assertEqual(by_key["money_in_hand"], 0)
         # Reject path: reason required, money stays with sender.
+        # Sarah 2026-12-29: GM must choose the money source.
         r = self.post("gm1", "/api/v1/money-handovers/",
-                      {"method": "transfer", "amount": "4000"})
+                      {"method": "transfer", "amount": "4000",
+                       "source": "sales_manager_money"})
         hid2 = r.json()["data"]["id"]
         r = self.post("md1", f"/api/v1/money-handovers/{hid2}/reject/", {})
         self.assertEqual(r.status_code, 422, r.content)
@@ -489,7 +491,8 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("prod1", "/api/v1/record-corrections/",
                       {"resource": "milling-records", "record_id": rec.pk,
                        "requested_change": "Bags were 9 not 10",
-                       "reason": "Miscount"})
+                       "reason": "Miscount",
+                       "proposed_fields": {"bags": 9}})
         self.assertEqual(r.status_code, 201, r.content)
         cid = r.json()["data"]["id"]
         r = self.post("md1", f"/api/v1/record-corrections/{cid}/decision/",
@@ -636,23 +639,34 @@ class HandoverWorkflowTests(TestCase):
                       f"/api/v1/production-handovers/{hid}/confirm-return/",
                       {"quantity": 11})
         self.assertEqual(r.status_code, 422, r.content)
-        # Sender confirms exact partial back: closes, custody unmoved.
+        # Sarah 2026-12-29: short return without shortage
+        # confirmation stays open with the exact message.
         r = self.post("raw1",
                       f"/api/v1/production-handovers/{hid}/confirm-return/",
                       {"quantity": 8})
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertIn("This is partial, not full.",
+                      r.json()["message"])
+        # With shortage confirmed it closes with shortage; the
+        # missing 2 bags leave sender stock, never phantom.
+        r = self.post("raw1",
+                      f"/api/v1/production-handovers/{hid}/confirm-return/",
+                      {"quantity": 8, "shortage_confirmed": True,
+                       "shortage_reason": "2 bags torn"})
         self.assertEqual(r.status_code, 200, r.content)
         d = r.json()["data"]
-        self.assertEqual(d["status"], "returned_confirmed")
+        self.assertEqual(d["status"], "closed_with_shortage")
+        self.assertEqual(d["status_label"], "Closed with shortage")
         self.assertEqual(d["return_confirmed_qty"], "8")
         self.assertEqual(d["return_short_qty"], "2")
         self.assertEqual(BagPosition.objects.get(
-            material="maize", location="clean_store").bags, 50)
+            material="maize", location="clean_store").bags, 48)
         # Receiver notified of confirmation; second confirm refused.
         self.assertTrue(Notification.objects.filter(
             user_id=self.prod.pk, event_key__startswith="return_confirmed").exists())
         r = self.post("raw1",
                       f"/api/v1/production-handovers/{hid}/confirm-return/",
-                      {"quantity": 8})
+                      {"quantity": 8, "shortage_confirmed": True})
         self.assertEqual(r.status_code, 409, r.content)
 
     def test_confirm_return_finished_full_qty_default(self):

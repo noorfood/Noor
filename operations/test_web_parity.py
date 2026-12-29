@@ -194,7 +194,8 @@ class WebParityTests(TestCase):
         rec = MillingRecord.objects.get()
         r = self.clients['prod'].post(reverse('operations:corrections'), {
             'resource': 'milling-records', 'record_id': rec.pk,
-            'requested_change': 'Bags were wrong', 'reason': 'typo'})
+            'requested_change': 'Bags were wrong', 'reason': 'typo',
+            'field': 'bags', 'value': '4'})
         self.assertEqual(r.status_code, 302, r.content[:800])
         c = RecordCorrection.objects.get()
         # requester cannot approve own request

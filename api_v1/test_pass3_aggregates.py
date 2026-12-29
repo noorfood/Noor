@@ -103,20 +103,21 @@ class Pass3AggregatesTests(TestCase):
         chain = {row["stage"]: row for row in figures["hero_chain"]}
         self.assertEqual(
             [row["stage"] for row in figures["hero_chain"]],
-            ["raw", "clean", "production", "finished", "sales",
-             "warehouse"])
+            ["raw", "clean", "production", "mill", "pack", "finished",
+             "sales", "warehouse", "bran"])
         self.assertEqual(chain["raw"]["total"], "14.00")
         self.assertEqual(chain["clean"]["maize"], "5.00")  # incl transit
         self.assertEqual(chain["clean"]["total"], "6.00")
         self.assertEqual(chain["production"]["total"], "7.00")
-        self.assertEqual(chain["finished"]["total"], "11.00")
+        self.assertEqual(chain["pack"]["total"], "5.00")
+        self.assertEqual(chain["finished"]["total"], "6.00")
         self.assertEqual(chain["sales"]["total"], "16.00")
         # Accepted only; pending warehouse packs stay finished-side.
         self.assertEqual(chain["warehouse"]["total"], "8.00")
         for row in figures["hero_chain"]:
             for key in ("maize", "wheat", "total"):
                 self.assertMoney(row[key])
-            self.assertIn(row["unit"], ("bags", "packs"))
+            self.assertIn(row["unit"], ("bags", "packs", "kg"))
         totals = figures["md_totals"]
         self.assertEqual(totals["company_packs"], "27.00")
         self.assertEqual(totals["company_maize"], "19.00")
@@ -157,8 +158,9 @@ class Pass3AggregatesTests(TestCase):
         self.assertIsNone(liability["price"])
 
     def test_role_gating_fail_closed(self):
-        cases = {"raw_store": (self.raw, ["raw", "clean"]),
-                 "production": (self.prod, ["production"]),
+        cases = {"raw_store": (self.raw, ["raw", "clean", "bran"]),
+                 "production": (self.prod,
+                                ["production", "mill", "pack"]),
                  "finished_store": (self.fin, ["finished", "warehouse"])}
         for role, (user, stages) in cases.items():
             figures = dashboard_figures(role, user)
@@ -186,8 +188,8 @@ class Pass3AggregatesTests(TestCase):
         self.assertEqual(share["maize"]["amount"], "27000.00")
         self.assertEqual(share["wheat"]["amount"], "8000.00")
         self.assertEqual([r["stage"] for r in charts["funnel"]],
-                         ["raw", "clean", "production", "finished",
-                          "sales", "warehouse"])
+                         ["raw", "clean", "production", "mill", "pack",
+                          "finished", "sales", "warehouse", "bran"])
         funnel = {r["stage"]: r["count"] for r in charts["funnel"]}
         self.assertEqual(funnel["warehouse"], 2)
         ageing = {r["bucket"]: r for r in charts["ageing"]}

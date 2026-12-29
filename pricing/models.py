@@ -440,6 +440,12 @@ class OperationalExpense(models.Model):
     description = models.CharField(max_length=255, help_text='E.g., Fuel, Salaries, Maintenance')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     notes = models.TextField(blank=True)
+    # Integration 2026-12-29b: category/paid-to/tender were sent by
+    # the app and silently dropped; store them on the record.
+    category = models.CharField(max_length=120, blank=True, default='')
+    paid_to = models.CharField(max_length=200, blank=True, default='')
+    tender = models.CharField(max_length=20, blank=True, default='')
+    attachment_id = models.CharField(max_length=64, blank=True, default='')
     recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role__in': ['md', 'manager']})
     # Decision flow (v2): recorder cannot decide own expense; MD/GM other party decides.
     status = models.CharField(max_length=16, choices=[('pending','Waiting decision'),('approved','Approved'),('rejected','Rejected')], default='pending')

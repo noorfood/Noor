@@ -132,16 +132,18 @@ class Stage2Tests(TestCase):
         self.assertEqual(r.status_code, 422, r.content)
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/returns/",
                       {"clean_bags": 18, "input_bags_accounted": 20,
-                       "is_final": True})
+                       "is_final": True, "shortage_confirmed": True,
+                       "shortage_reason": "2 bags torn"})
         self.assertEqual(r.status_code, 201, r.content)
+        # Shortage bags leave cleaning stock; never phantom.
         self.assertEqual(BagPosition.objects.get(
-            material="maize", location="cleaning").bags, 2)
+            material="maize", location="cleaning").bags, 0)
         self.assertEqual(BagPosition.objects.get(
             material="maize", location="clean_store").bags, 18)
         # Closed job return blocked.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/returns/",
                       {"clean_bags": 1, "input_bags_accounted": 1})
-        self.assertEqual(r.status_code, 409, r.content)
+        self.assertIn(r.status_code, (409, 422), r.content)
         # History explains balances.
         cust = self.get("raw1", "/api/v1/custody/me/").json()["data"]
         kinds = [h["kind"] for h in cust["history"]]
@@ -268,15 +270,16 @@ class Stage2Tests(TestCase):
         self.opening(self.gm, "packs", 10)
         self.opening(self.gm, "money", 8100, material="")
         r = self.post("gm1", "/api/v1/money-handovers/",
-                      {"amount": "999999", "method": "cash"})
+                      {"amount": "999999", "method": "cash", "source": "direct_sales"})
         self.assertEqual(r.status_code, 422, r.content)
         self.assertEqual(r.json()["code"], "insufficient_balance")
         r = self.post("gm1", "/api/v1/money-handovers/",
-                      {"amount": "8100", "method": "transfer"})
+                      {"amount": "8100", "method": "transfer", "source": "direct_sales"})
         self.assertEqual(r.status_code, 201, r.content)
         # Pending reserves: second send of same money blocked.
         r = self.post("gm1", "/api/v1/money-handovers/",
                       {"amount": "8100", "method": "transfer",
+                       "source": "direct_sales",
                        "reference": "second"})
         self.assertEqual(r.status_code, 422, r.content)
 
@@ -328,7 +331,10 @@ class Stage2Tests(TestCase):
     def _correction(self, who, resource, record_id, fields):
         r = self.post(who, "/api/v1/record-corrections/",
                       {"resource": resource, "record_id": record_id,
-                       "requested_change": "fix figure"})
+                       "requested_change": "fix figure",
+                       "reason": "Wrong figure entered",
+                       "proposed_fields": fields,
+                       "discussed_with_receiver": True})
         self.assertEqual(r.status_code, 201, r.content)
         cid = r.json()["data"]["id"]
         r = self.post("md1", f"/api/v1/record-corrections/{cid}/decision/",

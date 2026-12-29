@@ -151,15 +151,18 @@ class GapTests(TestCase):
                       {"material": "maize", "cleaner": "Cleaner A", "issued_bags": 10})
         jid = r.json()["data"]["id"]
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/returns/",
-                      {"clean_bags": 9, "is_final": True})
+                      {"clean_bags": 9, "is_final": True,
+                       "shortage_confirmed": True,
+                       "shortage_reason": "1 bag missing"})
         self.assertEqual(r.status_code, 201, r.content)
         job = self.get("md1", f"/api/v1/cleaning-jobs/{jid}/").json()["data"]
-        # Owner 2026-12-25: final receipt closes the job; the count
-        # difference is recorded and flagged to the MD, not stuck.
-        self.assertEqual(job["status"], "closed")
+        # Sarah 2026-12-29: final short + shortage confirmed closes
+        # as Closed with shortage, flagged to the MD.
+        self.assertEqual(job["status"], "closed_with_shortage")
         self.assertTrue(job["counts_differ"])
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{jid}/close/", {"accept_difference": True})
-        self.assertEqual(r.json()["data"]["status"], "closed")
+        self.assertEqual(r.json()["data"]["status"],
+                         "closed_with_shortage")
 
     # G6 thread + review
     def test_thread_and_production_review(self):

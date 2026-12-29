@@ -107,7 +107,9 @@ class Stage3Tests(TestCase):
             issued_by=self.raw, status="in_progress")
         r = self.call("raw1", "POST",
                       f"/api/v1/cleaning-jobs/{job.pk}/returns/",
-                      {"clean_bags": 8, "is_final": True})
+                      {"clean_bags": 8, "is_final": True,
+                       "shortage_confirmed": True,
+                       "shortage_reason": "2 bags missing"})
         self.assertIn(r.status_code, (200, 201), r.content)
         rows = Notification.objects.filter(
             kind="cleaning_count_difference")

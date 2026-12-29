@@ -88,7 +88,8 @@ class Stage1ServerTests(TestCase):
             record_id=m.pk, requested_change="x", status="rejected")
         r = self.post("prod1", "/api/v1/record-corrections/",
                       {"resource": "milling-records", "record_id": m.pk,
-                       "requested_change": "bags 6"})
+                       "requested_change": "bags 6", "reason": "Miscount",
+                       "proposed_fields": {"bags": 6}})
         self.assertEqual(r.status_code, 201, r.content)
         cid = r.json()["data"]["id"]
         self.assertNotEqual(cid, m.pk)

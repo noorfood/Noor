@@ -205,7 +205,9 @@ class CustodyBatchTests(TestCase):
         r = self.post("prod1", "/api/v1/record-corrections/",
                       {"resource": "milling-records", "record_id": mid,
                        "requested_change": "Powder was 420 kg, not 415 kg.",
-                       "reason": "Scale re-read."})
+                       "reason": "Scale re-read.",
+                       # Sarah 2026-12-29: correct figure required.
+                       "proposed_fields": {"powder_kg": "420"}})
         self.assertEqual(r.status_code, 201, r.content)
         cid = r.json()["data"]["id"]
         # cannot apply before MD approval; GM cannot decide

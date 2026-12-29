@@ -58,13 +58,22 @@ class CleaningFlowTests(TestCase):
         job = CleaningJob.objects.get(pk=jid)
         self.assertEqual(job.status, "in_progress")
 
-        # Final short, reason given: closes + MD alerted with full payload.
+        # Sarah 2026-12-29: final short without shortage
+        # confirmation is refused and stays open.
         r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
                       {"clean_bags": 9, "return_type": "final",
                        "reason": "Two bags torn", "date": "2026-12-22"})
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertIn("This is partial, not full.", r.json()["message"])
+        # With shortage confirmed: Closed with shortage + MD alerted.
+        r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
+                      {"clean_bags": 9, "return_type": "final",
+                       "shortage_confirmed": True,
+                       "reason": "Two bags torn", "date": "2026-12-22"})
         self.assertEqual(r.status_code, 201, r.content)
         job.refresh_from_db()
-        self.assertEqual(job.status, "closed")
+        self.assertEqual(job.status, "closed_with_shortage")
+        self.assertEqual(job.shortage_qty, 3)
         self.assertTrue(job.counts_differ)
         rows = Notification.objects.filter(
             kind="cleaning_count_difference", user_id=self.md.pk)
@@ -81,7 +90,8 @@ class CleaningFlowTests(TestCase):
         r = self.call("raw1", "GET", f"/api/v1/cleaning-jobs/{jid}/")
         self.assertEqual(r.status_code, 200, r.content)
         out = r.json()["data"]
-        self.assertEqual(out["status"], "closed")
+        self.assertEqual(out["status"], "closed_with_shortage")
+        self.assertEqual(out["status_label"], "Closed with shortage")
         self.assertEqual(out["quantity_sent"], 20)
         self.assertEqual(out["total_received"], 17)
         self.assertEqual(out["shortfall_bags"], 3)
@@ -95,9 +105,11 @@ class CleaningFlowTests(TestCase):
         jid = self.send(bags=10, cleaner="Bello")["id"]
         r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
                       {"clean_bags": 7, "is_final": True,
+                       "shortage_confirmed": True,
                        "date": "2026-12-21"})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(CleaningJob.objects.get(pk=jid).status, "closed")
+        self.assertEqual(CleaningJob.objects.get(pk=jid).status,
+                         "closed_with_shortage")
         row = Notification.objects.get(
             kind="cleaning_count_difference", user_id=self.md.pk)
         self.assertEqual(row.payload["cleaner"], "Bello")
@@ -105,23 +117,17 @@ class CleaningFlowTests(TestCase):
         self.assertEqual(row.payload["reason"], "")
 
     def test_partial_full_amount_stays_in_progress_over_flagged(self):
+        # Sarah 2026-12-29: partial == expected and over-return are
+        # refused with exact messages; nothing phantom is recorded.
         jid = self.send(bags=10)["id"]
         r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
                       {"clean_bags": 10, "return_type": "partial",
                        "date": "2026-12-21"})
-        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertIn("This is full, not partial.", r.json()["message"])
+        r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
+                      {"clean_bags": 12, "return_type": "final",
+                       "date": "2026-12-22"})
+        self.assertEqual(r.status_code, 422, r.content)
         job = CleaningJob.objects.get(pk=jid)
         self.assertEqual(job.status, "in_progress")
-        self.assertFalse(job.counts_differ)
-        # Over-received: recorded, flagged, MD alerted, still open.
-        r = self.call("raw1", "POST", f"/api/v1/cleaning-jobs/{jid}/returns/",
-                      {"clean_bags": 2, "return_type": "partial",
-                       "date": "2026-12-22"})
-        self.assertEqual(r.status_code, 201, r.content)
-        job.refresh_from_db()
-        self.assertEqual(job.status, "in_progress")
-        self.assertTrue(job.counts_differ)
-        row = Notification.objects.get(
-            kind="cleaning_count_difference", user_id=self.md.pk)
-        self.assertEqual(row.payload["over_received"], 2)
-        self.assertTrue(row.payload["over_issued"])

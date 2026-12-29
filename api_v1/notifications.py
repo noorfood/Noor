@@ -88,6 +88,10 @@ MATRIX = {
     "handover_waiting": _e(
         ["receiver"], True, "handover", "Handover waiting",
         "A handover is waiting for your confirmation.", "handover_detail"),
+    "handover_edited": _e(
+        ["receiver"], True, "handover", "Handover updated",
+        "The sender updated a handover waiting for you. "
+        "Check the latest figure.", "handover_detail"),
     "handover_accepted": _e(
         ["sender"], False, "handover", "Handover accepted",
         "Your handover was accepted.", "handover_detail"),
@@ -114,12 +118,16 @@ MATRIX = {
         ["gm"], True, "review", "Item needs review",
         "An item is waiting for review.", "review_queue"),
     "correction_requested": _e(
-        ["md"], True, "review", "Correction requested",
+        ["md", "receiver"], True, "review", "Correction requested",
         "A correction was requested and needs a decision.",
         "correction_detail"),
     "correction_decided": _e(
-        ["sender"], False, "review", "Correction decided",
+        ["sender", "receiver"], False, "review", "Correction decided",
         "A correction request was decided.", "correction_detail"),
+    "correction_applied": _e(
+        ["receiver", "md"], False, "review", "Correction applied",
+        "A correction was applied to a record you are part of.",
+        "correction_detail"),
     # -- Money: receiver + GM while waiting, sender + MD when confirmed ----
     "money_waiting": _e(
         ["receiver"], True, "money", "Money waiting",
@@ -298,7 +306,7 @@ SUPPRESSED_EVENTS = frozenset({
 #: outcome), decided/accepted/confirmed outcomes, waiting handovers
 #: (receiver must act), ageing (responsible person must act).
 REVIEWER_DECISION_EVENTS = frozenset({
-    "expense_approval_needed", "correction_requested", "needs_review",
+    "expense_approval_needed", "needs_review",
     "credit_override_requested", "credit_blocked", "merge_suggestion",
     "warehouse_waiting_verification", "bran_confirm_needed",
     "damaged_decision_needed", "discrepancy",

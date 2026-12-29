@@ -62,7 +62,8 @@ LABELS = {"pending": "Pending", "waiting": "Waiting",
           "assign": "Assign", "change": "Change", "swap": "Swap",
           "remove_role": "Remove role", "remove_staff": "Remove staff",
           "resolve_conflict": "Resolve conflict",
-          "signed_out": "Signed out", "ready": "Ready"}
+          "signed_out": "Signed out", "ready": "Ready",
+          "closed_with_shortage": "Closed with shortage"}
 
 
 def plain_label(value):
@@ -101,6 +102,47 @@ def _add_labels(out):
     return out
 
 
+
+RECORD_TYPES = {
+    "ReportedSale": "reported-sales", "MoneyHandover": "money-handovers",
+    "DirectSalePayment": "direct-sales",
+    "ProductionTransfer": "production-handovers",
+    "FinishedHandover": "finished-handovers",
+    "SalesGoodsHandover": "sales-handovers",
+    "CleaningJob": "cleaning-jobs", "RawMaterialReceipt": "raw-receipts",
+    "WarehouseDelivery": "warehouse-deliveries",
+    "MillingRecord": "milling-records",
+    "PackagingRecord": "packaging-records",
+    "BranReceipt": "bran-receipts", "BrandSale": "bran-sales",
+    "MoneyCorrectionRequest": "money-corrections",
+    "SalesDistributionRecord": "distributions",
+    "SalesResult": "team-sales", "OperationalExpense": "expenses",
+    "BranCollection": "bran-collections",
+    "RecordCorrection": "record-corrections",
+    "SalesTarget": "targets", "PriceConfig": "prices",
+    "PackagingCostConfig": "cost-rates", "AuditLog": "audit",
+    "User": "staff", "Attachment": "attachments",
+    "FinishedStoreCount": "store-counts",
+}
+
+
+def _user_name(uid):
+    if not uid:
+        return ""
+    try:
+        from accounts.models import User as _AcctUser
+        u = _AcctUser.objects.filter(pk=uid).first()
+        return ((getattr(u, "full_name", "") or u.username) if u else "")
+    except Exception:
+        return ""
+
+
+def _dec_or_none(v):
+    try:
+        return decimal.Decimal(str(v)) if v is not None else None
+    except Exception:
+        return None
+
 def serialize(obj, role=None, user=None):
     if obj is None: return None
     if isinstance(obj, dict): return _add_labels(_clean(obj, role))
@@ -116,6 +158,8 @@ def serialize(obj, role=None, user=None):
         merged = dict(obj.payload or {})
         merged.update({k: out[k] for k in ("id", "kind", "reference", "status", "parent_id", "created_at")})
         merged["generic_record"] = True
+        merged["record_type"] = obj.kind
+        merged["resource"] = obj.kind
         from .qr import payload_for_obj
         merged["qr_payload"] = payload_for_obj(obj)
         _uid = getattr(user, "pk", user)
@@ -208,6 +252,11 @@ def serialize(obj, role=None, user=None):
         "ReportedSale": "reported-sales",
         "MoneyHandover": "money-handovers",
         "BranCollection": "bran-collections",
+        "RawMaterialReceipt": "raw-receipts",
+        "DirectSalePayment": "direct-sales",
+        "SalesDistributionRecord": "distributions",
+        "WarehouseDelivery": "warehouse-deliveries",
+        "BranReceipt": "bran-receipts",
     }
     _res = _CORRECTION_RESOURCES.get(obj.__class__.__name__)
     if _res and obj.pk:
@@ -218,14 +267,103 @@ def serialize(obj, role=None, user=None):
                 status="applied").order_by("id"))
             if _applied:
                 out["edited"] = True
+                def _nm(uid):
+                    if not uid:
+                        return ""
+                    from django.contrib.auth import get_user_model
+                    _u = get_user_model().objects.filter(pk=uid).first()
+                    return ((getattr(_u, "full_name", "") or _u.username)
+                            if _u else "")
                 out["corrections"] = [{
                     "id": c.pk, "old_values": c.old_values,
                     "new_values": c.new_values,
+                    "proposed_fields": c.proposed_fields or {},
+                    "reason": c.reason,
                     "requested_by": c.requested_by_id,
+                    "requested_by_name": _nm(c.requested_by_id),
+                    "other_party_id": c.other_party_id,
+                    "other_party_name": _nm(c.other_party_id),
+                    "discussed_with_receiver":
+                        bool(c.discussed_with_receiver),
+                    "decided_by": c.decided_by_id,
+                    "decided_by_name": _nm(c.decided_by_id),
+                    "decided_at": c.decided_at.isoformat()
+                    if c.decided_at else None,
+                    "decision_note": c.decision_note,
+                    "md_decision": c.status,
                     "applied_by": c.applied_by_id,
+                    "applied_by_name": _nm(c.applied_by_id),
                     "applied_at": c.applied_at.isoformat()
                     if c.applied_at else None,
                 } for c in _applied]
+        except Exception:
+            pass
+    # Sarah 2026-12-29 generic receipt fields on every handover/sale.
+    _cls = obj.__class__.__name__
+    if _cls in ("ProductionTransfer", "FinishedHandover",
+                "SalesGoodsHandover", "MoneyHandover", "BranCollection",
+                "WarehouseDelivery", "CleaningJob"):
+        out.setdefault("receipt_number",
+                       out.get("reference") or f"{_cls[:3].upper()}-{obj.pk}")
+        _sender_id = next((getattr(obj, a, None) for a in (
+            "sender_id", "sent_by_id", "recorded_by_id", "issued_by_id")
+            if getattr(obj, a, None)), None)
+        if _sender_id:
+            try:
+                from django.contrib.auth import get_user_model
+                _su = get_user_model().objects.filter(pk=_sender_id).first()
+                out["sender_name"] = ((getattr(_su, "full_name", "") or _su.username)
+                                      if _su else "")
+                out["sender_id"] = _sender_id
+            except Exception:
+                out["sender_name"] = ""
+        _mat = getattr(obj, "material", None) or getattr(
+            obj, "material_type", None)
+        if _mat:
+            out.setdefault("material", _mat)
+        _sent = next((getattr(obj, a, None) for a in (
+            "bags", "packs", "quantity", "amount", "issued_bags")
+            if getattr(obj, a, None) is not None), None)
+        _recv = next((getattr(obj, a, None) for a in (
+            "received_bags", "received_packs", "received_quantity",
+            "confirmed_bags") if getattr(obj, a, None) is not None), 0)
+        if _sent is not None:
+            try:
+                _remaining = _sent - (_recv or 0) - (
+                    getattr(obj, "shortage_qty", 0) or 0)
+            except Exception:
+                _remaining = _sent
+            out["quantity"] = _remaining
+            out["remaining_quantity"] = _remaining
+            out["sent_quantity"] = _sent
+            out["received_quantity"] = _recv or 0
+    if _cls == "ReportedSale":
+        out["expected_total"] = out.get("total")
+        out["customer_name"] = obj.buyer
+        out["customer_phone"] = getattr(obj, "customer_phone", "") or ""
+    if _cls == "DirectSalePayment":
+        out["expected_total"] = out.get("total_sale_value")
+        out["customer_name"] = obj.buyer_name
+    # App shortage aliases (integration 2026-12-29).
+    _sq = getattr(obj, "shortage_qty", None)
+    if _sq is not None or getattr(obj, "status", "") == \
+            "closed_with_shortage":
+        out["shortage_confirmed"] = bool(
+            (_sq or 0) > 0
+            or getattr(obj, "status", "") == "closed_with_shortage")
+        out["shortage_quantity"] = _sq or 0
+        out["missing_quantity"] = _sq or 0
+    if _cls == "SalesDistributionRecord":
+        try:
+            from django.db.models import Sum as _Sum
+            _agg = obj.results.filter(is_corrected=False).aggregate(
+                sold=_Sum("qty_sold"), returned=_Sum("qty_returned"))
+            out["qty_sold"] = _agg["sold"] or 0
+            out["qty_returned"] = _agg["returned"] or 0
+            from .team_sales import distribution_remaining as _dr
+            _rem = _dr(obj)
+            out["remaining_quantity"] = format(_rem, "f")
+            out["remaining_packs"] = format(_rem, "f")
         except Exception:
             pass
     # Stage 4 plain labels / flag fields (never "Pending Md").
@@ -235,7 +373,8 @@ def serialize(obj, role=None, user=None):
                "needs_review": "Needs review", "returned_confirmed": "Return confirmed",
                "confirm_return": "Confirm return", "recorded": "Recorded",
                "normal": "Normal", "full": "Paid in full", "part": "Part paid",
-               "partial": "Part received", "closed": "Closed"}
+               "partial": "Part received", "closed": "Closed",
+               "closed_with_shortage": "Closed with shortage"}
     if obj.__class__.__name__ == "CleaningJob":
         _returns = list(obj.returns.order_by("date", "id")) if obj.pk else []
         _ret = sum(r.clean_bags for r in _returns)
@@ -258,6 +397,7 @@ def serialize(obj, role=None, user=None):
             "return_type_label": "Final" if r.is_final else "Partial",
             "reason": getattr(r, "reason", "") or "",
             "received_by": r.received_by_id,
+            "received_by_name": _user_name(r.received_by_id),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         } for r in _returns]
     if obj.__class__.__name__ in ("MillingRecord", "PackagingRecord"):
@@ -285,6 +425,244 @@ def serialize(obj, role=None, user=None):
         out["expected_label"] = "Expected (all outstanding sales)"
         out["expected_note"] = ("Expected is all outstanding company money "
                                 "from this sender, not only the last sale.")
+    # ---- integration 2026-12-29b additive fields ----
+    _cls2 = obj.__class__.__name__
+    out["record_type"] = RECORD_TYPES.get(_cls2, _cls2)
+    out.setdefault("resource", out["record_type"])
+    if _cls2 in ("SalesDistributionRecord", "SalesResult"):
+        try:
+            out["sales_person_name"] = obj.sales_person.name
+        except Exception:
+            out["sales_person_name"] = ""
+    if _cls2 == "ReportedSale":
+        _paid = _dec_or_none(obj.amount_paid)
+        try:
+            from django.db.models import Sum as _S2
+            _pay_sum = obj.customer_payments.aggregate(
+                n=_S2("amount"))["n"]
+            if _pay_sum is not None:
+                _paid = max(_paid or decimal.Decimal("0"),
+                            decimal.Decimal(str(_pay_sum)))
+        except Exception:
+            pass
+        # Unknown stays null, never zero (legacy blank rows).
+        out["amount_paid"] = (format(_paid, "f")
+                              if _paid is not None else None)
+        out["balance"] = (format(
+            decimal.Decimal(str(obj.total or 0)) - _paid, "f")
+            if _paid is not None else None)
+        out["outstanding_balance"] = out["balance"]
+        if _paid is not None and not out.get("payment_status"):
+            out["payment_status"] = (
+                "full" if _paid >= decimal.Decimal(str(obj.total or 0))
+                else "partial")
+        # Money-handover link: has this seller sent money after sale?
+        try:
+            from django.apps import apps as _apps2
+            _MH = _apps2.get_model("commerce.MoneyHandover")
+            _link = _MH.objects.filter(
+                sender_id=obj.recorded_by_id,
+                created_at__gte=obj.created_at).order_by("id").first()
+            out["money_handover_id"] = _link.pk if _link else None
+            out["money_sent_status"] = _link.status if _link else None
+            out["money_sent"] = bool(_link)
+        except Exception:
+            out["money_sent"] = False
+    if _cls2 == "DirectSalePayment":
+        try:
+            from django.apps import apps as _apps2
+            _MH = _apps2.get_model("commerce.MoneyHandover")
+            _link = _MH.objects.filter(
+                sender_id=obj.recorded_by_id, route="gm_to_md",
+                created_at__gte=obj.created_at).order_by("id").first()
+            out["money_handover_id"] = _link.pk if _link else None
+            out["money_sent_status"] = _link.status if _link else None
+            out["money_sent"] = bool(_link)
+        except Exception:
+            out["money_sent"] = False
+    if _cls2 == "MoneyHandover":
+        _confirmed = decimal.Decimal("0"); _last = None
+        try:
+            for _r in obj.receipts.order_by("id"):
+                if _r.corrections.filter(status="approved").exists():
+                    continue
+                _confirmed += decimal.Decimal(str(_r.amount or 0))
+                _last = _r
+        except Exception:
+            pass
+        _amt = decimal.Decimal(str(obj.amount or 0))
+        out["confirmed_amount"] = format(_confirmed, "f")
+        out["amount_received"] = format(_confirmed, "f")
+        out["received_quantity"] = format(_confirmed, "f")
+        out["remaining_quantity"] = format(
+            max(_amt - _confirmed, decimal.Decimal("0")), "f")
+        out["remaining_amount"] = out["remaining_quantity"]
+        out["confirmed_by"] = _last.actor_id if _last else obj.decided_by_id
+        out["confirmed_by_name"] = _user_name(out["confirmed_by"])
+        out["confirmed_at"] = (
+            _last.created_at.isoformat() if _last and _last.created_at
+            else obj.decided_at.isoformat() if obj.decided_at else None)
+        out["payment_method"] = obj.method
+        out["receiver_name"] = _user_name(obj.recipient_id)
+        out["received_at"] = out["confirmed_at"]
+    if _cls2 in ("ProductionTransfer", "FinishedHandover",
+                 "SalesGoodsHandover", "WarehouseDelivery"):
+        _recv_qty = next((getattr(obj, a, None) for a in (
+            "received_bags", "received_packs", "received_quantity")
+            if getattr(obj, a, None) is not None), 0)
+        _decider = next((getattr(obj, a, None) for a in (
+            "decision_by_id", "decided_by_id", "resolved_by_id",
+            "confirmed_by_id") if getattr(obj, a, None)), None)
+        out["received_at"] = (
+            obj.decided_at.isoformat()
+            if getattr(obj, "decided_at", None) and (_recv_qty or 0) > 0
+            else getattr(obj, "confirmed_at", None).isoformat()
+            if getattr(obj, "confirmed_at", None) and (_recv_qty or 0) > 0
+            else None)
+        out["confirmed_at"] = out["received_at"]
+        out["receiver_name"] = (
+            _user_name(_decider) or _user_name(
+                getattr(obj, "recipient_id", None))
+            or out.get("receiver_name") or "")
+        out["received_by_name"] = out["receiver_name"]
+    if _cls2 == "FinishedHandover":
+        _flagged = int(getattr(obj, "shortage_qty", 0) or 0)
+        if obj.status == "disputed" and not _flagged:
+            _flagged = max(int(obj.packs or 0)
+                           - int(obj.received_packs or 0)
+                           - int(obj.returned_packs or 0), 0)
+        out["flagged_packs"] = _flagged
+        out["packs_affected"] = _flagged
+        out["remaining_packs"] = max(
+            int(obj.packs or 0) - int(obj.received_packs or 0)
+            - int(obj.returned_packs or 0)
+            - int(getattr(obj, "shortage_qty", 0) or 0), 0)
+    if _cls2 == "SalesGoodsHandover":
+        _price = None
+        try:
+            from .aggregates import _md_pack_price
+            from . import auth as _A2
+            _recip = _A2.user_model().objects.filter(
+                pk=obj.recipient_id).first()
+            _channel = ("sales_manager"
+                        if _recip and _A2.role_of(_recip)
+                        == "sales_manager" else "company")
+            _price = _md_pack_price(_channel, obj.material,
+                                    obj.pack_size_kg)
+        except Exception:
+            _price = None
+        out["price_per_pack"] = (format(_price, "f")
+                                 if _price is not None else None)
+        out["unit_price"] = out["price_per_pack"]
+        out["value"] = (format(_price * decimal.Decimal(
+            str(obj.packs or 0)), "f") if _price is not None else None)
+        out["total_value"] = out["value"]
+        out["value_basis"] = ("Packs x MD price (gross)"
+                              if _price is not None else
+                              "Unknown - MD price not set yet")
+    if _cls2 == "CleaningJob":
+        _final = None
+        try:
+            _final = obj.returns.filter(is_final=True).order_by(
+                "id").last() or (
+                obj.returns.order_by("id").last()
+                if obj.status in ("closed", "closed_with_shortage")
+                else None)
+        except Exception:
+            _final = None
+        out["completed_at"] = (
+            _final.created_at.isoformat()
+            if _final and _final.created_at else None)
+    if _cls2 == "BranCollection":
+        _total = _dec_or_none(getattr(obj, "total_amount", None))
+        _unit = _dec_or_none(getattr(obj, "unit_price", None))
+        if _total is None and _unit is not None:
+            _total = _unit * decimal.Decimal(str(obj.bags or 0))
+        if _unit is None and _total is not None and obj.bags:
+            _unit = _total / decimal.Decimal(str(obj.bags))
+        _paid = _dec_or_none(obj.amount_paid)
+        out["unit_price"] = format(_unit, "f") if _unit is not None else None
+        out["price_per_bag"] = out["unit_price"]
+        out["price_per_sack"] = out["unit_price"]
+        out["total_amount"] = (format(_total, "f")
+                               if _total is not None else None)
+        out["total"] = out["total_amount"]
+        out["balance"] = (format(_total - (_paid or decimal.Decimal("0")),
+                                 "f") if _total is not None else None)
+        out["recorded_by_name"] = _user_name(obj.recorded_by_id)
+        out["confirmed_by_name"] = _user_name(obj.confirmed_by_id)
+    if _cls2 == "BrandSale":
+        _paid = (decimal.Decimal(str(obj.amount_cash or 0))
+                 + decimal.Decimal(str(obj.amount_transfer or 0)))
+        out["unit_price"] = format(
+            decimal.Decimal(str(obj.price_per_sack or 0)), "f")
+        out["amount_paid"] = format(_paid, "f")
+        out["balance"] = format(
+            decimal.Decimal(str(obj.total_amount or 0)) - _paid, "f")
+    if _cls2 == "OperationalExpense":
+        out["payment_method"] = getattr(obj, "tender", "") or None
+        out["category"] = getattr(obj, "category", "") or ""
+        out["paid_to"] = getattr(obj, "paid_to", "") or ""
+        out["tender"] = getattr(obj, "tender", "") or ""
+        out["decided_by_name"] = _user_name(obj.decided_by_id)
+    if _cls2 == "AuditLog":
+        _ref = (f"{obj.object_type} #{obj.object_id}"
+                if obj.object_type and obj.object_id else None)
+        out["record_reference"] = _ref
+        out["reference"] = _ref
+        out["entry_id"] = obj.pk
+        out["amount"] = None
+        out["device"] = None
+        out["device_name"] = None
+    if _cls2 == "User":
+        try:
+            from .models import RefreshTokenRecord, Device
+            _tok = RefreshTokenRecord.objects.filter(
+                user_id=obj.pk).order_by("-created_at").first()
+            _dev = Device.objects.filter(user_id=obj.pk).order_by(
+                "-last_seen_at").first()
+            _seen = max([d for d in (
+                _tok.created_at if _tok else None,
+                _dev.last_seen_at if _dev else None) if d],
+                default=None)
+            out["last_sign_in"] = _seen.isoformat() if _seen else None
+            out["last_login"] = out["last_sign_in"]
+            out["last_seen_at"] = out["last_sign_in"]
+        except Exception:
+            out["last_sign_in"] = None
+        try:
+            from .aggregates import custodian_figures
+            _cf = custodian_figures(obj.pk)
+            out["open_items"] = sum(v for k, v in _cf.items()
+                                    if k.endswith("_waiting"))
+            out["open_count"] = out["open_items"]
+            out["team_packs"] = _cf.get("team_packs")
+            out["last_activity"] = _cf.get("last_activity")
+            out["records_today"] = _cf.get("records_today")
+            out["records_made"] = _cf.get("records_made")
+            out["records_count"] = out["records_made"]
+        except Exception:
+            pass
+    if _cls2 == "PackagingCostConfig":
+        out["label"] = "Packaging cost"
+        out["name"] = "Packaging cost"
+    if _cls2 == "RawMaterialReceipt":
+        out["delivery_note_number"] = None
+        out["purchase_cost_total"] = out.get("total_cost")
+        out["purchase_cost_per_bag"] = out.get("cost_per_bag")
+        try:
+            from django.apps import apps as _apps3
+            _Prev = _apps3.get_model("procurement.RawMaterialReceipt")
+            _prev = _Prev.objects.filter(
+                material_type=obj.material_type,
+                cost_status="approved").exclude(pk=obj.pk).order_by(
+                "-id").first()
+            out["last_cost_per_bag"] = (
+                format(_prev.cost_per_bag, "f")
+                if _prev and _prev.cost_per_bag is not None else None)
+            out["previous_cost"] = out["last_cost_per_bag"]
+        except Exception:
+            out["last_cost_per_bag"] = None
     # Pending reads differently per viewer: the sender sees Pending,
     # the person who must act sees Waiting.
     _sender_id = next((getattr(obj, a, None) for a in

@@ -166,7 +166,12 @@ def corrections_home(request):
             {'resource': request.POST.get('resource'),
              'record_id': request.POST.get('record_id'),
              'requested_change': request.POST.get('requested_change'),
-             'reason': request.POST.get('reason', '')})
+             'reason': request.POST.get('reason', ''),
+             'proposed_fields': (
+                 {request.POST['field']: request.POST.get('value', '')}
+                 if request.POST.get('field') else {}),
+             'discussed_with_receiver': request.POST.get(
+                 'discussed_with_receiver') in ('on', 'true', '1')})
         body = _json(resp)
         if resp.status_code == 201:
             messages.success(request, 'Correction request sent to the MD.')

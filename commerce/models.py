@@ -19,6 +19,10 @@ class ReportedSale(models.Model):
     commission_amount=models.DecimalField(max_digits=14,decimal_places=2,default=0)
     expected_company_amount=models.DecimalField(max_digits=14,decimal_places=2,default=0)
     buyer=models.CharField(max_length=200,blank=True)
+    customer_phone=models.CharField(max_length=40,blank=True)
+    payment_status=models.CharField(max_length=10,blank=True,choices=[('partial','Partial'),('full','Full')])
+    amount_paid=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
+    payment_method=models.CharField(max_length=10,blank=True)
     notes=models.CharField(max_length=1000,blank=True)
     recorded_by=models.ForeignKey(User,on_delete=models.PROTECT,related_name='reported_sales')
     created_at=models.DateTimeField(auto_now_add=True)
@@ -83,6 +87,11 @@ class MoneyHandover(models.Model):
     expected_amount=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
     variance_amount=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
     confirmation_flag=models.CharField(max_length=12,blank=True,default='',choices=[('',''),('exact','Exact'),('shortfall','Shortfall'),('over','Over')])
+    attachment_id=models.CharField(max_length=64,blank=True,default='')
+    # GM->MD source pool (Sarah 2026-12-29); blank = legacy/unattributed.
+    source=models.CharField(max_length=24,blank=True,default='',choices=[('',''),('direct_sales','Direct sales'),('sales_manager_money','Sales manager money'),('bran_money','Bran money')])
+    version=models.PositiveIntegerField(default=1)
+    edit_history=models.JSONField(default=list,blank=True)
     class Meta:
         ordering=['-created_at','-id']
         constraints=[
@@ -126,7 +135,7 @@ class MoneyHandover(models.Model):
         self.confirmation_flag='exact' if self.variance_amount==0 else 'shortfall' if self.variance_amount<0 else 'over'
         return self.confirmation_flag
     def save(self,*args,**kwargs):
-        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag','return_confirmed_qty','return_confirmed_by','return_confirmed_at'}):raise ValueError('Handover details cannot be edited.')
+        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag','return_confirmed_qty','return_confirmed_by','return_confirmed_at','version','edit_history','source','amount'}):raise ValueError('Handover details cannot be edited.')
         if not self.pk and self.route=='sales_to_gm' and self.expected_amount is None:
             from decimal import Decimal
             self.expected_amount=self.expected_outstanding_before().quantize(Decimal('0.01'))

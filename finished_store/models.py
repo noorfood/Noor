@@ -168,8 +168,10 @@ class WarehouseDelivery(models.Model):
     """
     DELIVERY_STATUS = [
         ('pending', 'Sent — waiting for receiver'),
+        ('partial', 'Part received'),
         ('accepted', 'Received'),
         ('rejected', 'Difference reported'),
+        ('closed_with_shortage', 'Closed with shortage'),
     ]
 
     # Owner 2026-12-27: the warehouse is typed on the delivery form
@@ -209,7 +211,15 @@ class WarehouseDelivery(models.Model):
         related_name='warehouse_deliveries',
         help_text='Stock record for this delivery',
     )
-    status = models.CharField(max_length=15, choices=DELIVERY_STATUS, default='pending')
+    status = models.CharField(max_length=24, choices=DELIVERY_STATUS, default='pending')
+    received_quantity = models.PositiveIntegerField(default=0)
+    shortage_qty = models.PositiveIntegerField(default=0)
+    shortage_reason = models.CharField(max_length=500, blank=True)
+    shortage_by_id = models.IntegerField(null=True, blank=True)
+    shortage_by_name = models.CharField(max_length=200, blank=True)
+    shortage_at = models.DateTimeField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    edit_history = models.JSONField(default=list, blank=True)
     confirmed_by_name = models.CharField(max_length=200, blank=True)
     confirmed_at = models.DateTimeField(null=True, blank=True)
     confirm_note = models.TextField(blank=True)

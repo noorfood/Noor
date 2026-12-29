@@ -276,13 +276,21 @@ def sales_dispute_resolve(request, user, role, data, pid):
                    "they are being returned. The handover stays disputed "
                    "until then.",
                    {"outcome": ["Choose accepted or returned."]})
-    obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
-    if data.get("note") or data.get("reason"):
-        obj.reason = str(data.get("note") or data.get("reason"))[:300]
-    obj.save(update_fields=["status", "decided_by", "decided_at", "reason"])
     if obj.status == "received":
-        from .custody import accept_sales_handover
-        accept_sales_handover(obj)
+        from .handover_ops import accept_goods
+        from . import enforcement as _E
+        try:
+            obj = accept_goods("sales-handovers", obj.pk,
+                               {"entry_type": "full"},
+                               obj.recipient, role)
+        except _E.ApiError as e:
+            return err(e.status, e.code, e.message, e.fields)
+    else:
+        obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
+        if data.get("note") or data.get("reason"):
+            obj.reason = str(data.get("note") or data.get("reason"))[:300]
+        obj.save(update_fields=["status", "decided_by", "decided_at",
+                                "reason"])
     parties = [A.user_model().objects.filter(pk=x).first()
                for x in (obj.sent_by_id, obj.recipient_id)]
     parties = tuple(p for p in parties if p)
@@ -324,6 +332,17 @@ def money_confirm(user, role, data, pid):
     if _amt is None or _amt <= 0 or _amt > _remaining:
         return err(422, "validation_failed", "Check the fields.",
                    {"amount": ["Enter an amount up to the amount sent."]})
+    from .handover_ops import shortage_confirmed as _sc, validate_entry
+    from . import enforcement as _E
+    if _sc(data):
+        return err(422, "validation_failed",
+                   "Shortage closure is for goods, not money.",
+                   {"shortage_confirmed": [
+                       "Money cannot be closed with shortage."]})
+    try:
+        validate_entry(_remaining, _amt, data, goods=False, field="amount")
+    except _E.ApiError as e:
+        return err(e.status, e.code, e.message, e.fields)
     Receipt = _model("commerce.MoneyHandoverReceipt")
     Receipt.objects.create(handover_id=obj.pk, amount=_amt,
                            actor_id=user.pk,
@@ -361,7 +380,8 @@ def money_received_total(handover_id):
     Receipt = _model("commerce.MoneyHandoverReceipt")
     if Receipt is None:
         return Decimal("0")
-    v = Receipt.objects.filter(handover_id=handover_id).aggregate(t=Sum("amount"))["t"]
+    v = Receipt.objects.filter(handover_id=handover_id).exclude(
+        corrections__status="approved").aggregate(t=Sum("amount"))["t"]
     return _dec(v or 0)
 
 
@@ -463,9 +483,26 @@ def attachment_download(user, role, pid, download=True):
         return err(403, "forbidden_role",
                    "Only the uploader, MD or GM can view this attachment.")
     if not download:
+        # Metadata mode carries a data URL the app can decode with
+        # its auth header already applied (no public signed URL).
+        _data_url = None
+        if att.file:
+            try:
+                import base64 as _b64
+                with att.file.open("rb") as _fh:
+                    _raw = _fh.read()
+                if len(_raw) <= 8 * 1024 * 1024:
+                    _data_url = ("data:%s;base64,%s" % (
+                        att.content_type or "image/jpeg",
+                        _b64.b64encode(_raw).decode()))
+            except Exception:
+                _data_url = None
         return ok({"id": str(att.id), "filename": att.filename,
                    "content_type": att.content_type, "size_bytes": att.size_bytes,
-                   "owner_id": att.owner_id, "private": True, "locked": True})
+                   "owner_id": att.owner_id, "private": True, "locked": True,
+                   "url": _data_url, "download_url": _data_url,
+                   "file": _data_url,
+                   "download_path": f"attachments/{att.id}/download/"})
     if not att.file:
         return err(404, "not_found", "Attachment file is missing.")
     try:
@@ -553,6 +590,10 @@ def _receipt_out(obj, reference, status, quantity, date, verified,
                  full=True, user=None, role=None):
     from .qr import payload_for_obj
     from .serializers import plain_label, serialize
+    from .serializers import RECORD_TYPES
+    _rtype = (obj.kind if obj.__class__.__name__ == "ApiRecord"
+              else RECORD_TYPES.get(obj.__class__.__name__,
+                                    obj.__class__.__name__))
     out = {"reference": reference, "status": status,
            "status_label": plain_label(status), "quantity": quantity,
            "date": date.isoformat() if hasattr(date, "isoformat") else date,
@@ -561,8 +602,15 @@ def _receipt_out(obj, reference, status, quantity, date, verified,
         # Public / non-party lookup: never leak record fields or a
         # genuine signed qr_payload for a guessed/typed reference.
         return out
+    out["record_type"] = _rtype; out["resource"] = _rtype
     out["qr_payload"] = payload_for_obj(obj)
     out["record_id"] = getattr(obj, "pk", None)
+    # Money/expense receipts: quantity is the amount, never null-zero.
+    if out.get("quantity") is None:
+        _amt = getattr(obj, "amount", None)
+        if _amt is not None:
+            out["quantity"] = str(_amt)
+            out["amount"] = str(_amt)
     try:
         out["fields"] = serialize(obj, role, user=user)
     except Exception:

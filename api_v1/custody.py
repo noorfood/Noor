@@ -120,14 +120,19 @@ def bran_balance(material=None):
         opening = OpeningBalance.objects.filter(
             balance_type="bran_bags", material=mat).aggregate(
             n=Sum("delta"))["n"] or 0
-        out[mat] = received - sold + opening
+        # Shortage-closed bran is missing for good: it never returns
+        # to the balance (Sarah 2026-12-29).
+        shortage = BranCollection.objects.filter(
+            material=mat, status="closed_with_shortage").aggregate(
+            n=Sum("shortage_qty"))["n"] or 0
+        out[mat] = received - sold + opening - shortage
     return out
 
 
 def _bran_out(c, user=None, role=None):
     from .serializers import plain_label
     uid = getattr(user, "pk", user)
-    if c.status == "pending_gm":
+    if c.status in ("pending_gm", "partial"):
         waiting = role == "gm" and uid != c.recorded_by_id
         viewer = "waiting" if waiting else "pending"
         label = "Waiting" if waiting else "Pending"
@@ -147,6 +152,16 @@ def _bran_out(c, user=None, role=None):
             "confirmed_by": c.confirmed_by_id,
             "confirmed_at": c.confirmed_at.isoformat() if c.confirmed_at else None,
             "amount_paid": money_str(c.amount_paid) if c.amount_paid is not None else None,
+            "unit_price": money_str(c.unit_price) if getattr(c, "unit_price", None) is not None else None,
+            "price_per_bag": money_str(c.unit_price) if getattr(c, "unit_price", None) is not None else None,
+            "price_per_sack": money_str(c.unit_price) if getattr(c, "unit_price", None) is not None else None,
+            "total_amount": money_str(c.total_amount) if getattr(c, "total_amount", None) is not None else None,
+            "total": money_str(c.total_amount) if getattr(c, "total_amount", None) is not None else None,
+            "balance": (money_str(c.total_amount - (c.amount_paid or Decimal("0")))
+                        if getattr(c, "total_amount", None) is not None else None),
+            "record_type": "bran-collections",
+            "recorded_by_name": _name_of(c.recorded_by_id) if "_name_of" in globals() else "",
+            "confirmed_by_name": _name_of(c.confirmed_by_id) if "_name_of" in globals() else "",
             "payment_status": c.payment_status or None,
             "payment_status_label": (plain_label(c.payment_status)
                                      if c.payment_status else None),
@@ -154,6 +169,22 @@ def _bran_out(c, user=None, role=None):
             "payment_method_label": (plain_label(c.payment_method)
                                      if c.payment_method else None),
             "bran_sale_id": c.bran_sale_id, "over_balance": c.over_balance,
+            "confirmed_bags": c.confirmed_bags,
+            "received_bags": c.confirmed_bags,
+            "remaining_bags": c.bags - (c.confirmed_bags or 0)
+            - (c.shortage_qty or 0),
+            "shortage_qty": c.shortage_qty,
+            "shortage_confirmed": bool(
+                (c.shortage_qty or 0) > 0
+                or c.status == "closed_with_shortage"),
+            "shortage_quantity": c.shortage_qty or 0,
+            "missing_quantity": c.shortage_qty or 0,
+            "shortage_reason": c.shortage_reason,
+            "shortage_by": c.shortage_by_id,
+            "shortage_by_name": c.shortage_by_name,
+            "version": c.version, "edit_history": c.edit_history,
+            "receipt_number": f"BRN-{c.pk}",
+            "sender_name": "", "quantity": c.bags, "unit": "bags",
             "rejection_reason": c.rejection_reason,
             "note": c.note,
             "created_at": c.created_at.isoformat() if c.created_at else None}
@@ -170,11 +201,13 @@ def bran_collections(request, ep, user, role, data, pid):
             fields["material"] = ["Choose wheat or maize."]
         if not name:
             fields["customer_name"] = ["Enter the customer's name."]
+        from .handover_ops import whole_qty as _wq
+        from . import enforcement as _E0
         try:
-            bags = int(bags)
+            bags = _wq(bags, "bags")
             if bags <= 0:
                 raise ValueError
-        except (TypeError, ValueError):
+        except (_E0.ApiError, TypeError, ValueError):
             fields["bags"] = ["Enter the number of bags collected."]
         if fields:
             return err(422, "validation_failed", "Check the fields.", fields)
@@ -186,9 +219,16 @@ def bran_collections(request, ep, user, role, data, pid):
                                    f"bran {material} bags")
         except _E.ApiError as e:
             return err(e.status, e.code, e.message, e.fields)
+        _unit = dec(data.get("unit_price", data.get("price_per_bag")))
+        _total = dec(data.get("total_amount", data.get("total")))
+        if _total is None and _unit is not None:
+            _total = _unit * bags
+        if _unit is None and _total is not None and bags:
+            _unit = _total / bags
         c = BranCollection.objects.create(
             material=material, customer_name=name, customer_phone=phone,
             bags=bags, recorded_by_id=user.pk,
+            unit_price=_unit, total_amount=_total,
             note=str(data.get("note") or "")[:500])
         _notify("bran_confirm_needed", actor=user, sender=user, receiver=None,
                 reference=f"api:bran_collection:{c.pk}",
@@ -196,6 +236,8 @@ def bran_collections(request, ep, user, role, data, pid):
                 payload={"resource": "bran-collections", "record_id": c.pk, "material": material, "bags": bags})
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
         return ok(out, 201)
     # Pass-3 alias bran-collections/ = canonical bran/collections/ list.
     if path in ("/api/v1/bran/collections/",
@@ -215,6 +257,10 @@ def bran_collections(request, ep, user, role, data, pid):
         if role == "raw_store" and c.recorded_by_id != user.pk:
             return err(403, "forbidden_role", "This record is not yours.")
         out = _bran_out(c, user, role); out["bran_balance"] = bran_balance()
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
         return ok(out)
     if path == "/api/v1/bran/collections/{id}/confirm/" and method == "POST":
         if role != "gm":
@@ -245,40 +291,107 @@ def bran_collections(request, ep, user, role, data, pid):
                 "Enter the cash and transfer amounts, or choose one."]
         if fields:
             return err(422, "validation_failed", "Check the fields.", fields)
+        # Part-confirm bags + shortage closure (Sarah 11-19): entry
+        # type is about bags here; payment_status stays about money.
+        from .handover_ops import validate_entry, whole_qty
+        from . import enforcement as _E
+        _bag_data = {k: v for k, v in data.items()
+                     if k not in ("payment_status", "payment_type")}
+        _raw_bags = next((data[k] for k in (
+            "confirmed_bags", "received_bags", "received_qty", "bags_qty")
+            if data.get(k) not in (None, "")), None)
+        # Total price: stored at collection, or entered by the GM at
+        # confirm (no bran price config; never invented). Validation
+        # is cumulative across part confirmations.
+        _entered_total = dec(data.get("total_amount",
+                                      data.get("expected_total",
+                                               data.get("total"))))
+        _entered_unit = dec(data.get("unit_price",
+                                     data.get("price_per_bag")))
+        if _entered_total is None and _entered_unit is not None:
+            _entered_total = _entered_unit * c.bags
+        _expected_total = (c.total_amount if getattr(
+            c, "total_amount", None) is not None else _entered_total)
+        if _expected_total is not None:
+            _already_paid = c.amount_paid or Decimal("0")
+            _cumulative = _already_paid + amount
+            if _cumulative > _expected_total:
+                return err(422, "validation_failed", "Check the fields.",
+                           {"amount_paid": ["More than the total."]})
+            if pay_status == "full" and _cumulative != _expected_total:
+                return err(422, "validation_failed",
+                           "This is partial, not full.",
+                           {"payment_status": ["This is partial, not full."]})
+            if pay_status == "partial" and _cumulative == _expected_total:
+                return err(422, "validation_failed",
+                           "This is full, not partial.",
+                           {"payment_status": ["This is full, not partial."]})
         with transaction.atomic():
             c = BranCollection.objects.select_for_update().get(pk=c.pk)
-            if c.status == "confirmed":
+            if c.status not in ("pending_gm", "partial"):
                 return err(409, "already_confirmed",
-                           "This bran collection is already confirmed.")
+                           f"This bran collection is already {c.status}.")
+            _remaining = c.bags - (c.confirmed_bags or 0) \
+                - (c.shortage_qty or 0)
+            try:
+                _qty = _remaining if _raw_bags is None else whole_qty(
+                    _raw_bags, "confirmed_bags")
+                _entry, _shortage = validate_entry(
+                    _remaining, _qty, _bag_data, goods=True,
+                    field="confirmed_bags")
+            except _E.ApiError as e:
+                return err(e.status, e.code, e.message, e.fields)
+            _shortage = int(_shortage)
             balance_before = bran_balance(c.material)[c.material]
-            over = c.bags > balance_before
+            over = (_qty + _shortage) > balance_before
             if over:
                 from .stage2 import insufficient
-                _e = insufficient(balance_before, c.bags,
+                _e = insufficient(balance_before, _qty + _shortage,
                                   f"bran {c.material} bags")
                 return err(_e.status, _e.code, _e.message, _e.fields)
             Sale = _model("production.BrandSale")
-            sale = Sale.objects.create(
-                date=date.today(), material_type=c.material,
-                qty_sacks=c.bags, buyer_name=c.customer_name,
-                price_per_sack=(amount / c.bags).quantize(Decimal("0.01")),
-                payment_method=method_pay,
-                amount_cash=(amount if method_pay == "cash"
-                             else cash_amt if method_pay == "mixed"
-                             else Decimal("0")),
-                amount_transfer=(amount if method_pay == "transfer"
-                                 else transfer_amt if method_pay == "mixed"
+            sale = None
+            if _qty:
+                sale = Sale.objects.create(
+                    date=date.today(), material_type=c.material,
+                    qty_sacks=_qty, buyer_name=c.customer_name,
+                    price_per_sack=(amount / _qty).quantize(Decimal("0.01"))
+                    if _qty else Decimal("0"),
+                    payment_method=method_pay,
+                    amount_cash=(amount if method_pay == "cash"
+                                 else cash_amt if method_pay == "mixed"
                                  else Decimal("0")),
-                recorded_by=user,
-                notes=(f"Bran collection #{c.pk}; {pay_status} payment; "
-                       f"phone {c.customer_phone}").strip())
-            c.status = "confirmed"
+                    amount_transfer=(amount if method_pay == "transfer"
+                                     else transfer_amt if method_pay == "mixed"
+                                     else Decimal("0")),
+                    recorded_by=user,
+                    notes=(f"Bran collection #{c.pk}; {pay_status} payment; "
+                           f"phone {c.customer_phone}").strip())
+            c.confirmed_bags = (c.confirmed_bags or 0) + _qty
+            if _shortage:
+                c.shortage_qty = (c.shortage_qty or 0) + _shortage
+                c.shortage_reason = str(
+                    data.get("shortage_reason") or data.get("reason")
+                    or "")[:500]
+                c.shortage_by_id = user.pk
+                c.shortage_by_name = getattr(user, "full_name", "") or ""
+                c.shortage_at = timezone.now()
+                c.status = "closed_with_shortage"
+            elif c.confirmed_bags >= c.bags:
+                c.status = "confirmed"
+            else:
+                c.status = "partial"
             c.confirmed_by_id = user.pk
             c.confirmed_at = timezone.now()
-            c.amount_paid = amount
+            if _expected_total is not None:
+                c.total_amount = _expected_total
+                if c.bags:
+                    c.unit_price = (_expected_total / c.bags).quantize(
+                        Decimal("0.01"))
+            c.amount_paid = (c.amount_paid or Decimal("0")) + amount
             c.payment_status = pay_status
             c.payment_method = method_pay
-            c.bran_sale_id = sale.pk
+            c.bran_sale_id = sale.pk if sale else c.bran_sale_id
             c.over_balance = over
             c.save()
         recorder = A.user_model().objects.filter(pk=c.recorded_by_id).first()
@@ -286,7 +399,10 @@ def bran_collections(request, ep, user, role, data, pid):
                 extra_users=(recorder,) if recorder else (),
                 
                 reference=f"api:bran_collection:{c.pk}",
-                dedupe_suffix="confirmed_over" if over else "confirmed",
+                dedupe_suffix=("closed_with_shortage"
+                               if c.status == "closed_with_shortage"
+                               else "confirmed_over" if over
+                               else f"confirmed:{c.confirmed_bags}"),
                 payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                          "over_balance": over})
         if over:
@@ -296,9 +412,96 @@ def bran_collections(request, ep, user, role, data, pid):
                     dedupe_suffix="over_balance",
                     payload={"resource": "bran-collections", "record_id": c.pk, "material": c.material, "bags": c.bags,
                              "bran_balance_before": balance_before})
+        if c.status == "closed_with_shortage":
+            _notify("needs_review", actor=user, sender=recorder,
+                    receiver=recorder, extra_roles=("md",),
+                    reference=f"api:bran_collection:{c.pk}",
+                    dedupe_suffix="closed_with_shortage",
+                    payload={"resource": "bran-collections",
+                             "record_id": c.pk, "material": c.material,
+                             "shortage_qty": c.shortage_qty,
+                             "shortage_reason": c.shortage_reason,
+                             "responsible": c.shortage_by_name,
+                             "status": "closed_with_shortage",
+                             "status_label": "Closed with shortage"})
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
-        out["flagged_for_md"] = over
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
+        out["flagged_for_md"] = bool(
+            over or c.status == "closed_with_shortage")
+        return ok(out)
+    if path in ("/api/v1/bran/collections/{id}/edit/",
+                "/api/v1/bran/collections/{id}/",
+                "/api/v1/bran-collections/{id}/") and method == "PATCH":
+        from .handover_ops import edit_pending
+        from . import enforcement as _E
+        try:
+            c = edit_pending("bran-collections", pid, data, user, role)
+        except _E.ApiError as e:
+            return err(e.status, e.code, e.message, e.fields)
+        out = _bran_out(c, user, role)
+        out["bran_balance"] = bran_balance()
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
+        return ok(out)
+    if path in ("/api/v1/bran/collections/{id}/reverse/",
+                "/api/v1/bran/collections/{id}/reverse-reject/",
+                "/api/v1/bran-collections/{id}/reverse-reject/") \
+            and method == "POST":
+        # GM reverses a confirmed collection and rejects it: the bran
+        # sale is removed, bags return to the bran balance.
+        if role != "gm":
+            return err(403, "forbidden_role",
+                       "Only the General Manager reverses bran collections.")
+        reason = str(data.get("reason") or data.get("note") or "").strip()
+        if not reason:
+            return err(422, "reason_required",
+                       "Write the reason for reversing.",
+                       {"reason": ["Reason is required."]})
+        c = BranCollection.objects.filter(pk=pid).first() \
+            if str(pid).isdigit() else None
+        if c is None:
+            return err(404, "not_found", "Bran collection not found.")
+        with transaction.atomic():
+            c = BranCollection.objects.select_for_update().get(pk=c.pk)
+            if c.status not in ("confirmed", "partial",
+                                "closed_with_shortage"):
+                return err(409, "invalid_transition",
+                           f"This bran collection is {c.status}; only a "
+                           "confirmed collection can be reversed.")
+            Sale = _model("production.BrandSale")
+            Sale.objects.filter(
+                notes__startswith=f"Bran collection #{c.pk};").delete()
+            history = list(c.edit_history or [])
+            history.append({"action": "reverse_acceptance",
+                            "reason": reason, "by": user.pk,
+                            "by_name": getattr(user, "full_name", "") or "",
+                            "at": timezone.now().isoformat()})
+            c.edit_history = history
+            c.version = int(c.version or 1) + 1
+            c.status = "rejected"
+            c.rejection_reason = reason[:500]
+            c.confirmed_bags = 0
+            c.shortage_qty = 0
+            c.amount_paid = Decimal("0")
+            c.bran_sale_id = None
+            c.save()
+        recorder = A.user_model().objects.filter(
+            pk=c.recorded_by_id).first()
+        _notify("bran_decided", actor=user, sender=recorder,
+                receiver=recorder,
+                extra_users=(recorder,) if recorder else (),
+                extra_roles=("md",),
+                reference=f"api:bran_collection:{c.pk}",
+                dedupe_suffix="reverse_acceptance",
+                payload={"resource": "bran-collections", "record_id": c.pk,
+                         "reason": reason,
+                         "action": "reverse_acceptance"})
+        out = _bran_out(c, user, role)
+        out["bran_balance"] = bran_balance()
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
         return ok(out)
     if path == "/api/v1/bran/collections/{id}/reject/" and method == "POST":
         # Owner 2026-12-26: receiver may reject with a reason; the bran
@@ -317,7 +520,7 @@ def bran_collections(request, ep, user, role, data, pid):
                        {"reason": ["Reason is required."]})
         with transaction.atomic():
             c = BranCollection.objects.select_for_update().get(pk=c.pk)
-            if c.status != "pending_gm":
+            if c.status not in ("pending_gm", "partial"):
                 return err(409, "invalid_transition",
                            f"This bran collection is already {c.status}.")
             c.status = "rejected"
@@ -336,22 +539,19 @@ def bran_collections(request, ep, user, role, data, pid):
                          "reason": c.rejection_reason})
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
+        from .balances import bran_balances as _brows
+        out["balances"] = list(_brows().values())
         return ok(out)
     return err(404, "not_found", "Not found.")
 
 
 # -------------------------------------------------------------- custody ----
-def _balance(key, label, material, unit, quantity, pack_size_kg=None):
-    row = {"key": key, "label": label, "material": material, "unit": unit,
-           "unit_label": "₦" if unit == "naira" else unit,
-           "material_label": material.title() if material else None,
-           "quantity": num(quantity),
-           # Stage 4: unambiguous per-material key (key+material was fragile).
-           "unique_key": key if not material or key.endswith(f"_{material}")
-           else f"{key}_{material}"}
-    if pack_size_kg is not None:
-        row["pack_size_kg"] = num(pack_size_kg)
-    return row
+def _balance(key, label, material, unit, quantity, pack_size_kg=None,
+             pending=0, incoming=0):
+    from .balances import balance_row
+    return balance_row(key, label, material, unit, quantity,
+                       pending=pending, incoming=incoming,
+                       pack_size_kg=pack_size_kg)
 
 
 def money_in_hand(user, role):
@@ -373,7 +573,8 @@ def money_in_hand(user, role):
 
     def accepted_from(sender_id):
         return Receipt.objects.filter(
-            handover__sender_id=sender_id).aggregate(
+            handover__sender_id=sender_id).exclude(
+            corrections__status="approved").aggregate(
             n=Sum("amount"))["n"] or Decimal("0")
 
     from .models import OpeningBalance
@@ -389,7 +590,8 @@ def money_in_hand(user, role):
         expected = dec(expected) + dec(team_expected_total(user.pk))
         return expected - accepted_from(user.pk) + opening_money
     if role in ("gm", "md"):
-        received = Receipt.objects.filter(actor_id=user.pk).aggregate(
+        received = Receipt.objects.filter(actor_id=user.pk).exclude(
+            corrections__status="approved").aggregate(
             n=Sum("amount"))["n"] or Decimal("0")
         total = received - accepted_from(user.pk)
         if role == "gm":
@@ -530,6 +732,7 @@ def _manager_money_allocation(gm):
     received = {m: Decimal("0") for m in MATERIALS}
     receipts = (Receipt.objects.filter(actor_id=gm.pk,
                                        handover__route="sales_to_gm")
+                .exclude(corrections__status="approved")
                 .select_related("handover"))
     from .team_sales import sold_money_by_material
     for r in receipts:
@@ -548,16 +751,22 @@ def _manager_money_allocation(gm):
     cash_pool = received_total + direct_total + bran_cash
     # Pending GM->MD sends stay in the GM's custody until the MD
     # accepts (records a receipt); only accepted money leaves the pool.
-    sent_to_md = _agg(Receipt.objects.filter(
-        handover__sender_id=gm.pk, handover__route="gm_to_md"), "amount")
-    manager_sent = (sent_to_md * received_total / cash_pool
-                    if cash_pool > 0 else Decimal("0"))
-    manager_sent = min(manager_sent, received_total)
+    _sent_qs = Receipt.objects.filter(
+        handover__sender_id=gm.pk, handover__route="gm_to_md").exclude(
+        corrections__status="approved")
+    # Sends recorded from the sales-manager pool deduct only there;
+    # legacy sends with no source are attributed across the whole
+    # cash pool in proportion (pre-2026-12-29 behaviour).
+    manager_sent = _agg(_sent_qs.filter(
+        handover__source="sales_manager_money"), "amount")
+    legacy_sent = _agg(_sent_qs.filter(handover__source=""), "amount")
+    if legacy_sent and cash_pool > 0:
+        manager_sent += legacy_sent * received_total / cash_pool
     held = {}
     for m in MATERIALS:
         share = (received[m] / received_total
                  if received_total > 0 else Decimal("0"))
-        held[m] = max(Decimal("0"), received[m] - manager_sent * share)
+        held[m] = received[m] - manager_sent * share  # never clamped
     return held, received, manager_sent
 
 
@@ -591,14 +800,34 @@ def md_balances():
 def gm_balances(gm):
     held = manager_money_held(gm)
     Stock = _model("bag_stock.SalesManagerStock")
+    from .balances import gm_money_pools
+    pools = gm_money_pools(gm)
     rows = []
+    _direct_gross = {m: dec(direct_sales_money(m, gm)) for m in MATERIALS}
+    _dg_pool = sum(_direct_gross.values())
     for mat in MATERIALS:
-        rows.append(_balance(f"direct_sales_{mat}", f"Direct {mat.title()}",
-                             mat, "naira", direct_sales_money(mat, gm)))
+        _share = (_direct_gross[mat] / _dg_pool) if _dg_pool > 0 \
+            else Decimal("0")
+        _pool = pools["direct_sales"]
+        _row = _balance(f"direct_sales_{mat}", f"Direct {mat.title()}",
+                        mat, "naira", _direct_gross[mat],
+                        pending=dec(_pool["pending"]) * _share)
+        _row["available"] = _row["available_quantity"] = num(
+            dec(_pool["available"]) * _share)
+        _row["sent_to_md"] = num(dec(_pool["sent_to_md"]) * _share)
+        _row["source"] = "direct_sales"
+        rows.append(_row)
+    _held_pool = sum(held.values())
     for mat in MATERIALS:
-        rows.append(_balance(f"manager_money_{mat}",
-                             f"Manager {mat.title()}", mat, "naira",
-                             held[mat]))
+        _share = (held[mat] / _held_pool) if _held_pool > 0 else Decimal("0")
+        _pool = pools["sales_manager_money"]
+        _row = _balance(f"manager_money_{mat}",
+                        f"Manager {mat.title()}", mat, "naira", held[mat],
+                        pending=dec(_pool["pending"]) * _share)
+        _row["available"] = _row["available_quantity"] = num(
+            held[mat] - dec(_pool["pending"]) * _share)
+        _row["source"] = "sales_manager_money"
+        rows.append(_row)
     for mat in MATERIALS:
         packs = Stock.objects.filter(officer_id=gm.pk, material=mat)\
             .aggregate(n=Sum("packs"))["n"] or 0
@@ -633,9 +862,9 @@ def sm_expected_goods_money(sm):
     Packs in the SM's hand plus packs with team members, per material,
     at the SM price net of retained commission.
     """
-    from .team_sales import all_team_goods
+    from .team_sales import team_goods_for_sm
     Stock = _model("bag_stock.SalesManagerStock")
-    team = all_team_goods()
+    team = team_goods_for_sm(sm.pk)
     out = {}
     for mat in MATERIALS:
         packs = Decimal(Stock.objects.filter(
@@ -657,17 +886,37 @@ def sm_balances(sm):
             .aggregate(n=Sum("packs"))["n"] or 0
         rows.append(_balance("packs_in_hand", f"Packs {mat.title()}",
                              mat, "packs", packs, pack_size_kg=10))
-    sold_held, _sold_gross = sm_sold_money(sm)
+    sold_held, sold_gross = sm_sold_money(sm)
+    from .balances import money_pending as _money_pending
+    _pending_total = _money_pending(sm.pk)
+    _gross_pool = sum(sold_gross.values())
     for mat in MATERIALS:
-        rows.append(_balance(f"sold_money_{mat}", f"Sold {mat.title()}",
-                             mat, "naira", sold_held[mat]))
+        _share = (sold_gross[mat] / _gross_pool) if _gross_pool > 0 \
+            else Decimal("0")
+        # quantity/total = gross sold (never falls back to 0 after the
+        # GM accepts); pending = sent waiting acceptance; available =
+        # sold money still in hand to send.
+        _accepted_mat = sold_gross[mat] - sold_held[mat]
+        _row = _balance(
+            f"sold_money_{mat}", f"Sold {mat.title()}", mat, "naira",
+            sold_gross[mat], pending=_pending_total * _share)
+        # Sold is cumulative: available = still in hand to send
+        # (gross - accepted by GM - pending), not gross - pending.
+        _avail = sold_held[mat] - _pending_total * _share
+        _row["available"] = _row["available_quantity"] = num(_avail)
+        _row["gross_sold"] = num(sold_gross[mat])
+        _row["accepted_by_gm"] = num(_accepted_mat)
+        _row["still_held"] = num(sold_held[mat])
+        rows.append(_row)
     expected = sm_expected_goods_money(sm)
     for mat in MATERIALS:
         rows.append(_balance(f"expected_goods_{mat}",
                              f"Expected {mat.title()}", mat, "naira",
                              expected[mat]))
+    from .balances import money_pending as _mp
     rows.append(_balance("money_in_hand", "Company Money", None, "naira",
-                         money_in_hand(sm, "sales_manager")))
+                         money_in_hand(sm, "sales_manager"),
+                         pending=_mp(sm.pk)))
     rows.append(_balance("commission_retained", "Commission", None,
                          "naira",
                          commission_retained_total(sm, "sales_manager")))
@@ -683,7 +932,8 @@ def custody_history(target, limit=50, role_override=None):
     items = []
 
     def add(kind, label, material, qty, unit, ref, when, on=None,
-            balance_key=None, direction=None, resource=None, record_id=None):
+            balance_key=None, direction=None, resource=None, record_id=None,
+            payment_method=None):
         items.append({"kind": kind, "label": label, "material": material,
                       "balance_key": balance_key,
                       "unique_balance_key": (balance_key if not material or
@@ -694,6 +944,9 @@ def custody_history(target, limit=50, role_override=None):
                       "unit_label": "₦" if unit == "naira" else unit,
                       "material_label": material.title() if material else None,
                       "reference": ref,
+                      "payment_method": payment_method,
+                      "method": payment_method,
+                      "tender": payment_method,
                       "resource": resource, "record_id": record_id,
                       "date": (on or (when.date() if when else None)).isoformat()
                       if (on or when) else None,
@@ -717,7 +970,8 @@ def custody_history(target, limit=50, role_override=None):
                 s_.material_type, s_.expected_company_amount, "naira",
                 f"direct_sale:{s_.pk}", s_.created_at, s_.date,
                 balance_key=f"direct_sales_{s_.material_type}",
-                direction="in", resource="direct-sales", record_id=s_.pk)
+                direction="in", resource="direct-sales", record_id=s_.pk,
+                payment_method=("cash" if s_.amount_received_cash and not s_.amount_received_transfer else "transfer" if s_.amount_received_transfer and not s_.amount_received_cash else "mixed" if s_.amount_received_cash and s_.amount_received_transfer else None))
             if role == "md":
                 add("total_sale_money", f"Total {mat(s_.material_type)}",
                     s_.material_type, s_.expected_company_amount, "naira",
@@ -740,13 +994,13 @@ def custody_history(target, limit=50, role_override=None):
                     f"reported_sale:{r.pk}", r.created_at, r.date,
                     balance_key=f"manager_sales_{r.material}",
                     direction="in", resource="reported-sales",
-                    record_id=r.pk)
+                    record_id=r.pk, payment_method=r.payment_method or None)
                 add("total_sale_money", f"Total {mat(r.material)}",
                     r.material, r.expected_company_amount, "naira",
                     f"reported_sale:{r.pk}", r.created_at, r.date,
                     balance_key=f"total_sales_{r.material}",
                     direction="in", resource="reported-sales",
-                    record_id=r.pk)
+                    record_id=r.pk, payment_method=r.payment_method or None)
             TeamResult = _model("sales.SalesResult")
             for r in TeamResult.objects.filter(is_corrected=False)[:50]:
                 add("manager_sale_money", f"Manager {mat(r.material_type)}",
@@ -966,7 +1220,8 @@ def custody_history(target, limit=50, role_override=None):
         add("direct_sale_expected", "Direct Money", s_.material_type,
             s_.expected_company_amount, "naira", f"direct_sale:{s_.pk}",
             s_.created_at, s_.date, balance_key="money_in_hand",
-            direction="in", resource="direct-sales", record_id=s_.pk)
+            direction="in", resource="direct-sales", record_id=s_.pk,
+                payment_method=("cash" if s_.amount_received_cash and not s_.amount_received_transfer else "transfer" if s_.amount_received_transfer and not s_.amount_received_cash else "mixed" if s_.amount_received_cash and s_.amount_received_transfer else None))
     Reported = _model("commerce.ReportedSale")
     for r in Reported.objects.filter(recorded_by_id=target.pk)[:50]:
         add("sale_expected", f"Sale {mat(r.material)}", r.material,
@@ -1026,12 +1281,14 @@ def custody_history(target, limit=50, role_override=None):
         add("money_sent", "Money Sent", None, h.amount, "naira",
             f"money_handover:{h.pk}", h.created_at, h.date,
             balance_key="money_in_hand", direction="out",
-            resource="money-handovers", record_id=h.pk)
+            resource="money-handovers", record_id=h.pk,
+            payment_method=h.method)
     for h in Handover.objects.filter(recipient_id=target.pk, status="confirmed")[:50]:
         add("money_received", "Money Received", None, h.amount, "naira",
             f"money_handover:{h.pk}", h.created_at, h.date,
             balance_key="money_in_hand", direction="in",
-            resource="money-handovers", record_id=h.pk)
+            resource="money-handovers", record_id=h.pk,
+            payment_method=h.method)
     items.sort(key=lambda x: x["_sort"] or timezone.now(), reverse=True)
     for item in items:
         item.pop("_sort", None)
@@ -1054,16 +1311,20 @@ def custody_payload(target, role_override=None):
         # Short two-word labels; no transit/awaiting card (owner).
         labels = {"raw_store": "Raw", "clean_store": "Clean",
                   "cleaning": "Cleaning"}
+        from .balances import pending_clean_bags as _pcb
         for location, label in labels.items():
             for mat in MATERIALS:
+                _qty = positions.get((mat, location), 0)
+                _pending = (_pcb(mat) if location == "clean_store"
+                            else _qty if location == "cleaning" else 0)
                 balances.append(_balance(
                     f"{location}_bags", f"{label} {mat.title()}", mat, "bags",
-                    positions.get((mat, location), 0)))
+                    _qty, pending=_pending))
     if role == "raw_store":
-        bran = bran_balance()
+        from .balances import bran_balances as _bran_rows
+        _rows = _bran_rows()
         for mat in MATERIALS:
-            balances.append(_balance("bran_bags", f"Bran {mat.title()}",
-                                     mat, "bags", bran[mat]))
+            balances.append(_rows[mat])
 
     Holding = _model("bag_stock.ProductionHolding")
     Powder = _model("bag_stock.PowderHolding")
@@ -1080,9 +1341,13 @@ def custody_payload(target, role_override=None):
                   Powder.objects.filter(officer_id=target.pk)}
         for mat in MATERIALS:
             kg = powder.get(mat)
-            balances.append(_balance(
-                "milled_flour", f"Flour {mat.title()}", mat, "kg",
-                kg if kg is not None else 0))
+            _row = _balance("milled_flour", f"Flour {mat.title()}", mat,
+                            "kg", kg if kg is not None else 0)
+            if mat in powder and kg is None:
+                # Unknown is not zero (Sarah item 1).
+                _row.update({"quantity": None, "total": None,
+                             "available": None, "unknown": True})
+            balances.append(_row)
     if role == "production":
         rows = list(FinishedProd.objects.filter(officer_id=target.pk))
         seen = {(r.material, str(r.pack_size_kg)) for r in rows}
@@ -1091,10 +1356,12 @@ def custody_payload(target, role_override=None):
                 balances.append(_balance(
                     "packs_in_hand", f"Packs {mat.title()}", mat,
                     "packs", 0, pack_size_kg=10))
+        from .balances import pending_production_packs as _ppp
         for r in rows:
             balances.append(_balance(
                 "packs_in_hand", f"Packs {r.material.title()}",
-                r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg))
+                r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg,
+                pending=_ppp(target.pk, r.material, r.pack_size_kg)))
 
     if role == "finished_store":
         Store = _model("bag_stock.FinishedStoreStock")
@@ -1105,16 +1372,18 @@ def custody_payload(target, role_override=None):
                 balances.append(_balance(
                     "finished_store_packs", f"Packs {mat.title()}", mat,
                     "packs", 0, pack_size_kg=10))
+        from .balances import pending_finished_packs as _pfp
         for r in rows:
             balances.append(_balance(
                 "finished_store_packs", f"Packs {r.material.title()}",
-                r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg))
+                r.material, "packs", r.packs, pack_size_kg=r.pack_size_kg,
+                pending=_pfp(r.material, r.pack_size_kg)))
 
     if role == "sales_manager":
         balances.extend(sm_balances(target))
 
     def total(unit, key=None, material=None):
-        return num(sum(dec(b["quantity"], Decimal("0")) for b in balances
+        return num(sum(dec(b["quantity"] or 0, Decimal("0")) for b in balances
                        if b["unit"] == unit
                        and (key is None or b["key"] == key)
                        and (material is None or b["material"] == material)))
@@ -1132,7 +1401,7 @@ def custody_payload(target, role_override=None):
         "total_packs": total("packs"),
         "money_naira": money_str(
             money_in_hand(target, role) if role == "sales_manager"
-            else sum(dec(b["quantity"], Decimal("0")) for b in balances
+            else sum(dec(b["quantity"] or 0, Decimal("0")) for b in balances
                      if b["unit"] == "naira"
                      and not b["key"].startswith("total_sales"))),
         "expected_company_money_in_hand": money_str(
@@ -1149,7 +1418,7 @@ def custody_payload(target, role_override=None):
                  if b["key"] == f"sold_money_{m}"), 0))
             for m in MATERIALS},
         "total_sold_money": money_str(sum(
-            dec(b["quantity"], Decimal("0")) for b in balances
+            dec(b["quantity"] or 0, Decimal("0")) for b in balances
             if b["key"].startswith("sold_money_"))),
         "expected_goods_by_material": {
             m: money_str(next(
@@ -1157,15 +1426,125 @@ def custody_payload(target, role_override=None):
                  if b["key"] == f"expected_goods_{m}"), 0))
             for m in MATERIALS},
         "total_expected_goods_money": money_str(sum(
-            dec(b["quantity"], Decimal("0")) for b in balances
+            dec(b["quantity"] or 0, Decimal("0")) for b in balances
             if b["key"].startswith("expected_goods_"))),
         "expected_goods_money": money_str(sum(
-            dec(b["quantity"], Decimal("0")) for b in balances
+            dec(b["quantity"] or 0, Decimal("0")) for b in balances
             if b["key"].startswith("expected_goods_"))),
     }
+    # Additive aliases the app screens read (same figures, one truth).
+    from .balances import (bran_balances as _bb, gm_money_pools,
+                           money_pending as _mp, stock_by_location)
+    _bran_rows = _bb()
+    totals.update({
+        "flour_kg": totals["total_powder_kg"],
+        "flour_kg_by_material": totals["powder_kg_by_material"],
+        "packs_in_hand": totals["total_packs"],
+        "bran_in_store": num(sum(r["total"] for r in _bran_rows.values())),
+        "bran_by_material": {m: _bran_rows[m] for m in MATERIALS},
+        "bran_available_by_material": {
+            m: _bran_rows[m]["available"] for m in MATERIALS},
+        "bran_pending_by_material": {
+            m: _bran_rows[m]["pending"] for m in MATERIALS},
+    })
+    _money_total = money_in_hand(target, role) if role in (
+        "sales_manager", "gm", "md") else Decimal("0")
+    _money_pending = _mp(target.pk) if role in (
+        "sales_manager", "gm") else Decimal("0")
+    totals.update({
+        "money_total": money_str(_money_total),
+        "money_pending": money_str(_money_pending),
+        "money_available": money_str(_money_total - _money_pending),
+        "cash_to_send": money_str(_money_total - _money_pending),
+    })
+    if role == "sales_manager":
+        _sold_held, _sold_gross = sm_sold_money(target)
+        # True gross sold (before retained commission), own + team.
+        _Sale = _model("commerce.ReportedSale")
+        _Result = _model("sales.SalesResult")
+        _true_gross = {}
+        for _m in MATERIALS:
+            _own = _Sale.objects.filter(
+                recorded_by_id=target.pk, material=_m).aggregate(
+                n=Sum("total"))["n"] or Decimal("0")
+            _team = Decimal("0")
+            for _r in _Result.objects.filter(
+                    recorded_by_id=target.pk, material_type=_m,
+                    is_corrected=False):
+                _team += dec(_r.qty_sold) * dec(_r.unit_price)
+            _true_gross[_m] = dec(_own) + _team
+        totals.update({
+            "gross_sold_money": money_str(sum(_true_gross.values())),
+            "gross_sold_by_material": {
+                m: money_str(_true_gross[m]) for m in MATERIALS},
+            "expected_sold_money": money_str(sum(_sold_gross.values())),
+            "sold_still_held": money_str(sum(_sold_held.values())),
+            "commission_retained": totals["commission_retained_naira"],
+            # Owes = unsold packs in hand valued at MD price (goods
+            # accountability), distinct from cash to send.
+            "owes_company": money_str(sum(
+                dec(totals["expected_goods_by_material"][m])
+                for m in MATERIALS)),
+            "expected_goods_owed": money_str(sum(
+                dec(totals["expected_goods_by_material"][m])
+                for m in MATERIALS)),
+        })
+    if role == "gm":
+        _pools = gm_money_pools(target)
+        totals.update({
+            "direct_sales_money": money_str(
+                dec(_pools["direct_sales"]["available"])),
+            "direct_sales_total": money_str(
+                dec(_pools["direct_sales"]["total"])),
+            "direct_sales_pending": money_str(
+                dec(_pools["direct_sales"]["pending"])),
+            "sales_managers_money": money_str(
+                dec(_pools["sales_manager_money"]["available"])),
+            "sales_manager_money": money_str(
+                dec(_pools["sales_manager_money"]["available"])),
+            "sales_managers_money_total": money_str(
+                dec(_pools["sales_manager_money"]["total"])),
+            "sales_managers_money_pending": money_str(
+                dec(_pools["sales_manager_money"]["pending"])),
+            "bran_money": money_str(dec(_pools["bran_money"]["available"])),
+            "money_sources": _pools,
+            "send_to_md_sources": [
+                {"key": "direct_sales", "source": "direct_sales",
+                 "label": "Direct sales",
+                 **_pools["direct_sales"]},
+                {"key": "sales_manager_money",
+                 "source": "sales_manager_money",
+                 "label": "Sales manager money",
+                 **_pools["sales_manager_money"]}],
+        })
+    if role == "md":
+        Receipt = _model("commerce.MoneyHandoverReceipt")
+        _received_md = Receipt.objects.filter(actor_id=target.pk).exclude(
+            corrections__status="approved").aggregate(
+            n=Sum("amount"))["n"] or Decimal("0")
+        from .balances import money_incoming as _mi
+        totals.update({
+            "cash_received_by_md": money_str(_received_md),
+            "awaiting_md": money_str(_mi(target.pk)),
+            "direct_sales_money": money_str(sum(
+                direct_sales_money(m) for m in MATERIALS)),
+            "sales_managers_money": money_str(sum(
+                manager_sales_money(m) for m in MATERIALS)),
+            "bran_money": money_str(_agg(
+                _model("production.BrandSale").objects.all(),
+                "amount_cash") + _agg(
+                _model("production.BrandSale").objects.all(),
+                "amount_transfer")),
+        })
+    _stock_locations = stock_by_location()
     if role == "production":
-        totals.pop("bran_bags_by_material", None)
-        totals.pop("total_bran_bags", None)
+        _stock_locations = [r for r in _stock_locations
+                            if r["key"] != "bran_bags"]
+        for _k in ("bran_bags_by_material", "total_bran_bags",
+                   "bran_in_store", "bran_by_material",
+                   "bran_available_by_material",
+                   "bran_pending_by_material"):
+            totals.pop(_k, None)
         balances = [b for b in balances if b["key"] != "bran_bags"]
     try:
         from .notifications import unread_count as _unread_count
@@ -1181,6 +1560,7 @@ def custody_payload(target, role_override=None):
     return {"user": user_out(target), "role": role, "roles": _roles,
             "home_screen_id": HOME_SCREEN.get(role),
             "balances": balances, "totals": totals,
+            "stock_by_location": _stock_locations,
             "notifications_unread": _unread, "unread_count": _unread,
             "history": custody_history(target, role_override=role)}
 
@@ -1251,8 +1631,15 @@ def custody_view(request, ep, user, role, data, pid):
     payload = custody_payload(target)
     _audit(user, target, "view_as" if "view-as" in path else "custody_view")
     if "view-as" in path:
+        try:
+            from .aggregates import incoming_handovers
+            _needs = incoming_handovers(target).get("needs_action", [])
+        except Exception:
+            _needs = []
         payload.update({
             "view_as": True, "read_only": True,
+            "needs_action": _needs,
+            "notifications": _needs,
             # custody_payload already carries the attention unread count;
             # keep the same number here (no phantom FYI/read_at rows).
             "notifications_unread": payload.get("notifications_unread", 0),
@@ -1289,6 +1676,14 @@ def milling_create(user, role, data):
         bags = 0
     if powder is None or powder <= 0:
         fields["powder_kg"] = ["Enter the total flour produced (kg)."]
+    # Sanity cap (Sarah item 1): flour cannot exceed 100 kg per bag
+    # milled (expected 83). 800,000 kg for a few bags is a typo, and
+    # must never enter stock. Above-expected within the cap stays
+    # "ok" under the existing warning tiers below.
+    if not fields and powder > bags * Decimal("100"):
+        fields["powder_kg"] = [
+            f"Flour cannot be more than {bags * 100} kg for {bags} "
+            f"bags (expected {bags * 83} kg). Check the figure."]
     if fields:
         return err(422, "validation_failed", "Check the fields.", fields)
 
@@ -1330,7 +1725,7 @@ def milling_create(user, role, data):
                          if flag_level != "ok" else
                          "Bags used exceed clean bags in hand."
                          if shortfall else ""))
-        holding.bags = max(0, holding.bags - bags)
+        holding.bags = holding.bags - bags
         holding.save(update_fields=["bags"])
         position, _ = Position.objects.get_or_create(
             material=material, location="production")
@@ -1393,11 +1788,13 @@ def packaging_create(user, role, data):
         fields["material"] = ["Choose wheat or maize."]
     if shift not in ("morning", "afternoon", "night"):
         fields["shift"] = ["Choose morning, afternoon or night."]
+    from .handover_ops import whole_qty as _wq
+    from . import enforcement as _E
     try:
-        packs = int(data.get("packs"))
+        packs = _wq(data.get("packs"), "packs")
         if packs <= 0:
             raise ValueError
-    except (TypeError, ValueError):
+    except (_E.ApiError, TypeError, ValueError):
         fields["packs"] = ["Enter the number of packs made."]
         packs = 0
     if size is None or size <= 0:
@@ -1428,7 +1825,7 @@ def packaging_create(user, role, data):
             packs=packs, pack_size_kg=size, officer=user,
             review_status="normal", note=note[:500],
             review_note=note[:300])
-        stock.kg = max(Decimal("0"), (stock.kg or Decimal("0")) - used)
+        stock.kg = (stock.kg or Decimal("0")) - used
         stock.save(update_fields=["kg"])
         finished, _ = FinishedProd.objects.get_or_create(
             officer=user, material=material, pack_size_kg=size)
@@ -1468,115 +1865,55 @@ def packaging_create(user, role, data):
 # blocked, matching the record-and-flag rule.
 
 def _debit_stock(model_label, packs, **flt):
-    """Deduct packs from a stock row; returns shortfall packs (>0 if the
-    recorded balance could not cover the accepted quantity)."""
-    Stock = _model(model_label)
-    stock = Stock.objects.filter(**flt).first()
-    have = stock.packs if stock else 0
-    if stock:
-        stock.packs = max(0, stock.packs - int(packs))
-        stock.save(update_fields=["packs"])
-    return max(0, int(packs) - have)
+    """Debit exactly, or raise insufficient_balance. No clamp-credit:
+    a short sender balance refuses the accept instead of creating
+    stock from nothing (Sarah item 1)."""
+    from .handover_ops import debit
+    debit(model_label, "packs", packs, "packs", **flt)
+    return 0
 
 
 def _credit_stock(model_label, packs, **flt):
-    Stock = _model(model_label)
-    stock, _ = Stock.objects.get_or_create(**flt)
-    stock.packs += int(packs)
-    stock.save(update_fields=["packs"])
-    return stock
+    from .handover_ops import credit
+    return credit(model_label, "packs", packs, **flt)
 
 
-def accept_production_handover(transfer):
-    """Receiver accepted clean bags: sender clean-store balance is
-    deducted now (not on send) and the officer's holding is credited."""
-    shortfall = 0
-    try:
-        with transaction.atomic():
-            Position = _model("bag_stock.BagPosition")
-            clean, _ = Position.objects.get_or_create(
-                material=transfer.material, location="clean_store")
-            moved = min(transfer.bags, clean.bags)
-            shortfall = transfer.bags - moved
-            if moved:
-                clean.bags -= moved
-                clean.save(update_fields=["bags"])
-                prod, _ = Position.objects.get_or_create(
-                    material=transfer.material, location="production")
-                prod.bags += moved
-                prod.save(update_fields=["bags"])
-            Holding = _model("bag_stock.ProductionHolding")
-            holding, _ = Holding.objects.get_or_create(
-                officer_id=transfer.recipient_id, material=transfer.material)
-            holding.bags += transfer.bags
-            holding.save(update_fields=["bags"])
-    except Exception:
-        _log.exception("production handover accept move failed")
-    return shortfall
+def accept_production_handover(transfer, bags=None):
+    """Receiver accepted clean bags (all, or the part-accepted qty)."""
+    from .handover_ops import move_accepted
+    move_accepted("production-handovers", transfer,
+                  transfer.bags if bags is None else bags)
+    return 0
 
 
 def accept_finished_handover(handover, packs):
-    """Finished store accepted `packs`: production packs move to the
-    finished store now (partial receipts move only their packs)."""
-    shortfall = 0
-    try:
-        with transaction.atomic():
-            shortfall = _debit_stock(
-                "bag_stock.FinishedProductionStock", packs,
-                officer_id=handover.sent_by_id, material=handover.material,
-                pack_size_kg=handover.pack_size_kg)
-            _credit_stock(
-                "bag_stock.FinishedStoreStock", packs,
-                material=handover.material,
-                pack_size_kg=handover.pack_size_kg)
-    except Exception:
-        _log.exception("finished handover accept move failed")
-    return shortfall
+    from .handover_ops import move_accepted
+    move_accepted("finished-handovers", handover, packs)
+    return 0
 
 
-def accept_sales_handover(handover):
-    """SM/GM/MD accepted goods: finished-store packs move to the
-    receiver's in-hand stock now (not on send)."""
-    shortfall = 0
-    try:
-        with transaction.atomic():
-            shortfall = _debit_stock(
-                "bag_stock.FinishedStoreStock", handover.packs,
-                material=handover.material,
-                pack_size_kg=handover.pack_size_kg)
-            _credit_stock(
-                "bag_stock.SalesManagerStock", handover.packs,
-                officer_id=handover.recipient_id, material=handover.material,
-                pack_size_kg=handover.pack_size_kg)
-    except Exception:
-        _log.exception("sales handover accept move failed")
-    return shortfall
+def accept_sales_handover(handover, packs=None):
+    from .handover_ops import move_accepted
+    move_accepted("sales-handovers", handover,
+                  handover.packs if packs is None else packs)
+    return 0
 
 
-def accept_warehouse_delivery(delivery):
-    """Warehouse receiver confirmed: goods leave finished-store stock."""
-    shortfall = 0
-    try:
-        size = Decimal(str(delivery.product_size).replace("kg", "")
-                       or "10")
-        with transaction.atomic():
-            shortfall = _debit_stock(
-                "bag_stock.FinishedStoreStock", delivery.quantity,
-                material=delivery.material_type, pack_size_kg=size)
-    except Exception:
-        _log.exception("warehouse delivery accept move failed")
-    return shortfall
+def accept_warehouse_delivery(delivery, qty=None):
+    from .handover_ops import move_accepted
+    move_accepted("warehouse-deliveries", delivery,
+                  delivery.quantity if qty is None else qty)
+    return 0
 
 
 def debit_direct_sale_goods(sale):
-    """GM direct sale: goods leave the GM's in-hand balance."""
-    try:
-        size = Decimal(str(getattr(sale, "product_size", "10kg")).replace("kg", "") or "10")
-        _debit_stock("bag_stock.SalesManagerStock", int(sale.qty_sold),
-                     officer_id=sale.recorded_by_id,
-                     material=sale.material_type, pack_size_kg=size)
-    except Exception:
-        _log.exception("direct sale goods debit failed")
+    """GM direct sale: goods leave the GM's in-hand balance, exactly.
+    The create cap already checked Available; a shortfall here is a
+    real error and propagates (the sale create rolls back)."""
+    size = Decimal(str(getattr(sale, "product_size", "10kg")).replace("kg", "") or "10")
+    _debit_stock("bag_stock.SalesManagerStock", int(sale.qty_sold),
+                 officer_id=sale.recorded_by_id,
+                 material=sale.material_type, pack_size_kg=size)
 
 
 # ----------------------------------------------------------- corrections ----
@@ -1602,7 +1939,7 @@ CORRECTION_WHITELIST = {
         ("date", "material", "packs", "pack_size_kg",
          "buyer", "notes")),
     "money-handovers": ("commerce.MoneyHandover",
-        ("date", "reference", "note", "method")),
+        ("date", "reference", "note", "method", "amount", "source")),
     "bran-collections": (None,
         ("material", "customer_name", "customer_phone", "bags", "note")),
     "raw-receipts": ("procurement.RawMaterialReceipt",
@@ -1620,8 +1957,124 @@ CORRECTION_WHITELIST = {
     "bran-receipts": ("production.BranReceipt",
         ("date", "material_type", "qty_sacks", "notes")),
     "money-handovers-amount": ("commerce.MoneyHandover",
-        ("date", "reference", "note", "method")),
+        ("date", "reference", "note", "method", "amount", "source")),
 }
+
+
+_TWO_PARTY = {"production-handovers", "finished-handovers",
+              "sales-handovers", "direct-sales-issues",
+              "money-handovers", "money-handovers-amount",
+              "bran-collections", "warehouse-deliveries"}
+
+
+def _correction_parties(resource, target):
+    sender = receiver = None
+    for name in ("sender_id", "sent_by_id", "recorded_by_id",
+                 "created_by_id", "officer_id", "issued_by_id"):
+        if getattr(target, name, None):
+            sender = getattr(target, name); break
+    for name in ("receiver_id", "recipient_id", "confirmed_by_id",
+                 "received_by_id"):
+        if getattr(target, name, None):
+            receiver = getattr(target, name); break
+    if resource.startswith("money-handovers"):
+        sender = target.sender_id; receiver = target.recipient_id
+    if resource == "bran-collections":
+        sender = target.recorded_by_id; receiver = target.confirmed_by_id
+    if resource in ("reported-sales", "direct-sales", "milling-records",
+                    "packaging-records", "raw-receipts", "bran-receipts",
+                    "expenses", "distributions", "cleaning-jobs",
+                    "warehouse-deliveries"):
+        sender = getattr(target, "recorded_by_id", None) or sender
+        if resource != "warehouse-deliveries":
+            receiver = None
+    return sender, receiver
+
+
+def _used_onward(resource, target, proposed):
+    """Used/sold/sent-onward breakdown for MD (Sarah items 25-32)."""
+    out = {"resource": resource, "proposed_fields": proposed or {},
+           "used_onward": None, "receiver_available": None,
+           "accepted_qty": None, "would_go_negative": False,
+           "shortfall": None, "breakdown": {}}
+    try:
+        def _sum(model, field, **kw):
+            return model.objects.filter(**kw).aggregate(
+                s=Sum(field))["s"] or 0
+        accepted = used = available = None
+        if resource == "production-handovers":
+            accepted = target.received_bags or 0
+            available = _sum(_model("bag_stock.ProductionHolding"),
+                             "bags", material=target.material)
+        elif resource == "finished-handovers":
+            accepted = target.received_packs or 0
+            available = _sum(_model("bag_stock.FinishedStoreStock"),
+                             "packs", material=target.material)
+        elif resource in ("sales-handovers", "direct-sales-issues"):
+            accepted = target.received_packs or 0
+            available = (_sum(_model("bag_stock.SalesManagerStock"),
+                              "packs", officer_id=target.recipient_id,
+                              material=target.material)
+                         if target.recipient_id else 0)
+        elif resource == "warehouse-deliveries":
+            accepted = target.received_quantity or 0
+            available = _sum(_model("bag_stock.FinishedStoreStock"),
+                             "packs", material=target.material_type)
+        elif resource.startswith("money-handovers"):
+            accepted = float(target.amount or 0)
+            from .gaps import money_received_total as _mrt2
+            received = float(_mrt2(target.pk))
+            out["breakdown"] = {
+                "sent": str(target.amount), "received": str(received),
+                "remaining": str(accepted - received)}
+            used = received; available = accepted - received
+        elif resource == "milling-records":
+            accepted = float(target.powder_kg or 0)
+            held = _model("bag_stock.PowderHolding").objects.filter(
+                officer_id=target.officer_id,
+                material=target.material).first()
+            available = float(held.kg) if held and held.kg is not None else 0
+        elif resource == "bran-collections":
+            accepted = target.confirmed_bags or 0
+            available = bran_balance(target.material)
+        elif resource == "reported-sales":
+            accepted = target.packs or 0
+            available = _sum(_model("bag_stock.SalesManagerStock"),
+                             "packs", officer_id=target.recorded_by_id,
+                             material=target.material)
+        if accepted is not None:
+            if used is None:
+                used = max(accepted - available, 0)
+            out["accepted_qty"] = accepted
+            out["used_onward"] = used
+            out["receiver_available"] = available
+            out["breakdown"].update({
+                "accepted": accepted, "used_onward": used,
+                "receiver_available": available})
+            for key in ("bags", "packs", "quantity", "amount",
+                        "powder_kg", "qty_sold", "qty_given",
+                        "issued_bags", "num_bags", "qty_sacks"):
+                if proposed and key in proposed:
+                    try:
+                        new_val = float(proposed[key])
+                    except (TypeError, ValueError):
+                        continue
+                    if new_val < used:
+                        out["would_go_negative"] = True
+                        out["shortfall"] = used - new_val
+    except Exception as exc:
+        out["breakdown"] = {"error": str(exc)}
+    return out
+
+
+def _name_of(uid):
+    if not uid:
+        return ""
+    u = A.user_model().objects.filter(pk=uid).first()
+    if u is None:
+        return ""
+    return (getattr(u, "full_name", "") or u.username or "").strip()
+
 
 
 def _correction_target(c):
@@ -1661,23 +2114,587 @@ def _correction_out(c, role, user=None):
            "edit_by": c.requested_by_id,
            "can_edit": c.status == "approved",
            "editable_fields": list(
-               CORRECTION_WHITELIST.get(c.resource, (None, ()))[1])}
+               CORRECTION_WHITELIST.get(c.resource, (None, ()))[1]),
+           "proposed_fields": c.proposed_fields or {},
+           "proposed": c.proposed_fields or {},
+           "correct_figure": c.proposed_fields or {},
+           "discussed_with_receiver": bool(c.discussed_with_receiver),
+           "discussed_with_other_party": bool(c.discussed_with_receiver),
+           "discussed": bool(c.discussed_with_receiver),
+           "requested_by_name": _name_of(c.requested_by_id),
+           "other_party_id": c.other_party_id,
+           "other_party_name": _name_of(c.other_party_id),
+           "decided_by_name": _name_of(c.decided_by_id),
+           "md_decision": ({"decision": c.status,
+                            "decided_by": c.decided_by_id,
+                            "decided_by_name": _name_of(c.decided_by_id),
+                            "decided_at": c.decided_at.isoformat()
+                            if c.decided_at else None,
+                            "note": c.decision_note}
+                           if c.decided_by_id else None),
+           "receiver_stance": c.receiver_stance,
+           "receiver_reason": c.receiver_reason,
+           "receiver_decided_at": c.receiver_decided_at.isoformat()
+           if c.receiver_decided_at else None,
+           "applied_by_name": _name_of(c.applied_by_id)}
     target = _correction_target(c)
     if target is not None:
         try:
             out["record"] = serialize(target, role)
         except Exception:
             out["record"] = {"id": c.record_id}
+        out["record_reference"] = (out.get("record") or {}).get(
+            "reference") or f"{c.resource} #{c.record_id}"
+        out["reference"] = out["record_reference"]
+        _pf = c.proposed_fields or {}
+        out["field"] = ", ".join(str(k) for k in _pf.keys()) or None
+        out["what"] = out["field"]
+        out["used_onward"] = _used_onward(
+            c.resource, target, c.proposed_fields or {})
+        _uo = out["used_onward"] or {}
+        out["used_onward_quantity"] = _uo.get("used_onward")
+        out["receiver_available"] = _uo.get("receiver_available")
+        out["available_after"] = _uo.get("receiver_available")
+        out["would_go_negative"] = bool(_uo.get("would_go_negative"))
     return out
+
+
+def _correction_apply(request, ep, user, role, data, c):
+    if c.requested_by_id != user.pk:
+        # Owner 2026-12-26: MD approves, then the edit returns to
+        # the staff member who requested it. The MD does not enter
+        # the corrected data himself.
+        return err(403, "forbidden_role",
+                   "Only the staff member who requested this "
+                   "correction can edit and resubmit it.")
+    if c.status != "approved":
+        return err(409, "invalid_transition",
+                   "Correction must be approved by the MD first.")
+    if isinstance(data.get("fields"), dict):
+        fields_in = dict(data["fields"])
+    elif isinstance(data.get("proposed_fields"), dict):
+        fields_in = {k: v for k, v in data["proposed_fields"].items()
+                     if k not in ("correct_figure", "value")}
+    else:
+        fields_in = {k: v for k, v in data.items()
+                     if k not in ("fields", "proposed_fields",
+                                  "proposed", "correct_figure",
+                                  "reason")}
+    _label, allowed = CORRECTION_WHITELIST[c.resource]
+    # Bound to the MD-approved correct figure: applying a
+    # different figure is refused.
+    _proposed = c.proposed_fields or {}
+    if _proposed:
+        if not fields_in:
+            fields_in = dict(_proposed)
+        else:
+            def _same(_a, _b):
+                if str(_a) == str(_b):
+                    return True
+                try:
+                    return Decimal(str(_a)) == Decimal(str(_b))
+                except Exception:
+                    return False
+            for _k, _v in fields_in.items():
+                if _k not in _proposed or not _same(_v, _proposed[_k]):
+                    return err(422, "not_approved_figure",
+                               "Apply the correct figure the MD "
+                               "approved.",
+                               {_k: ["Not the approved figure."]})
+            fields_in = {**_proposed, **fields_in}
+    bad = [k for k in fields_in if k not in allowed]
+    if bad or not fields_in:
+        return err(422, "validation_failed",
+                   "That part of the record cannot be corrected.",
+                   {k: ["Not editable."] for k in bad} or
+                   {"fields": ["Say what to change."]})
+    target = _correction_target(c)
+    if target is None:
+        return err(404, "not_found", "Record not found.")
+    old = {k: (str(getattr(target, k)) if getattr(target, k) is not None
+               else None) for k in fields_in}
+    # Stage 2: corrected quantities/prices must be positive.
+    from .stage2 import validate_positive
+    from . import enforcement as _E2
+    try:
+        validate_positive(fields_in)
+    except _E2.ApiError as e:
+        return err(e.status, e.code, e.message, e.fields)
+    before = {f.name: getattr(target, f.name)
+              for f in target._meta.concrete_fields}
+    for k, v in fields_in.items():
+        setattr(target, k, v)
+    if c.resource == "finished-handovers" and "packs" in fields_in:
+        target.received_packs = min(
+            int(before.get("received_packs") or 0),
+            int(target.packs)
+            - int(before.get("returned_packs") or 0))
+    try:
+        target.full_clean(exclude=[f.name for f in
+                                   target._meta.concrete_fields
+                                   if f.auto_created])
+    except ValidationError as e:
+        return err(422, "validation_failed",
+                   "That change cannot be saved. Check the figures.",
+                   dict(getattr(e, "message_dict", {}) or
+                        {"detail": ["Check the figures."]}))
+    updates = dict(fields_in)
+    # Recalculate totals/money from corrected figures.
+    if c.resource == "reported-sales":
+        # Unit price is never trusted: re-stamp the MD sales-manager
+        # price for the corrected material/size/date.
+        _size = dec(target.pack_size_kg, Decimal("10"))
+        _label = f"{int(_size)}kg" if _size == _size.to_integral_value() else "10kg"
+        PriceConfig = _model("pricing.PriceConfig")
+        price = PriceConfig.get_active_price(
+            "sales_manager", target.material, _label, target.date,
+            allow_future=True)
+        if price is None or dec(price, Decimal("0")) <= 0:
+            return err(422, "sales_manager_price_not_set",
+                       "The MD has not set the sales manager price "
+                       "for this material yet.",
+                       {"material": ["Price not set by MD."]})
+        price = dec(price).quantize(Decimal("0.01"))
+        total = (price * int(target.packs)).quantize(Decimal("0.01"))
+        from pricing.retained import split_sale
+        pct, commission, expected = split_sale(
+            total, target.material, sale_date=target.date,
+            pack_size_kg=target.pack_size_kg)
+        updates.update({"unit_price": price, "total": total,
+                        "commission_pct": pct,
+                        "commission_amount": commission,
+                        "expected_company_amount": expected})
+        # Stock: credit the old material/size, debit the new one.
+        Stock = _model("bag_stock.SalesManagerStock")
+        _old_key = (before["material"], dec(before["pack_size_kg"], Decimal("10")))
+        _new_key = (target.material, _size)
+        from .stage2 import staff_packs, insufficient
+        if _old_key == _new_key:
+            delta_packs = int(target.packs) - int(before["packs"])
+            if delta_packs:
+                held = staff_packs(target.recorded_by_id, *_new_key)
+                if delta_packs > held:
+                    _e = insufficient(held, delta_packs, "packs")
+                    return err(_e.status, _e.code, _e.message, _e.fields)
+                row, _ = Stock.objects.get_or_create(
+                    officer_id=target.recorded_by_id,
+                    material=_new_key[0], pack_size_kg=_new_key[1])
+                row.packs = row.packs - delta_packs
+                row.save(update_fields=["packs"])
+        else:
+            held = staff_packs(target.recorded_by_id, *_new_key)
+            if int(target.packs) > held:
+                _e = insufficient(held, int(target.packs), "packs")
+                return err(_e.status, _e.code, _e.message, _e.fields)
+            old_row, _ = Stock.objects.get_or_create(
+                officer_id=target.recorded_by_id,
+                material=_old_key[0], pack_size_kg=_old_key[1])
+            old_row.packs += int(before["packs"])
+            old_row.save(update_fields=["packs"])
+            new_row, _ = Stock.objects.get_or_create(
+                officer_id=target.recorded_by_id,
+                material=_new_key[0], pack_size_kg=_new_key[1])
+            new_row.packs -= int(target.packs)
+            new_row.save(update_fields=["packs"])
+    elif c.resource == "direct-sales":
+        # Material correction re-looks-up the MD company price.
+        PriceConfig = _model("pricing.PriceConfig")
+        price = PriceConfig.get_active_price(
+            "company", target.material_type,
+            target.product_size or "10kg", target.date,
+            allow_future=True)
+        if price is None or dec(price, Decimal("0")) <= 0:
+            return err(422, "direct_price_not_set",
+                       "The MD has not set the direct-sale price "
+                       "for this material yet.",
+                       {"material_type": ["Price not set by MD."]})
+        price = dec(price).quantize(Decimal("0.01"))
+        updates["unit_price"] = price
+        total = (price * int(target.qty_sold)).quantize(Decimal("0.01"))
+        paid = (dec(target.amount_received_cash, Decimal("0"))
+                + dec(target.amount_received_transfer, Decimal("0")))
+        updates.update({
+            "total_sale_value": total,
+            "expected_company_amount": total,
+            "commission_pct": Decimal("0"),
+            "commission_amount": Decimal("0"),
+            "balance": max(Decimal("0"), total - paid),
+            "payment_type": "full" if paid >= total else "partial"})
+        _dsize = dec(str(target.product_size or "10kg").replace("kg", ""),
+                     Decimal("10"))
+        Stock = _model("bag_stock.SalesManagerStock")
+        from .stage2 import staff_packs, insufficient
+        if before["material_type"] == target.material_type:
+            delta_qty = int(target.qty_sold) - int(before["qty_sold"])
+            if delta_qty:
+                held = staff_packs(target.recorded_by_id,
+                                   target.material_type, _dsize)
+                if delta_qty > held:
+                    _e = insufficient(held, delta_qty, "packs")
+                    return err(_e.status, _e.code, _e.message, _e.fields)
+                row, _ = Stock.objects.get_or_create(
+                    officer_id=target.recorded_by_id,
+                    material=target.material_type, pack_size_kg=_dsize)
+                row.packs = row.packs - delta_qty
+                row.save(update_fields=["packs"])
+        else:
+            held = staff_packs(target.recorded_by_id,
+                               target.material_type, _dsize)
+            if int(target.qty_sold) > held:
+                _e = insufficient(held, int(target.qty_sold), "packs")
+                return err(_e.status, _e.code, _e.message, _e.fields)
+            old_row, _ = Stock.objects.get_or_create(
+                officer_id=target.recorded_by_id,
+                material=before["material_type"], pack_size_kg=_dsize)
+            old_row.packs += int(before["qty_sold"])
+            old_row.save(update_fields=["packs"])
+            new_row, _ = Stock.objects.get_or_create(
+                officer_id=target.recorded_by_id,
+                material=target.material_type, pack_size_kg=_dsize)
+            new_row.packs -= int(target.qty_sold)
+            new_row.save(update_fields=["packs"])
+    elif c.resource == "finished-handovers" and "packs" in fields_in:
+        # Correcting packs below received adjusts received + store
+        # stock by the same delta; plain error, never constraint text.
+        new_packs = int(target.packs)
+        received = int(before.get("received_packs") or 0)
+        returned = int(before.get("returned_packs") or 0)
+        if new_packs < returned:
+            return err(422, "validation_failed",
+                       "Packs cannot be less than packs already "
+                       "returned.",
+                       {"packs": ["Less than returned packs."]})
+        new_received = min(received, new_packs - returned)
+        delta_received = new_received - received
+        updates["received_packs"] = new_received
+        if delta_received:
+            Store = _model("bag_stock.FinishedStoreStock")
+            row, _ = Store.objects.get_or_create(
+                material=target.material,
+                pack_size_kg=target.pack_size_kg)
+            if row.packs + delta_received < 0:
+                return err(422, "insufficient_balance",
+                           "Finished store no longer holds enough "
+                           "packs for that correction.",
+                           {"held": [str(row.packs)],
+                            "requested": [str(-delta_received)]})
+            row.packs += delta_received
+            row.save(update_fields=["packs"])
+            Prod = _model("bag_stock.FinishedProductionStock")
+            prow, _ = Prod.objects.get_or_create(
+                officer_id=target.sent_by_id, material=target.material,
+                pack_size_kg=target.pack_size_kg)
+            prow.packs = prow.packs - delta_received
+            prow.save(update_fields=["packs"])
+    elif c.resource == "raw-receipts" and "num_bags" in fields_in:
+        delta_bags = int(target.num_bags) - int(before["num_bags"])
+        if delta_bags:
+            Position = _model("bag_stock.BagPosition")
+            pos, _ = Position.objects.get_or_create(
+                material=target.material_type, location="raw_store")
+            if pos.bags + delta_bags < 0:
+                return err(422, "insufficient_balance",
+                           "Raw store no longer holds enough bags "
+                           "for that correction.",
+                           {"held": [str(pos.bags)],
+                            "requested": [str(-delta_bags)]})
+            pos.bags += delta_bags
+            pos.save(update_fields=["bags"])
+    elif c.resource == "packaging-records":
+        # Flour used is locked: packs x pack size, always.
+        new_used = (dec(target.pack_size_kg, Decimal("10"))
+                    * int(target.packs))
+        delta_used = new_used - dec(before["powder_used_kg"], Decimal("0"))
+        delta_packs = int(target.packs) - int(before["packs"])
+        Powder = _model("bag_stock.PowderHolding")
+        Fin = _model("bag_stock.FinishedProductionStock")
+        _old_pack_key = (before["material"],
+                         dec(before["pack_size_kg"], Decimal("10")))
+        _new_pack_key = (target.material,
+                         dec(target.pack_size_kg, Decimal("10")))
+        # Validate both sides before moving anything.
+        if before["material"] == target.material:
+            prow, _ = Powder.objects.get_or_create(
+                officer_id=target.officer_id, material=target.material)
+            if delta_used > (prow.kg or Decimal("0")):
+                return err(422, "insufficient_balance",
+                           "Not enough flour held for that correction.",
+                           {"held": [str(prow.kg)],
+                            "requested": [str(delta_used)]})
+        else:
+            prow, _ = Powder.objects.get_or_create(
+                officer_id=target.officer_id, material=target.material)
+            if new_used > (prow.kg or Decimal("0")):
+                return err(422, "insufficient_balance",
+                           "Not enough flour held for that correction.",
+                           {"held": [str(prow.kg)],
+                            "requested": [str(new_used)]})
+        if _old_pack_key == _new_pack_key:
+            frow, _ = Fin.objects.get_or_create(
+                officer_id=target.officer_id, material=_new_pack_key[0],
+                pack_size_kg=_new_pack_key[1])
+            if frow.packs + delta_packs < 0:
+                return err(422, "insufficient_balance",
+                           "Packs already sent onward.",
+                           {"held": [str(frow.packs)],
+                            "requested": [str(-delta_packs)]})
+        else:
+            old_frow, _ = Fin.objects.get_or_create(
+                officer_id=target.officer_id, material=_old_pack_key[0],
+                pack_size_kg=_old_pack_key[1])
+            if old_frow.packs < int(before["packs"]):
+                return err(422, "insufficient_balance",
+                           "Packs already sent onward.",
+                           {"held": [str(old_frow.packs)],
+                            "requested": [str(before["packs"])]})
+        # Flour: credit old material, debit new material.
+        if before["material"] == target.material:
+            prow.kg = (prow.kg or Decimal("0")) - delta_used
+            prow.save(update_fields=["kg"])
+        else:
+            old_prow, _ = Powder.objects.get_or_create(
+                officer_id=target.officer_id, material=before["material"])
+            old_prow.kg = (old_prow.kg or Decimal("0")) + dec(
+                before["powder_used_kg"], Decimal("0"))
+            old_prow.save(update_fields=["kg"])
+            prow.kg = (prow.kg or Decimal("0")) - new_used
+            prow.save(update_fields=["kg"])
+        # Packs: debit the old size/material row, credit the new.
+        if _old_pack_key == _new_pack_key:
+            if delta_packs:
+                frow.packs += delta_packs
+                frow.save(update_fields=["packs"])
+        else:
+            old_frow.packs -= int(before["packs"])
+            old_frow.save(update_fields=["packs"])
+            new_frow, _ = Fin.objects.get_or_create(
+                officer_id=target.officer_id, material=_new_pack_key[0],
+                pack_size_kg=_new_pack_key[1])
+            new_frow.packs += int(target.packs)
+            new_frow.save(update_fields=["packs"])
+        updates["powder_used_kg"] = new_used
+        updates["review_status"] = "normal"
+    elif c.resource == "distributions" and "qty_given" in fields_in:
+        delta_given = int(target.qty_given) - int(before["qty_given"])
+        if delta_given:
+            from .stage2 import staff_packs, insufficient
+            held = staff_packs(target.recorded_by_id,
+                               target.material_type, Decimal("10"))
+            if delta_given > held:
+                _e = insufficient(held, delta_given, "packs")
+                return err(_e.status, _e.code, _e.message, _e.fields)
+            Stock = _model("bag_stock.SalesManagerStock")
+            row, _ = Stock.objects.get_or_create(
+                officer_id=target.recorded_by_id,
+                material=target.material_type,
+                pack_size_kg=Decimal("10"))
+            row.packs = row.packs - delta_given
+            row.save(update_fields=["packs"])
+    elif c.resource == "milling-records":
+        # Flour + production bags actually move (no-acceptance
+        # adjustment); refuse if flour was already packaged.
+        if "powder_kg" in fields_in or "bags" in fields_in:
+            Powder = _model("bag_stock.PowderHolding")
+            Hold = _model("bag_stock.ProductionHolding")
+            prow, _ = Powder.objects.get_or_create(
+                officer_id=target.officer_id, material=target.material)
+            delta_kg = dec(target.powder_kg) - dec(before["powder_kg"])
+            if prow.kg is None:
+                return err(422, "unknown_balance",
+                           "Flour held is unknown for this officer; "
+                           "it cannot be corrected safely.",
+                           {"powder_kg": ["Unknown balance."]})
+            if prow.kg + delta_kg < 0:
+                return err(422, "insufficient_balance",
+                           "Flour already packaged; correcting "
+                           "would go negative.",
+                           {"held": [str(prow.kg)],
+                            "requested": [str(-delta_kg)]})
+            delta_bags = int(target.bags) - int(before["bags"])
+            hrow, _ = Hold.objects.get_or_create(
+                officer_id=target.officer_id, material=target.material)
+            if hrow.bags - delta_bags < 0:
+                return err(422, "insufficient_balance",
+                           "Production bags already used onward.",
+                           {"held": [str(hrow.bags)],
+                            "requested": [str(delta_bags)]})
+            prow.kg = prow.kg + delta_kg
+            prow.save(update_fields=["kg"])
+            hrow.bags = hrow.bags - delta_bags
+            hrow.save(update_fields=["bags"])
+    elif c.resource == "cleaning-jobs" and "issued_bags" in fields_in:
+        delta_issued = int(target.issued_bags) - int(before["issued_bags"])
+        if delta_issued:
+            Position = _model("bag_stock.BagPosition")
+            raw, _ = Position.objects.get_or_create(
+                material=target.material, location="raw_store")
+            cleaning, _ = Position.objects.get_or_create(
+                material=target.material, location="cleaning")
+            if raw.bags - delta_issued < 0 or \
+                    cleaning.bags + delta_issued < 0:
+                return err(422, "insufficient_balance",
+                           "Bags already moved onward; correcting "
+                           "would go negative.",
+                           {"held": [str(cleaning.bags)],
+                            "requested": [str(-delta_issued)]})
+            raw.bags -= delta_issued; raw.save(update_fields=["bags"])
+            cleaning.bags += delta_issued
+            cleaning.save(update_fields=["bags"])
+    elif c.resource == "production-handovers" and "bags" in fields_in:
+        new_bags = int(target.bags)
+        received = int(before.get("received_bags") or 0)
+        if new_bags < received:
+            # Accepted part shrinks: receiver holding must cover it.
+            Hold = _model("bag_stock.ProductionHolding")
+            hrow, _ = Hold.objects.get_or_create(
+                officer_id=target.recipient_id, material=target.material)
+            delta_received = new_bags - received
+            if hrow.bags + delta_received < 0:
+                return err(422, "insufficient_balance",
+                           "Bags already milled; correcting would "
+                           "go negative.",
+                           {"held": [str(hrow.bags)],
+                            "requested": [str(-delta_received)]})
+            hrow.bags += delta_received
+            hrow.save(update_fields=["bags"])
+            Position = _model("bag_stock.BagPosition")
+            pos, _ = Position.objects.get_or_create(
+                material=target.material, location="clean_store")
+            pos.bags -= delta_received
+            pos.save(update_fields=["bags"])
+            updates["received_bags"] = new_bags
+    elif c.resource in ("sales-handovers", "direct-sales-issues") \
+            and "packs" in fields_in:
+        new_packs = int(target.packs)
+        received = int(before.get("received_packs") or 0)
+        if new_packs < received:
+            Stock = _model("bag_stock.SalesManagerStock")
+            row, _ = Stock.objects.get_or_create(
+                officer_id=target.recipient_id,
+                material=target.material,
+                pack_size_kg=target.pack_size_kg)
+            delta_received = new_packs - received
+            if row.packs + delta_received < 0:
+                return err(422, "insufficient_balance",
+                           "Packs already sold or sent onward; "
+                           "correcting would go negative.",
+                           {"held": [str(row.packs)],
+                            "requested": [str(-delta_received)]})
+            row.packs += delta_received
+            row.save(update_fields=["packs"])
+            Store = _model("bag_stock.FinishedStoreStock")
+            srow, _ = Store.objects.get_or_create(
+                material=target.material,
+                pack_size_kg=target.pack_size_kg)
+            srow.packs -= delta_received
+            srow.save(update_fields=["packs"])
+            updates["received_packs"] = new_packs
+    elif c.resource.startswith("money-handovers") \
+            and "amount" in fields_in:
+        # Money amount correction: never below what the receiver
+        # already accepted; balances derive from amount/receipts.
+        from .gaps import money_received_total as _mrt
+        received_money = _mrt(target.pk)
+        if dec(target.amount) < received_money:
+            return err(422, "insufficient_balance",
+                       "Receiver already accepted more than the "
+                       "correct figure; reverse acceptance instead.",
+                       {"held": [str(received_money)],
+                        "requested": [str(target.amount)]})
+        updates["version"] = (getattr(target, "version", 1) or 1) + 1
+    elif c.resource == "bran-collections" and "bags" in fields_in:
+        new_bags = int(target.bags)
+        confirmed = int(before.get("confirmed_bags") or 0)
+        if new_bags < confirmed:
+            if bran_balance(target.material) - (confirmed - new_bags) < 0:
+                return err(422, "insufficient_balance",
+                           "Bran already sold; correcting would "
+                           "go negative.",
+                           {"held": [str(bran_balance(target.material))],
+                            "requested": [str(confirmed - new_bags)]})
+            updates["confirmed_bags"] = new_bags
+            BrandSale = _model("production.BrandSale")
+            for sale in BrandSale.objects.filter(
+                    collection_id=target.pk):
+                sale.qty_sacks = new_bags
+                sale.save(update_fields=["qty_sacks"])
+    elif c.resource == "bran-receipts" and "qty_sacks" in fields_in:
+        delta_sacks = int(target.qty_sacks) - int(before["qty_sacks"])
+        if bran_balance(target.material_type) + delta_sacks < 0:
+            return err(422, "insufficient_balance",
+                       "Bran already sold; correcting would go "
+                       "negative.",
+                       {"held": [str(bran_balance(
+                           target.material_type))],
+                        "requested": [str(-delta_sacks)]})
+    elif c.resource == "warehouse-deliveries" \
+            and "quantity" in fields_in:
+        new_qty = int(target.quantity)
+        received = int(before.get("received_quantity") or 0)
+        if new_qty < received:
+            Store = _model("bag_stock.FinishedStoreStock")
+            row, _ = Store.objects.get_or_create(
+                material=target.material_type, pack_size_kg=10)
+            delta_received = new_qty - received
+            if row.packs + delta_received < 0:
+                return err(422, "insufficient_balance",
+                           "Packs already sent onward; correcting "
+                           "would go negative.",
+                           {"held": [str(row.packs)],
+                            "requested": [str(-delta_received)]})
+            row.packs += delta_received
+            row.save(update_fields=["packs"])
+            updates["received_quantity"] = new_qty
+    # Queryset update: several lane models guard save() against edits;
+    # an MD-approved correction is the sanctioned edit path.
+    from django.db import IntegrityError as _IE
+    try:
+        with transaction.atomic():
+            type(target).objects.filter(pk=target.pk).update(**updates)
+    except _IE:
+        return err(422, "validation_failed",
+                   "That change conflicts with records already "
+                   "accounted for. Check the figures.",
+                   {"fields": ["Check the figures."]})
+    c.old_values = old
+    c.new_values = {k: str(v) for k, v in updates.items()}
+    c.status = "applied"
+    c.applied_by_id = user.pk
+    c.applied_at = timezone.now()
+    c.save()
+    _other = (A.user_model().objects.filter(pk=c.other_party_id).first()
+              if c.other_party_id else None)
+    _notify("correction_applied", actor=user, sender=user,
+            receiver=_other or user,
+            extra_users=(_other,) if _other else (),
+            extra_roles=("md",),
+            reference=f"api:record_correction:{c.pk}",
+            dedupe_suffix="applied",
+            payload={"resource": c.resource, "record_id": c.record_id,
+                     "correction_id": c.pk, "reason": c.reason,
+                     "old_values": old,
+                     "new_values": c.new_values,
+                     "requested_by_name": _name_of(c.requested_by_id),
+                     "other_party_name": _name_of(c.other_party_id),
+                     "decided_by_name": _name_of(c.decided_by_id)})
+    return ok(_correction_out(c, role, user))
 
 
 def corrections(request, ep, user, role, data, pid):
     path, method = ep["path"], ep["method"]
     if path == "/api/v1/record-corrections/" and method == "POST":
         resource = str(data.get("resource") or "").strip()
+        resource = {"bran/receipts": "bran-receipts",
+                    "bran/collections": "bran-collections",
+                    "bran_receipts": "bran-receipts",
+                    "bran_collections": "bran-collections"}.get(
+                        resource, resource)
         record_id = data.get("record_id", data.get("id"))
         change = str(data.get("requested_change") or data.get("change") or
                      data.get("description") or "").strip()
+        if role == "production" and resource.startswith("bran"):
+            return err(403, "forbidden_role",
+                       "Production does not handle bran.")
         fields = {}
         if resource not in CORRECTION_WHITELIST:
             fields["resource"] = ["This record type cannot be corrected here."]
@@ -1685,6 +2702,86 @@ def corrections(request, ep, user, role, data, pid):
             fields["record_id"] = ["Say which record to correct."]
         if not change:
             fields["requested_change"] = ["Write what you want to change."]
+        # Sarah items 25-32: reason + structured correct figure are
+        # required; two-party records need the discussed tick.
+        reason = str(data.get("reason") or "").strip()
+        if not reason:
+            fields["reason"] = ["Write the reason for this correction."]
+        # App payload merges: proposed_fields{figure, correct_figure}
+        # + proposed{figure} + correct_figure{field,value}. Normalise
+        # to the plain whitelist dict; alias keys never stored.
+        proposed = {}
+        for _src in ("proposed_fields", "proposed", "correct_fields",
+                     "fields"):
+            if isinstance(data.get(_src), dict):
+                for _k, _v in data[_src].items():
+                    if _k not in ("correct_figure", "value", "field"):
+                        proposed[_k] = _v
+                    elif _k == "correct_figure" and not isinstance(
+                            _v, dict):
+                        proposed.setdefault("_correct_figure_value", _v)
+                    elif _k == "value":
+                        proposed.setdefault("_correct_figure_value", _v)
+        _cf = data.get("correct_figure")
+        if isinstance(_cf, dict):
+            if _cf.get("field") not in (None, "") \
+                    and _cf.get("value") not in (None, ""):
+                proposed[str(_cf["field"])] = _cf["value"]
+            elif _cf.get("value") not in (None, ""):
+                proposed.setdefault("_correct_figure_value",
+                                    _cf["value"])
+        elif _cf not in (None, ""):
+            proposed.setdefault("_correct_figure_value", _cf)
+        _primary = {
+            "milling-records": "bags", "packaging-records": "packs",
+            "cleaning-jobs": "issued_bags",
+            "production-handovers": "bags",
+            "finished-handovers": "packs", "sales-handovers": "packs",
+            "expenses": "amount", "reported-sales": "packs",
+            "money-handovers": "amount",
+            "money-handovers-amount": "amount",
+            "bran-collections": "bags", "raw-receipts": "num_bags",
+            "direct-sales": "qty_sold", "distributions": "qty_given",
+            "warehouse-deliveries": "quantity",
+            "bran-receipts": "qty_sacks"}.get(resource)
+        if "_correct_figure_value" in proposed:
+            _val = proposed.pop("_correct_figure_value")
+            if _primary and _primary not in proposed:
+                proposed[_primary] = _val
+        # Field-name aliases the app may send for the same figure.
+        for _alias, _canon in (
+                ("clean_bags", "issued_bags"),
+                ("bags", "qty_sacks"), ("bags", "num_bags"),
+                ("packs", "qty_sold"), ("quantity", "packs"),
+                ("quantity", "bags"), ("total", "amount")):
+            if _alias in proposed \
+                    and resource in CORRECTION_WHITELIST \
+                    and _canon in CORRECTION_WHITELIST[resource][1] \
+                    and _alias not in CORRECTION_WHITELIST[resource][1]:
+                proposed.setdefault(_canon, proposed.pop(_alias))
+                proposed.pop(_alias, None)
+        if proposed.get("source") == "sales_manager":
+            proposed["source"] = "sales_manager_money"
+        if not proposed:
+            proposed = None
+        if not proposed:
+            fields["proposed_fields"] = [
+                "Enter the correct figure."]
+        elif resource in CORRECTION_WHITELIST:
+            _bad = [k for k in proposed
+                    if k not in CORRECTION_WHITELIST[resource][1]]
+            if _bad:
+                fields["proposed_fields"] = [
+                    f"That part cannot be corrected: {', '.join(_bad)}."]
+        discussed = data.get("discussed_with_receiver")
+        if discussed is None:
+            discussed = data.get("discussed_with_other_party")
+        if discussed is None:
+            discussed = data.get("discussed")
+        if resource in _TWO_PARTY and discussed is not True and \
+                str(discussed).lower() not in ("true", "1", "yes"):
+            fields["discussed_with_receiver"] = [
+                "Tick that you discussed this with the receiver."]
         if fields:
             return err(422, "validation_failed", "Check the fields.", fields)
         if role == "production" and resource.startswith("bran"):
@@ -1722,20 +2819,61 @@ def corrections(request, ep, user, role, data, pid):
             return err(403, "forbidden_role",
                        "Only the staff member who owns this record can "
                        "ask for a correction.")
+        # Pre-acceptance: sender edits directly, no MD correction.
+        _status = getattr(target, "status", "")
+        _accepted_qty = (getattr(target, "received_bags", None)
+                         or getattr(target, "received_packs", None)
+                         or getattr(target, "received_quantity", None)
+                         or getattr(target, "confirmed_bags", None) or 0)
+        if resource in _TWO_PARTY and _status in (
+                "pending", "awaiting_confirmation") and not _accepted_qty:
+            return err(409, "edit_before_acceptance",
+                       "This has not been accepted yet. The sender can "
+                       "edit it directly; the receiver will see the "
+                       "latest figure.",
+                       {"status": [_status]})
+        # Duplicate open correction blocked.
+        if RecordCorrection.objects.filter(
+                resource=resource, record_id=int(record_id),
+                status__in=("pending", "approved")).exists():
+            return err(409, "duplicate_open_correction",
+                       "A correction for this record is already open.")
+        _sender_id, _receiver_id = _correction_parties(resource, target)
+        _other_id = (_receiver_id if user.pk == _sender_id
+                     else _sender_id if user.pk == _receiver_id
+                     else _receiver_id or _sender_id)
+        if _other_id == user.pk:
+            _other_id = None
+        _old_snapshot = {
+            k: (str(getattr(target, k))
+                if getattr(target, k, None) is not None else None)
+            for k in (proposed or {})}
         c = RecordCorrection.objects.create(
             requested_by_id=user.pk, resource=resource,
             record_id=int(record_id), requested_change=change,
-            reason=str(data.get("reason") or ""))
-        _notify("correction_requested", actor=user, sender=user, receiver=user,
+            reason=reason, proposed_fields=proposed or {},
+            discussed_with_receiver=bool(
+                discussed is True
+                or str(discussed).lower() in ("true", "1", "yes")),
+            other_party_id=_other_id, old_values=_old_snapshot)
+        _other = (A.user_model().objects.filter(pk=_other_id).first()
+                  if _other_id else None)
+        _notify("correction_requested", actor=user, sender=user,
+                receiver=_other or user,
+                extra_users=(_other,) if _other else (),
                 extra_roles=("md",), reference=f"api:record_correction:{c.pk}",
                 dedupe_suffix="requested",
                 payload={"resource": resource, "record_id": c.record_id,
-                         "correction_id": c.pk})
+                         "correction_id": c.pk, "reason": reason,
+                         "proposed_fields": proposed or {},
+                         "old_values": _old_snapshot})
         return ok(_correction_out(c, role, user), 201)
     if path == "/api/v1/record-corrections/" and method == "GET":
         qs = RecordCorrection.objects.all()
         if role != "md":
-            qs = qs.filter(requested_by_id=user.pk)
+            from django.db.models import Q as _Q
+            qs = qs.filter(_Q(requested_by_id=user.pk)
+                           | _Q(other_party_id=user.pk))
         if request.GET.get("status"):
             qs = qs.filter(status=request.GET["status"])
         return ok([_correction_out(c, role, user) for c in qs[:200]])
@@ -1744,8 +2882,60 @@ def corrections(request, ep, user, role, data, pid):
     if c is None:
         return err(404, "not_found", "Correction request not found.")
     if path == "/api/v1/record-corrections/{id}/" and method == "GET":
-        if role != "md" and c.requested_by_id != user.pk:
+        if role != "md" and user.pk not in (
+                c.requested_by_id, c.other_party_id):
             return err(403, "forbidden_role", "This request is not yours.")
+        return ok(_correction_out(c, role, user))
+    if path in ("/api/v1/record-corrections/{id}/receiver-stance/",
+                "/api/v1/record-corrections/{id}/receiver-decision/") \
+            and method == "POST":
+        # Receiver stance (Sarah items 25-32): agree, reject, or
+        # reverse-acceptance returning goods/money to the sender.
+        if user.pk != c.other_party_id:
+            return err(403, "forbidden_role",
+                       "Only the other party can give their stance.")
+        if c.status not in ("pending", "approved"):
+            return err(409, "invalid_transition",
+                       f"Request is already {c.status}.")
+        stance = str(data.get("stance") or data.get("decision")
+                     or "").lower()
+        if stance not in ("agree", "agreed", "reject", "rejected",
+                          "reverse", "reverse_acceptance",
+                          "reverse-acceptance"):
+            return err(422, "validation_failed", "Check the fields.",
+                       {"stance": ["Choose agree, reject or reverse."]})
+        reason = str(data.get("reason") or "").strip()
+        if stance.startswith("reverse") or stance.startswith("reject"):
+            if not reason:
+                return err(422, "validation_failed", "Check the fields.",
+                           {"reason": ["Write the reason."]})
+        c.receiver_stance = stance
+        c.receiver_reason = reason
+        c.receiver_decided_at = timezone.now()
+        if stance.startswith("reverse"):
+            from .handover_ops import reverse_acceptance
+            from . import enforcement as _E
+            _res_map = {"money-handovers-amount": "money-handovers"}
+            try:
+                reverse_acceptance(
+                    _res_map.get(c.resource, c.resource), c.record_id,
+                    {"reason": reason}, user, role)
+            except _E.ApiError as e:
+                return err(e.status, e.code, e.message, e.fields)
+            c.status = "rejected"
+            c.decision_note = "Receiver reversed acceptance: " + reason[:400]
+        c.save()
+        requester = A.user_model().objects.filter(
+            pk=c.requested_by_id).first()
+        _notify("correction_decided", actor=user, sender=user,
+                receiver=requester,
+                extra_users=(requester,) if requester else (),
+                extra_roles=("md",),
+                reference=f"api:record_correction:{c.pk}",
+                dedupe_suffix=f"stance:{stance}",
+                payload={"resource": c.resource, "record_id": c.record_id,
+                         "correction_id": c.pk, "stance": stance,
+                         "reason": reason})
         return ok(_correction_out(c, role, user))
     if path == "/api/v1/record-corrections/{id}/decision/" and method == "POST":
         if role != "md":
@@ -1771,337 +2961,32 @@ def corrections(request, ep, user, role, data, pid):
         c.decision_note = str(data.get("note") or "")[:500]
         c.save()
         requester = A.user_model().objects.filter(pk=c.requested_by_id).first()
+        _other = (A.user_model().objects.filter(pk=c.other_party_id).first()
+                  if c.other_party_id else None)
         _notify("correction_decided", actor=user, sender=requester,
                 receiver=requester,
-                extra_users=(requester,) if requester else (),
+                extra_users=tuple(x for x in (requester, _other) if x),
                 reference=f"api:record_correction:{c.pk}",
                 dedupe_suffix=c.status,
                 payload={"resource": c.resource, "record_id": c.record_id,
-                         "correction_id": c.pk, "decision": c.status})
+                         "correction_id": c.pk, "decision": c.status,
+                         "reason": c.reason,
+                         "proposed_fields": c.proposed_fields or {}})
         return ok(_correction_out(c, role, user))
     if path == "/api/v1/record-corrections/{id}/apply/" and method == "PATCH":
-        if c.requested_by_id != user.pk:
-            # Owner 2026-12-26: MD approves, then the edit returns to
-            # the staff member who requested it. The MD does not enter
-            # the corrected data himself.
-            return err(403, "forbidden_role",
-                       "Only the staff member who requested this "
-                       "correction can edit and resubmit it.")
-        if c.status != "approved":
-            return err(409, "invalid_transition",
-                       "Correction must be approved by the MD first.")
-        fields_in = data.get("fields") if isinstance(data.get("fields"), dict) \
-            else {k: v for k, v in data.items() if k != "fields"}
-        _label, allowed = CORRECTION_WHITELIST[c.resource]
-        bad = [k for k in fields_in if k not in allowed]
-        if bad or not fields_in:
-            return err(422, "validation_failed",
-                       "That part of the record cannot be corrected.",
-                       {k: ["Not editable."] for k in bad} or
-                       {"fields": ["Say what to change."]})
-        target = _correction_target(c)
-        if target is None:
-            return err(404, "not_found", "Record not found.")
-        if c.resource == "bran-collections" and target.status == "confirmed":
-            return err(409, "invalid_transition",
-                       "A confirmed bran collection cannot be edited.")
-        old = {k: (str(getattr(target, k)) if getattr(target, k) is not None
-                   else None) for k in fields_in}
-        # Stage 2: corrected quantities/prices must be positive.
-        from .stage2 import validate_positive
-        from . import enforcement as _E2
-        try:
-            validate_positive(fields_in)
-        except _E2.ApiError as e:
-            return err(e.status, e.code, e.message, e.fields)
-        before = {f.name: getattr(target, f.name)
-                  for f in target._meta.concrete_fields}
-        for k, v in fields_in.items():
-            setattr(target, k, v)
-        if c.resource == "finished-handovers" and "packs" in fields_in:
-            target.received_packs = min(
-                int(before.get("received_packs") or 0),
-                int(target.packs)
-                - int(before.get("returned_packs") or 0))
-        try:
-            target.full_clean(exclude=[f.name for f in
-                                       target._meta.concrete_fields
-                                       if f.auto_created])
-        except ValidationError as e:
-            return err(422, "validation_failed",
-                       "That change cannot be saved. Check the figures.",
-                       dict(getattr(e, "message_dict", {}) or
-                            {"detail": ["Check the figures."]}))
-        updates = dict(fields_in)
-        # Recalculate totals/money from corrected figures.
-        if c.resource == "reported-sales":
-            # Unit price is never trusted: re-stamp the MD sales-manager
-            # price for the corrected material/size/date.
-            _size = dec(target.pack_size_kg, Decimal("10"))
-            _label = f"{int(_size)}kg" if _size == _size.to_integral_value() else "10kg"
-            PriceConfig = _model("pricing.PriceConfig")
-            price = PriceConfig.get_active_price(
-                "sales_manager", target.material, _label, target.date,
-                allow_future=True)
-            if price is None or dec(price, Decimal("0")) <= 0:
-                return err(422, "sales_manager_price_not_set",
-                           "The MD has not set the sales manager price "
-                           "for this material yet.",
-                           {"material": ["Price not set by MD."]})
-            price = dec(price).quantize(Decimal("0.01"))
-            total = (price * int(target.packs)).quantize(Decimal("0.01"))
-            from pricing.retained import split_sale
-            pct, commission, expected = split_sale(
-                total, target.material, sale_date=target.date,
-                pack_size_kg=target.pack_size_kg)
-            updates.update({"unit_price": price, "total": total,
-                            "commission_pct": pct,
-                            "commission_amount": commission,
-                            "expected_company_amount": expected})
-            # Stock: credit the old material/size, debit the new one.
-            Stock = _model("bag_stock.SalesManagerStock")
-            _old_key = (before["material"], dec(before["pack_size_kg"], Decimal("10")))
-            _new_key = (target.material, _size)
-            from .stage2 import staff_packs, insufficient
-            if _old_key == _new_key:
-                delta_packs = int(target.packs) - int(before["packs"])
-                if delta_packs:
-                    held = staff_packs(target.recorded_by_id, *_new_key)
-                    if delta_packs > held:
-                        _e = insufficient(held, delta_packs, "packs")
-                        return err(_e.status, _e.code, _e.message, _e.fields)
-                    row, _ = Stock.objects.get_or_create(
-                        officer_id=target.recorded_by_id,
-                        material=_new_key[0], pack_size_kg=_new_key[1])
-                    row.packs = max(0, row.packs - delta_packs)
-                    row.save(update_fields=["packs"])
-            else:
-                held = staff_packs(target.recorded_by_id, *_new_key)
-                if int(target.packs) > held:
-                    _e = insufficient(held, int(target.packs), "packs")
-                    return err(_e.status, _e.code, _e.message, _e.fields)
-                old_row, _ = Stock.objects.get_or_create(
-                    officer_id=target.recorded_by_id,
-                    material=_old_key[0], pack_size_kg=_old_key[1])
-                old_row.packs += int(before["packs"])
-                old_row.save(update_fields=["packs"])
-                new_row, _ = Stock.objects.get_or_create(
-                    officer_id=target.recorded_by_id,
-                    material=_new_key[0], pack_size_kg=_new_key[1])
-                new_row.packs -= int(target.packs)
-                new_row.save(update_fields=["packs"])
-        elif c.resource == "direct-sales":
-            # Material correction re-looks-up the MD company price.
-            PriceConfig = _model("pricing.PriceConfig")
-            price = PriceConfig.get_active_price(
-                "company", target.material_type,
-                target.product_size or "10kg", target.date,
-                allow_future=True)
-            if price is None or dec(price, Decimal("0")) <= 0:
-                return err(422, "direct_price_not_set",
-                           "The MD has not set the direct-sale price "
-                           "for this material yet.",
-                           {"material_type": ["Price not set by MD."]})
-            price = dec(price).quantize(Decimal("0.01"))
-            updates["unit_price"] = price
-            total = (price * int(target.qty_sold)).quantize(Decimal("0.01"))
-            paid = (dec(target.amount_received_cash, Decimal("0"))
-                    + dec(target.amount_received_transfer, Decimal("0")))
-            updates.update({
-                "total_sale_value": total,
-                "expected_company_amount": total,
-                "commission_pct": Decimal("0"),
-                "commission_amount": Decimal("0"),
-                "balance": max(Decimal("0"), total - paid),
-                "payment_type": "full" if paid >= total else "partial"})
-            _dsize = dec(str(target.product_size or "10kg").replace("kg", ""),
-                         Decimal("10"))
-            Stock = _model("bag_stock.SalesManagerStock")
-            from .stage2 import staff_packs, insufficient
-            if before["material_type"] == target.material_type:
-                delta_qty = int(target.qty_sold) - int(before["qty_sold"])
-                if delta_qty:
-                    held = staff_packs(target.recorded_by_id,
-                                       target.material_type, _dsize)
-                    if delta_qty > held:
-                        _e = insufficient(held, delta_qty, "packs")
-                        return err(_e.status, _e.code, _e.message, _e.fields)
-                    row, _ = Stock.objects.get_or_create(
-                        officer_id=target.recorded_by_id,
-                        material=target.material_type, pack_size_kg=_dsize)
-                    row.packs = max(0, row.packs - delta_qty)
-                    row.save(update_fields=["packs"])
-            else:
-                held = staff_packs(target.recorded_by_id,
-                                   target.material_type, _dsize)
-                if int(target.qty_sold) > held:
-                    _e = insufficient(held, int(target.qty_sold), "packs")
-                    return err(_e.status, _e.code, _e.message, _e.fields)
-                old_row, _ = Stock.objects.get_or_create(
-                    officer_id=target.recorded_by_id,
-                    material=before["material_type"], pack_size_kg=_dsize)
-                old_row.packs += int(before["qty_sold"])
-                old_row.save(update_fields=["packs"])
-                new_row, _ = Stock.objects.get_or_create(
-                    officer_id=target.recorded_by_id,
-                    material=target.material_type, pack_size_kg=_dsize)
-                new_row.packs -= int(target.qty_sold)
-                new_row.save(update_fields=["packs"])
-        elif c.resource == "finished-handovers" and "packs" in fields_in:
-            # Correcting packs below received adjusts received + store
-            # stock by the same delta; plain error, never constraint text.
-            new_packs = int(target.packs)
-            received = int(before.get("received_packs") or 0)
-            returned = int(before.get("returned_packs") or 0)
-            if new_packs < returned:
-                return err(422, "validation_failed",
-                           "Packs cannot be less than packs already "
-                           "returned.",
-                           {"packs": ["Less than returned packs."]})
-            new_received = min(received, new_packs - returned)
-            delta_received = new_received - received
-            updates["received_packs"] = new_received
-            if delta_received:
-                Store = _model("bag_stock.FinishedStoreStock")
-                row, _ = Store.objects.get_or_create(
-                    material=target.material,
-                    pack_size_kg=target.pack_size_kg)
-                if row.packs + delta_received < 0:
-                    return err(422, "insufficient_balance",
-                               "Finished store no longer holds enough "
-                               "packs for that correction.",
-                               {"held": [str(row.packs)],
-                                "requested": [str(-delta_received)]})
-                row.packs += delta_received
-                row.save(update_fields=["packs"])
-                Prod = _model("bag_stock.FinishedProductionStock")
-                prow, _ = Prod.objects.get_or_create(
-                    officer_id=target.sent_by_id, material=target.material,
-                    pack_size_kg=target.pack_size_kg)
-                prow.packs = max(0, prow.packs - delta_received)
-                prow.save(update_fields=["packs"])
-        elif c.resource == "raw-receipts" and "num_bags" in fields_in:
-            delta_bags = int(target.num_bags) - int(before["num_bags"])
-            if delta_bags:
-                Position = _model("bag_stock.BagPosition")
-                pos, _ = Position.objects.get_or_create(
-                    material=target.material_type, location="raw_store")
-                if pos.bags + delta_bags < 0:
-                    return err(422, "insufficient_balance",
-                               "Raw store no longer holds enough bags "
-                               "for that correction.",
-                               {"held": [str(pos.bags)],
-                                "requested": [str(-delta_bags)]})
-                pos.bags += delta_bags
-                pos.save(update_fields=["bags"])
-        elif c.resource == "packaging-records":
-            # Flour used is locked: packs x pack size, always.
-            new_used = (dec(target.pack_size_kg, Decimal("10"))
-                        * int(target.packs))
-            delta_used = new_used - dec(before["powder_used_kg"], Decimal("0"))
-            delta_packs = int(target.packs) - int(before["packs"])
-            Powder = _model("bag_stock.PowderHolding")
-            Fin = _model("bag_stock.FinishedProductionStock")
-            _old_pack_key = (before["material"],
-                             dec(before["pack_size_kg"], Decimal("10")))
-            _new_pack_key = (target.material,
-                             dec(target.pack_size_kg, Decimal("10")))
-            # Validate both sides before moving anything.
-            if before["material"] == target.material:
-                prow, _ = Powder.objects.get_or_create(
-                    officer_id=target.officer_id, material=target.material)
-                if delta_used > (prow.kg or Decimal("0")):
-                    return err(422, "insufficient_balance",
-                               "Not enough flour held for that correction.",
-                               {"held": [str(prow.kg)],
-                                "requested": [str(delta_used)]})
-            else:
-                prow, _ = Powder.objects.get_or_create(
-                    officer_id=target.officer_id, material=target.material)
-                if new_used > (prow.kg or Decimal("0")):
-                    return err(422, "insufficient_balance",
-                               "Not enough flour held for that correction.",
-                               {"held": [str(prow.kg)],
-                                "requested": [str(new_used)]})
-            if _old_pack_key == _new_pack_key:
-                frow, _ = Fin.objects.get_or_create(
-                    officer_id=target.officer_id, material=_new_pack_key[0],
-                    pack_size_kg=_new_pack_key[1])
-                if frow.packs + delta_packs < 0:
-                    return err(422, "insufficient_balance",
-                               "Packs already sent onward.",
-                               {"held": [str(frow.packs)],
-                                "requested": [str(-delta_packs)]})
-            else:
-                old_frow, _ = Fin.objects.get_or_create(
-                    officer_id=target.officer_id, material=_old_pack_key[0],
-                    pack_size_kg=_old_pack_key[1])
-                if old_frow.packs < int(before["packs"]):
-                    return err(422, "insufficient_balance",
-                               "Packs already sent onward.",
-                               {"held": [str(old_frow.packs)],
-                                "requested": [str(before["packs"])]})
-            # Flour: credit old material, debit new material.
-            if before["material"] == target.material:
-                prow.kg = (prow.kg or Decimal("0")) - delta_used
-                prow.save(update_fields=["kg"])
-            else:
-                old_prow, _ = Powder.objects.get_or_create(
-                    officer_id=target.officer_id, material=before["material"])
-                old_prow.kg = (old_prow.kg or Decimal("0")) + dec(
-                    before["powder_used_kg"], Decimal("0"))
-                old_prow.save(update_fields=["kg"])
-                prow.kg = (prow.kg or Decimal("0")) - new_used
-                prow.save(update_fields=["kg"])
-            # Packs: debit the old size/material row, credit the new.
-            if _old_pack_key == _new_pack_key:
-                if delta_packs:
-                    frow.packs += delta_packs
-                    frow.save(update_fields=["packs"])
-            else:
-                old_frow.packs -= int(before["packs"])
-                old_frow.save(update_fields=["packs"])
-                new_frow, _ = Fin.objects.get_or_create(
-                    officer_id=target.officer_id, material=_new_pack_key[0],
-                    pack_size_kg=_new_pack_key[1])
-                new_frow.packs += int(target.packs)
-                new_frow.save(update_fields=["packs"])
-            updates["powder_used_kg"] = new_used
-            updates["review_status"] = "normal"
-        elif c.resource == "distributions" and "qty_given" in fields_in:
-            delta_given = int(target.qty_given) - int(before["qty_given"])
-            if delta_given:
-                from .stage2 import staff_packs, insufficient
-                held = staff_packs(target.recorded_by_id,
-                                   target.material_type, Decimal("10"))
-                if delta_given > held:
-                    _e = insufficient(held, delta_given, "packs")
-                    return err(_e.status, _e.code, _e.message, _e.fields)
-                Stock = _model("bag_stock.SalesManagerStock")
-                row, _ = Stock.objects.get_or_create(
-                    officer_id=target.recorded_by_id,
-                    material=target.material_type,
-                    pack_size_kg=Decimal("10"))
-                row.packs = max(0, row.packs - delta_given)
-                row.save(update_fields=["packs"])
-        # Queryset update: several lane models guard save() against edits;
-        # an MD-approved correction is the sanctioned edit path.
-        from django.db import IntegrityError as _IE
+        # Whole apply atomic: stock/money moves + record update +
+        # correction status commit together or not at all.
+        class _Rollback(Exception):
+            pass
+        _resp = None
         try:
             with transaction.atomic():
-                type(target).objects.filter(pk=target.pk).update(**updates)
-        except _IE:
-            return err(422, "validation_failed",
-                       "That change conflicts with records already "
-                       "accounted for. Check the figures.",
-                       {"fields": ["Check the figures."]})
-        c.old_values = old
-        c.new_values = {k: str(v) for k, v in updates.items()}
-        c.status = "applied"
-        c.applied_by_id = user.pk
-        c.applied_at = timezone.now()
-        c.save()
-        return ok(_correction_out(c, role, user))
+                _resp = _correction_apply(request, ep, user, role, data, c)
+                if _resp.status_code >= 400:
+                    raise _Rollback()
+        except _Rollback:
+            pass
+        return _resp
     return err(404, "not_found", "Not found.")
 
 

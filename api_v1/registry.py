@@ -134,6 +134,8 @@ ENDPOINTS += [
     _custody("GET", "/api/v1/record-corrections/{id}/", "Corrections", _ALL, "detail", "record-corrections", "api_v1.RecordCorrection"),
     _custody("POST", "/api/v1/record-corrections/{id}/decision/", "Corrections", ["md"], "action", "record-corrections", "api_v1.RecordCorrection"),
     _custody("PATCH", "/api/v1/record-corrections/{id}/apply/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("POST", "/api/v1/record-corrections/{id}/receiver-stance/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
+    _custody("POST", "/api/v1/record-corrections/{id}/receiver-decision/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
 ]
 # GM records expenses and lists his own (MD sees all): widen the list read.
 for _ep in ENDPOINTS:
@@ -449,6 +451,50 @@ ENDPOINTS += [
               resource="role-history"),
     _roles_ep("GET", "/api/v1/staff/roles/", ["gm", "md"],
               resource="roles"),
+]
+
+# Sarah corrections 2026-12-29: pre-acceptance sender edit, receiver
+# reverse-acceptance, needs-action queue alias.
+for _res, _model_label in (
+        ("production-handovers", "bag_stock.ProductionTransfer"),
+        ("finished-handovers", "bag_stock.FinishedHandover"),
+        ("sales-handovers", "bag_stock.SalesGoodsHandover"),
+        ("direct-sales-issues", "bag_stock.SalesGoodsHandover"),
+        ("money-handovers", "commerce.MoneyHandover"),
+        ("warehouse-deliveries", "finished_store.WarehouseDelivery")):
+    ENDPOINTS += [
+        _flow("PATCH", f"/api/v1/{_res}/{{id}}/edit/", "Handovers",
+              _ALL, "action", _res, _model_label),
+        _flow("POST", f"/api/v1/{_res}/{{id}}/reverse/", "Handovers",
+              _ALL, "action", _res, _model_label),
+        _flow("POST", f"/api/v1/{_res}/{{id}}/reverse-acceptance/",
+              "Handovers", _ALL, "action", _res, _model_label),
+        # Integration 2026-12-29: app spellings, same handlers/roles.
+        _flow("POST", f"/api/v1/{_res}/{{id}}/reverse-reject/",
+              "Handovers", _ALL, "action", _res, _model_label),
+        _flow("PATCH", f"/api/v1/{_res}/{{id}}/",
+              "Handovers", _ALL, "action", _res, _model_label),
+    ]
+ENDPOINTS += [
+    _custody("PATCH", "/api/v1/bran/collections/{id}/edit/", "Bran",
+             ["raw_store", "gm", "md"], "action", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/bran/collections/{id}/reverse/", "Bran",
+             ["gm"], "action", "bran-collections", "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/bran/collections/{id}/reverse-reject/",
+             "Bran", ["gm"], "action", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("POST", "/api/v1/bran-collections/{id}/reverse-reject/",
+             "Bran", ["gm"], "action", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("PATCH", "/api/v1/bran/collections/{id}/", "Bran",
+             ["raw_store", "gm", "md"], "action", "bran-collections",
+             "api_v1.BranCollection"),
+    _custody("PATCH", "/api/v1/bran-collections/{id}/", "Bran",
+             ["raw_store", "gm", "md"], "action", "bran-collections",
+             "api_v1.BranCollection"),
+    _flow("GET", "/api/v1/needs-action/", "Handovers", _ALL,
+          "aggregate", "handovers-incoming", None),
 ]
 
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail

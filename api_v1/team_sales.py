@@ -203,6 +203,10 @@ def member_out(person):
         "maize_in_hand": goods_out["maize"],
         "goods_wheat": goods_out["wheat"],
         "goods_maize": goods_out["maize"],
+        "packs_out": goods_out["total"],
+        "packs_held": goods_out["total"],
+        "holds_now": goods_out["total"],
+        "balance": goods_out["total"],
     }
 
 
@@ -466,6 +470,10 @@ def team_sales(request, ep, user, role, params, data):
                    {"amount_received": ["Enter the money received."]})
     if pay_status == "full":
         # Full = the full expected company amount after commission.
+        if amount is not None and amount.quantize(CENT) != expected:
+            return err(422, "validation_failed",
+                       "This is partial, not full.",
+                       {"payment_status": ["This is partial, not full."]})
         received = expected
     elif pay_status == "partial":
         if amount is None:
@@ -491,7 +499,8 @@ def team_sales(request, ep, user, role, params, data):
                    {"amount_received": [
                        f"Company due is {money_str(expected)}."]})
     if pay_status == "partial" and received == expected:
-        pay_status = "full"
+        return err(422, "validation_failed", "This is full, not partial.",
+                   {"payment_status": ["This is full, not partial."]})
     method_pay = str(data.get("payment_method") or data.get("method")
                      or "").strip().lower()
     if method_pay and method_pay not in ("cash", "transfer", "mixed"):
@@ -505,9 +514,24 @@ def team_sales(request, ep, user, role, params, data):
     with transaction.atomic():
         # Lock the member's distributions so two sales cannot spend the
         # same packs; goods in hand is the member's, not the SM's stock.
-        dists = list(Distribution.objects.select_for_update().filter(
-            sales_person_id=person.pk, material_type=material
-        ).order_by("pk"))
+        # Locked holdings: a named distribution is the only source;
+        # otherwise the member's holdings for this material (FIFO).
+        _dist_id = next((data[k] for k in (
+            "distribution_id", "distribution", "record_id")
+            if data.get(k) not in (None, "")), None)
+        _dqs = Distribution.objects.select_for_update().filter(
+            sales_person_id=person.pk, material_type=material)
+        if _dist_id is not None:
+            if not str(_dist_id).isdigit():
+                return err(422, "validation_failed", "Check the fields.",
+                           {"distribution_id": ["Choose the distribution."]})
+            _dqs = _dqs.filter(pk=int(_dist_id))
+            if not _dqs.exists():
+                return err(422, "validation_failed", "Check the fields.",
+                           {"distribution_id": [
+                               "That distribution is not this member's "
+                               f"{material} goods."]})
+        dists = list(_dqs.order_by("pk"))
         remaining = [(d, distribution_remaining(d)) for d in dists]
         held = sum((r for _d, r in remaining), Decimal("0"))
         if Decimal(qty_sold + qty_returned) > held:
@@ -674,3 +698,17 @@ def sold_money_by_material(sm_id):
             or Decimal("0")
         out[mat] = dec(own) + dec(team_expected_total(sm_id, mat))
     return out
+
+
+def team_goods_for_sm(sm_id):
+    """Team goods given out by THIS sales manager only, per material.
+
+    (all_team_goods() is the whole factory's team packs -- correct for
+    MD oversight, wrong on one SM's own balance.)"""
+    Distribution = _model("sales.SalesDistributionRecord")
+    goods = {m: Decimal("0") for m in MATERIALS}
+    for dist in Distribution.objects.filter(
+            recorded_by_id=sm_id).order_by("pk"):
+        if dist.material_type in goods:
+            goods[dist.material_type] += distribution_remaining(dist)
+    return goods

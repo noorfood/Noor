@@ -66,10 +66,12 @@ class MdGmDashboardTests(TestCase):
         # SM maize sale 9000 -> expected 8100; SM2 wheat 10000 -> 9000.
         r = self.post("sm1", "/api/v1/reported-sales/",
                       {"material": "maize", "pack_size_kg": "10", "packs": 1,
+                       "customer_name": "Adaeze",
                        "unit_price": "9000", "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         r = self.post("sm2", "/api/v1/reported-sales/",
                       {"material": "wheat", "pack_size_kg": "10", "packs": 1,
+                       "customer_name": "Bola",
                        "unit_price": "10000", "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         # GM direct: maize 2x7500, wheat 1x8000, no commission.
@@ -176,6 +178,9 @@ class MdGmDashboardTests(TestCase):
             date=date(2026, 12, 1), material="wheat", cleaner="Abdullahi",
             issued_bags=10, status="needs_review", counts_differ=True,
             issued_by=self.raw)
+        # Bags with the cleaner (exact debit: no phantom stock).
+        BagPosition.objects.create(material="wheat",
+                                   location="cleaning", bags=10)
         # Partial receipt: stays In Progress, clean store credited.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job.pk}/returns/",
                       {"clean_bags": 4, "return_type": "partial", "date": "2026-12-10"})
@@ -195,20 +200,34 @@ class MdGmDashboardTests(TestCase):
         job2 = CleaningJob.objects.create(
             date=date(2026, 12, 1), material="maize", cleaner="Bello",
             issued_bags=10, status="needs_review", issued_by=self.raw)
+        BagPosition.objects.create(material="maize",
+                                   location="cleaning", bags=20)
+        # Sarah 2026-12-29: final short needs shortage confirmation.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job2.pk}/returns/",
                       {"clean_bags": 9, "is_final": True,
                        "date": "2026-12-10"})
+        self.assertEqual(r.status_code, 422, r.content)
+        r = self.post("raw1", f"/api/v1/cleaning-jobs/{job2.pk}/returns/",
+                      {"clean_bags": 9, "is_final": True,
+                       "shortage_confirmed": True,
+                       "date": "2026-12-10"})
         self.assertEqual(r.status_code, 201, r.content)
         job2.refresh_from_db()
-        self.assertEqual(job2.status, "closed")
+        self.assertEqual(job2.status, "closed_with_shortage")
         self.assertTrue(job2.counts_differ)
         # Close button with empty body closes a differing job.
         job3 = CleaningJob.objects.create(
             date=date(2026, 12, 1), material="maize", cleaner="Bello",
             issued_bags=10, status="needs_review", issued_by=self.raw)
+        # Short close without shortage confirmation stays open.
         r = self.post("raw1", f"/api/v1/cleaning-jobs/{job3.pk}/close/", {})
+        self.assertEqual(r.status_code, 422, r.content)
+        r = self.post("raw1", f"/api/v1/cleaning-jobs/{job3.pk}/close/",
+                      {"shortage_confirmed": True,
+                       "shortage_reason": "Bags missing"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "closed")
+        self.assertEqual(r.json()["data"]["status"],
+                         "closed_with_shortage")
 
     def test_staff_inventories_md_only(self):
         ProductionHolding.objects.create(officer=self.prod, material="wheat",

@@ -6,7 +6,8 @@ from decimal import Decimal
 from django.test import TestCase
 
 from accounts.models import User
-from bag_stock.models import (FinishedHandover, PackagingRecord,
+from bag_stock.models import (FinishedHandover,
+                              FinishedProductionStock, PackagingRecord,
                               PowderHolding, ProductionHolding)
 from pricing.models import OperationalExpense
 
@@ -43,6 +44,9 @@ class OwnerServerTests(TestCase):
                   content_type="application/json", **headers)
 
     def test_accept_and_opening_balance_need_no_signing(self):
+        # Sender really holds the packs (no phantom stock).
+        FinishedProductionStock.objects.create(
+            officer=self.prod, material="maize", pack_size_kg=10, packs=2)
         h = FinishedHandover.objects.create(
             sent_by=self.prod, recipient=self.fin, material="maize",
             packs=2, pack_size_kg=10, date=date.today(), status="pending")

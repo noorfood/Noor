@@ -107,7 +107,8 @@ class HandoverRecipientTests(TestCase):
         self.assertEqual((h.recipient_id, h.route),
                          (self.gm.pk, "sales_to_gm"))
         r = self.post("gm1", "/api/v1/money-handovers/",
-                      {"method": "transfer", "amount": "5000"})
+                      {"method": "transfer", "amount": "5000",
+                       "source": "sales_manager_money"})
         self.assertEqual(r.status_code, 201, r.content)
         h = MoneyHandover.objects.get(pk=r.json()["data"]["id"])
         self.assertEqual((h.recipient_id, h.route), (self.md.pk, "gm_to_md"))
@@ -158,6 +159,7 @@ class HandoverRecipientTests(TestCase):
               "recipient": self.md.pk}),
             ("gm1", "/api/v1/money-handovers/",
              {"method": "transfer", "amount": "5000",
+              "source": "direct_sales",
               "recipient": self.sm.pk}),
             # Sender as own recipient, and unknown recipient.
             ("raw1", "/api/v1/production-handovers/",

@@ -61,14 +61,17 @@ class SenderExcludedTests(TestCase):
             dedupe_suffix="approval")
         self.assertEqual(self.ids(rows), [self.md.pk])
 
-    def test_correction_sender_and_other_party_not_notified_only_md(self):
+    def test_correction_sender_excluded_md_and_other_party_notified(self):
         rows = notify_event(
             "correction_requested", actor=self.raw, sender=self.raw,
             receiver=self.finished,
             extra_users=(self.raw, self.finished),
             extra_roles=("md", "gm"), reference="api:record_correction:1",
             dedupe_suffix="requested")
-        self.assertEqual(self.ids(rows), [self.md.pk])
+        # Sarah 2026-12-29: other party is notified on correction
+        # request; sender is not. (Was: MD only.)
+        self.assertEqual(sorted(self.ids(rows)),
+                         sorted([self.md.pk, self.finished.pk]))
 
     def test_needs_review_warning_gm_critical_md_sender_excluded(self):
         rows = notify_event(
