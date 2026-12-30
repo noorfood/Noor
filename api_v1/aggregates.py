@@ -15,6 +15,51 @@ from django.utils import timezone
 
 from .request_cache import memo as _memo
 
+# One sales basis everywhere (2026-12-30g): direct sales count only
+# when completed/confirmed (legacy pending/rejected rows are not
+# sales); team results count only when not corrected; warehouse
+# sales are money/packs recorded on warehouse results; bran counts
+# as money received, with bags separate (never as packs).
+DIRECT_SALE_STATUSES = ("completed", "confirmed")
+SALES_BASIS = ("Direct completed/confirmed + reported + team "
+               "(not corrected) + warehouse results; amount also "
+               "includes bran money received. Bran bags are "
+               "separate and never counted as packs.")
+
+
+def _period_flt(start, end):
+    flt = {}
+    if start:
+        flt["date__gte"] = start
+    if end:
+        flt["date__lte"] = end
+    return flt
+
+
+def _warehouse_period(start, end):
+    """(packs_sold, amount) recorded on warehouse results."""
+    WP = _m("api_v1.WarehousePayment")
+    packs = amount = Decimal("0")
+    if WP is not None:
+        for amt, sold, price in WP.objects.filter(
+                **_period_flt(start, end)).values_list(
+                "amount", "sold_packs", "unit_price"):
+            amount += _dec(amt)
+            packs += (_dec(sold) if sold is not None else
+                      (_dec(amt) / _dec(price)
+                       if _dec(price) else Decimal("0")))
+    return packs, amount
+
+
+def _bran_period(start, end):
+    """(bags_sold, money_received) for bran in a period."""
+    Bran = _m("production.BrandSale")
+    flt = _period_flt(start, end)
+    bags = _sum(Bran, "qty_sacks", **flt)
+    received = _sum(Bran, "amount_cash", **flt) + _sum(
+        Bran, "amount_transfer", **flt)
+    return bags, received
+
 
 def _m(label):
     try:
@@ -58,22 +103,29 @@ def _by_material(model, field, mat_field="material", **flt):
     return out
 
 
-def stock_balances(role=None, user=None, path=None):
-    return _memo(("agg", "stock_balances", (role, user, path)),
-                 lambda: _stock_balances_impl(role, user, path))
+def stock_balances(role=None, user=None, path=None, month=None):
+    return _memo(("agg", "stock_balances",
+                  (role, getattr(user, "pk", None), path, month)),
+                 lambda: _stock_balances_impl(role, user, path, month))
 
 
-def _stock_balances_impl(role=None, user=None, path=None):
+def _stock_balances_impl(role=None, user=None, path=None, month=None):
     """One balance truth: balances are the custody tables (same rows
     custody/me and stock-by-location show), maize/wheat separate,
     each with available/pending/total. Movement sums are kept only
     as history fields (received/issued/produced), never as balance."""
     from .balances import location_totals, stock_by_location
+    from .month_scope import is_past_month, month_location_rows, \
+        month_location_totals, parse as _parse_month
+    _month = month if is_past_month(month) else None
     Raw = _m("procurement.RawMaterialReceipt")
     Job = _m("bag_stock.CleaningJob")
     Milling = _m("bag_stock.MillingRecord")
     Packaging = _m("bag_stock.PackagingRecord")
-    loc = location_totals()
+    loc = month_location_totals(_month) if _month else location_totals()
+    _bounds = _parse_month(_month) if _month else None
+    _date_flt = ({"date__gte": _bounds[0], "date__lte": _bounds[1]}
+                 if _bounds else {})
 
     def rows_for(*keys):
         return [loc[k][m] for k in keys for m in ("wheat", "maize")
@@ -90,27 +142,32 @@ def _stock_balances_impl(role=None, user=None, path=None):
         out.update(extra or {})
         return out
 
-    raw_in = _sum(Raw, "num_bags"); to_cleaning = _sum(Job, "issued_bags")
+    raw_in = _sum(Raw, "num_bags", **_date_flt)
+    to_cleaning = _sum(Job, "issued_bags", **_date_flt)
     sections = {
         "basis": "Custody balances (one truth): total = available + "
                  "pending sent waiting acceptance. Maize/wheat separate.",
         "raw_store": section("raw_store_bags", "bags", {
             "bags_received": _s(raw_in),
             "bags_issued_to_cleaning": _s(to_cleaning),
-            "by_material_received": _by_material(Raw, "num_bags",
-                                                 "material_type")}),
+            "by_material_received": _by_material(
+                Raw, "num_bags", "material_type", **_date_flt)}),
         "clean_store": section("clean_store_bags", "bags", {
-            "cleaning_jobs_open": _count(Job, status="in_progress"),
+            "cleaning_jobs_open": _count(Job, status="in_progress",
+                                        **_date_flt),
             "balances": rows_for("clean_store_bags", "cleaning_bags",
                                  "waiting_for_production_bags")}),
         "production": section("production_bags", "bags", {
-            "powder_kg_produced": _s(_sum(Milling, "powder_kg")),
-            "packs_produced": _s(_sum(Packaging, "packs")),
+            "powder_kg_produced": _s(_sum(Milling, "powder_kg",
+                                          **_date_flt)),
+            "packs_produced": _s(_sum(Packaging, "packs",
+                                      **_date_flt)),
             "balances": rows_for("production_bags", "milled_flour",
                                  "production_packs")}),
         "finished_store": section("finished_store_packs", "packs"),
         "sales_manager": section("sales_packs", "packs", {
             "balances": rows_for("sales_packs", "team_packs")}),
+        "general_manager": section("gm_packs", "packs"),
         "bran": section("bran_bags", "bags"),
     }
     # Back-compat balance keys, now the same custody figures.
@@ -133,7 +190,7 @@ def _stock_balances_impl(role=None, user=None, path=None):
         sections["sales_manager"]["total"]
     sections["bran"]["balance_bags"] = sections["bran"]["total"]
     sections["bran"]["bran_in_store"] = sections["bran"]["total"]
-    if role == "sales_manager" and user is not None:
+    if role == "sales_manager" and user is not None and not _month:
         from .balances import balance_row
         Stock = _m("bag_stock.SalesManagerStock")
         rows = []
@@ -166,23 +223,99 @@ def _stock_balances_impl(role=None, user=None, path=None):
     if path in _path_sections and _path_sections[path] is not None:
         allowed = tuple(k for k in _path_sections[path]
                         if allowed is None or k in allowed)
-    locations = stock_by_location()
+    locations = month_location_rows(_month) if _month \
+        else stock_by_location()
     if role == "production":
         locations = [r for r in locations if r["key"] != "bran_bags"]
+    if _month:
+        sections["month"] = _month
+        sections["month_basis"] = "month_activity"
     if allowed is None:
         return {**sections, "stock_by_location": locations,
                 "balances": locations}
     return {"basis": sections["basis"],
+            "month": _month,
+            "month_basis": ("month_activity" if _month else "current"),
             **{k: sections[k] for k in allowed if k in sections},
             "stock_by_location": locations, "balances": locations}
 
 
-def money_summary(role=None, user=None):
-    return _memo(("agg", "money_summary", (role, getattr(user,'pk',None))),
-                 lambda: _money_summary_impl(role, user))
+def _month_money_summary(role, user, month):
+    """Money summary for a past month: that month's recorded amounts
+    only (zero when none), same shape as the current summary."""
+    from .month_scope import month_money, parse as _pm
+    start, end, _key = _pm(month)
+    money = month_money(month, role, user)
+    Handover = _m("commerce.MoneyHandover")
+    Reported = _m("commerce.ReportedSale")
+    CustPay = _m("commerce.ReportedCustomerPayment")
+    flt = {"date__gte": start, "date__lte": end}
+    own = ({"recorded_by_id": user.pk}
+           if role == "sales_manager" and user is not None else {})
+    sent_flt = dict(flt, status__in=("pending", "confirmed", "review"))
+    if role == "sales_manager" and user is not None:
+        sent_flt["sender_id"] = user.pk
+    rep_total = _sum(Reported, "total", **flt, **own)
+    cust_paid = _sum(CustPay, "amount", **flt, **own)
+    return {
+        "month": _key, "month_basis": "month_activity",
+        "money_handovers": {
+            "sent_total": _s(_sum(Handover, "amount", **sent_flt)),
+            "receipts_total": _s(money["money_received"]),
+            "outstanding": _s(_sum(Handover, "amount", **sent_flt)
+                              - money["money_received"]),
+            "pending_count": _count(Handover, status="pending",
+                                    **flt),
+            "confirmed_count": _count(Handover, status="confirmed",
+                                      **flt),
+            "review_count": _count(Handover, status="review", **flt),
+            "returned_count": _count(Handover, status="returned",
+                                     **flt),
+            "sales_to_gm_total": _s(_sum(
+                Handover, "amount", route="sales_to_gm", **flt)),
+            "gm_to_md_total": _s(_sum(
+                Handover, "amount", route="gm_to_md", **flt)),
+        },
+        "reported_sales": {
+            "total": _s(rep_total),
+            "customer_payments": _s(cust_paid),
+            "outstanding": _s(rep_total - cust_paid)},
+        "team_sales": {
+            "gross_value": _s(_sum(
+                _m("sales.SalesResult"), "gross_value",
+                is_corrected=False, **flt, **own)),
+            "commission_retained": _s(sum(
+                money["commission_by_material"].values(),
+                Decimal("0"))),
+            "company_due": _s(sum(
+                (money["by_material"][m]["manager"]
+                 for m in ("maize", "wheat")), Decimal("0"))),
+            "amount_received": _s(_sum(
+                _m("sales.SalesResult"), "amount_returned",
+                is_corrected=False, **flt, **own))},
+        "owed_to_company": owed_to_company(month=month),
+        "with_sales_managers": _s(money["owed_with_sales_managers"]),
+        "with_customers": _s(money["customer_owed"]),
+        # owed_total is the company total everywhere; customer
+        # owed is a separate component/subset, never added again.
+        "owed_total": _s(money["owed_total"]),
+        "owed_to_company_total": _s(money["owed_total"]),
+        "customer_owed_total": _s(money["customer_owed"]),
+        "sales_amount": _s(money["sales_amount"]),
+        "sales_packs": _s(money["sales_packs"]),
+    }
 
 
-def _money_summary_impl(role=None, user=None):
+def money_summary(role=None, user=None, month=None):
+    return _memo(("agg", "money_summary",
+                  (role, getattr(user, "pk", None), month)),
+                 lambda: _money_summary_impl(role, user, month))
+
+
+def _money_summary_impl(role=None, user=None, month=None):
+    from .month_scope import is_past_month
+    if is_past_month(month):
+        return _month_money_summary(role, user, month)
     Handover = _m("commerce.MoneyHandover"); Receipt = _m("commerce.MoneyHandoverReceipt")
     Reported = _m("commerce.ReportedSale"); CustPay = _m("commerce.ReportedCustomerPayment")
     Direct = _m("sales.DirectSalePayment"); Expense = _m("pricing.OperationalExpense")
@@ -264,17 +397,29 @@ def _money_summary_impl(role=None, user=None):
         "total_owed": owed_to_company()["total_owed"],
         "with_sales_managers": owed_to_company()["with_sales_managers"],
         "with_customers": owed_to_company()["with_customers"],
-        "direct_sales": {"total_value": _s(_sum(Direct, "total_sale_value")),
-                         "balance_owed": _s(_sum(Direct, "balance")),
-                         "outstanding_balance": _s(_sum(Direct, "balance")),
-                         "completed_count": _count(Direct),
-                         "partial_count": _count(Direct, balance__gt=0)},
+        "direct_sales": {"total_value": _s(_sum(
+                             Direct, "total_sale_value",
+                             status__in=DIRECT_SALE_STATUSES)),
+                         "balance_owed": _s(_sum(
+                             Direct, "balance",
+                             status__in=DIRECT_SALE_STATUSES)),
+                         "outstanding_balance": _s(_sum(
+                             Direct, "balance",
+                             status__in=DIRECT_SALE_STATUSES)),
+                         "completed_count": _count(
+                             Direct, status__in=DIRECT_SALE_STATUSES),
+                         "partial_count": _count(
+                             Direct, balance__gt=0,
+                             status__in=DIRECT_SALE_STATUSES)},
         # GM expenses forbidden completely (2026-12-30d): no expense
         # figures in the GM money summary either.
+        # Complete on record: nothing pending, ever (keys kept at
+        # zero for older app builds).
         "expenses": (None if role == "gm" else
-                     {"approved_total": _s(_sum(Expense, "amount", status="approved")),
-                      "pending_total": _s(_sum(Expense, "amount", status="pending")),
-                      "pending_count": _count(Expense, status="pending")}),
+                     {"approved_total": _s(_sum(Expense, "amount",
+                                                 status__in=("approved", "pending"))),
+                      "pending_total": "0.00",
+                      "pending_count": 0}),
     }
 
 
@@ -314,9 +459,13 @@ def _customer_balances_impl(role=None, user=None):
                                        if _uu else "")
     direct_by_buyer = defaultdict(Decimal)
     if Direct is not None and role in (None, "gm", "md"):
-        for row in Direct.objects.values("buyer_name").annotate(t=Sum("balance")):
+        for row in Direct.objects.filter(
+                status__in=DIRECT_SALE_STATUSES).values(
+                "buyer_name").annotate(t=Sum("balance")):
             direct_by_buyer[(row["buyer_name"] or "").strip() or "(no buyer name)"] += Decimal(str(row["t"] or 0))
-        for _d in Direct.objects.filter(balance__gt=0).order_by("date")[:5000]:
+        for _d in Direct.objects.filter(
+                balance__gt=0,
+                status__in=DIRECT_SALE_STATUSES).order_by("date")[:5000]:
             _b = (_d.buyer_name or "").strip() or "(no buyer name)"
             if _d.date and (_b not in since_by_buyer or _d.date < since_by_buyer[_b]):
                 since_by_buyer[_b] = _d.date
@@ -339,7 +488,6 @@ def _customer_balances_impl(role=None, user=None):
                                           if _since else None),
                           "sales_manager_name": via_by_buyer.get(name, ""),
                           "via": via_by_buyer.get(name, ""),
-                          "credit_limit": str(p.get("credit_limit") or ""),
                           "sales_total": _s(total_by_buyer.get(name, Decimal("0"))),
                           "outstanding_balance": _s(out)})
     for name in sorted(set(outstanding_by_buyer) | set(direct_by_buyer)):
@@ -356,12 +504,11 @@ def _customer_balances_impl(role=None, user=None):
                                                   if _since else None),
                                   "sales_manager_name": via_by_buyer.get(name, ""),
                                   "via": via_by_buyer.get(name, ""),
-                                  "credit_limit": "", "sales_total": _s(total_by_buyer.get(name, Decimal("0"))),
+                                  "sales_total": _s(total_by_buyer.get(name, Decimal("0"))),
                                   "outstanding_balance": _s(out)})
     if role in ("raw_store", "production", "finished_store"):
         for c in customers:
             c.pop("sales_total", None); c.pop("outstanding_balance", None)
-            c.pop("credit_limit", None)
         return {"customers": customers,
                 "basis": "Customer names only for this role."}
     total_out = sum((Decimal(c["outstanding_balance"]) for c in customers), Decimal("0"))
@@ -382,7 +529,6 @@ def _aged_handovers_impl(role=None, user=None):
         ("sales_handovers", "bag_stock.SalesGoodsHandover", ("pending", "disputed")),
         ("money_handovers", "commerce.MoneyHandover", ("pending", "review")),
         ("warehouse_deliveries", "finished_store.WarehouseDelivery", ("pending",)),
-        ("expenses_pending", "pricing.OperationalExpense", ("pending",)),
         ("cleaning_jobs_open", "bag_stock.CleaningJob", ("in_progress", "needs_review")),
         ("bran_collections", "api_v1.BranCollection", ("pending_gm",)),
         ("corrections", "api_v1.RecordCorrection", ("pending",)),
@@ -404,7 +550,6 @@ def _aged_handovers_impl(role=None, user=None):
                                  "requested_by_id", "officer_id", "owner_id")}
                     _reviewer = {"warehouse_deliveries": "gm",
                                  "bran_collections": "gm",
-                                 "expenses_pending": "md",
                                  "corrections": "md"}.get(name)
                     if user.pk not in _parties and role != _reviewer:
                         continue
@@ -520,13 +665,47 @@ def _warehouse_pending():
     return out
 
 
-def _hero_chain(role, user, include_with_cleaners=False):
+def _sales_stage(stage, from_loc, role, user, month_loc=False):
+    """Sales stage = sales-manager packs + team packs. For the
+    sales manager's own dashboard it is THEIR packs + THEIR team
+    (the detail they tap), not the whole factory's."""
+    if role == "sales_manager" and user is not None and not month_loc:
+        Stock = _m("bag_stock.SalesManagerStock")
+        totals = _mat_totals(Stock, "packs", officer_id=user.pk)
+        try:
+            from .team_sales import team_goods_for_sm
+            team = {m: _dec(team_goods_for_sm(user.pk).get(m))
+                    for m in ("maize", "wheat")}
+        except Exception:
+            team = {"maize": Decimal("0"), "wheat": Decimal("0")}
+        return stage("sales", "Sales", "packs",
+                     _add_mat(totals, team), team)
+    # Factory chain stage: SM + team + GM officer packs, with the
+    # split carried separately (location sales_packs itself is
+    # Sales Managers only; GM is gm_packs).
+    sm = from_loc("sales_packs")[0]
+    team = from_loc("team_packs")[0]
+    gm = from_loc("gm_packs")[0]
+    out = stage("sales", "Sales", "packs",
+                _add_mat(_add_mat(sm, team), gm),
+                from_loc("team_packs")[1])
+    out["sales_manager_packs"] = _s(sm["maize"] + sm["wheat"])
+    out["team_packs"] = _s(team["maize"] + team["wheat"])
+    out["gm_packs"] = _s(gm["maize"] + gm["wheat"])
+    out["basis"] = ("Sales Managers + team + GM officer packs; "
+                    "split in sales_manager_packs/team_packs/"
+                    "gm_packs.")
+    return out
+
+
+def _hero_chain(role, user, include_with_cleaners=False, loc=None):
     """Factory chain from the one balance service: raw -> clean ->
     production bags -> mill (flour kg) -> pack -> finished store ->
     sales -> warehouse, plus bran. Every stage carries maize/wheat
     available/pending/total; zero is 0.00, never a dash."""
     from .balances import location_totals
-    loc = location_totals()
+    _month_loc = loc is not None
+    loc = loc if loc is not None else location_totals()
     BagPos = _m("bag_stock.BagPosition")
     WarehouseDel = _m("finished_store.WarehouseDelivery")
 
@@ -568,7 +747,7 @@ def _hero_chain(role, user, include_with_cleaners=False):
         for key in ("cleaning_bags", "clean_store_bags"):
             tt, pp = from_loc(key)
             totals = _add_mat(totals, tt); pending = _add_mat(pending, pp)
-        if BagPos is not None:
+        if BagPos is not None and not _month_loc:
             totals = _add_mat(totals, _mat_totals(
                 BagPos, "bags", location="transit"))
         return totals, pending
@@ -587,17 +766,14 @@ def _hero_chain(role, user, include_with_cleaners=False):
         "finished": lambda: stage(
             "finished", "Finished store", "packs",
             *from_loc("finished_store_packs")),
-        "sales": lambda: stage(
-            "sales", "Sales", "packs",
-            _add_mat(from_loc("sales_packs")[0],
-                     from_loc("team_packs")[0]),
-            from_loc("team_packs")[1]),
+        "sales": lambda: _sales_stage(stage, from_loc, role, user,
+                                      _month_loc),
         "with_cleaners": lambda: stage(
             "with_cleaners", "With cleaners", "bags",
             *from_loc("cleaning_bags")),
         "warehouse": lambda: stage(
             "warehouse", "Warehouse", "packs",
-            _warehouse_totals(), _warehouse_pending()),
+            *from_loc("warehouse_packs")),
         "bran": lambda: stage("bran", "Bran", "bags",
                               *from_loc("bran_bags")),
     }
@@ -681,11 +857,15 @@ def _company_packs():
 
 
 def _sales_totals(start, end, user=None, scope_own=False):
-    """(packs, amount) across reported + direct + team sales."""
+    """(packs, amount) on the one sales basis: reported + direct
+    completed/confirmed + team not corrected + warehouse results;
+    amount also + bran money received (bags not packs). Own-scope
+    excludes warehouse/bran (not that person's sales)."""
     packs = Decimal("0"); amount = Decimal("0")
     specs = (("commerce.ReportedSale", "packs", "total", {}),
              ("sales.DirectSalePayment", "qty_sold",
-              "total_sale_value", {}),
+              "total_sale_value",
+              {"status__in": DIRECT_SALE_STATUSES}),
              ("sales.SalesResult", "qty_sold", "gross_value",
               {"is_corrected": False}))
     for label, pack_field, amount_field, extra in specs:
@@ -701,6 +881,11 @@ def _sales_totals(start, end, user=None, scope_own=False):
             flt["recorded_by_id"] = user.pk
         packs += _sum(model, pack_field, **flt)
         amount += _sum(model, amount_field, **flt)
+    if not scope_own:
+        wh_packs, wh_amount = _warehouse_period(start, end)
+        _bran_bags, bran_received = _bran_period(start, end)
+        packs += wh_packs
+        amount += wh_amount + bran_received
     return packs, amount
 
 
@@ -710,7 +895,9 @@ def sales_channel_totals(start=None, end=None):
 
 
 def _sales_channel_totals_impl(start=None, end=None):
-    """SM (reported + team) and direct sales; SM + direct = total."""
+    """Channels on the one sales basis: SM (reported + team not
+    corrected) + direct completed/confirmed + warehouse results
+    = total packs; total amount also + bran money received."""
     def _spec(label, packs_f, amount_f, extra=None):
         model = _m(label)
         flt = dict(extra or {})
@@ -724,8 +911,13 @@ def _sales_channel_totals_impl(start=None, end=None):
     team_p, team_a = _spec("sales.SalesResult", "qty_sold",
                            "gross_value", {"is_corrected": False})
     dir_p, dir_a = _spec("sales.DirectSalePayment", "qty_sold",
-                         "total_sale_value")
+                         "total_sale_value",
+                         {"status__in": DIRECT_SALE_STATUSES})
+    wh_p, wh_a = _warehouse_period(start, end)
+    bran_bags, bran_a = _bran_period(start, end)
     sm_p, sm_a = rep_p + team_p, rep_a + team_a
+    total_p = sm_p + dir_p + wh_p
+    total_a = sm_a + dir_a + wh_a + bran_a
     return {
         "sales_managers": {"packs": _s(sm_p), "amount": _s(sm_a),
                            "reported_packs": _s(rep_p),
@@ -733,21 +925,55 @@ def _sales_channel_totals_impl(start=None, end=None):
                            "team_packs": _s(team_p),
                            "team_amount": _s(team_a)},
         "direct": {"packs": _s(dir_p), "amount": _s(dir_a)},
-        "total": {"packs": _s(sm_p + dir_p),
-                  "amount": _s(sm_a + dir_a)},
+        "warehouse": {"packs": _s(wh_p), "amount": _s(wh_a)},
+        "bran": {"bags": _s(bran_bags), "packs": "0.00",
+                 "amount": _s(bran_a), "received": _s(bran_a),
+                 "unit": "bags"},
+        "total": {"packs": _s(total_p), "amount": _s(total_a)},
         "sm_packs": _s(sm_p), "sm_amount": _s(sm_a),
         "direct_packs": _s(dir_p), "direct_amount": _s(dir_a),
-        "total_packs": _s(sm_p + dir_p),
-        "total_amount": _s(sm_a + dir_a),
+        "warehouse_packs": _s(wh_p), "warehouse_amount": _s(wh_a),
+        "bran_bags": _s(bran_bags), "bran_amount": _s(bran_a),
+        "total_packs": _s(total_p),
+        "total_amount": _s(total_a),
+        "basis": SALES_BASIS,
     }
 
 
-def owed_to_company():
-    return _memo(("agg", "owed_to_company", ()),
-                 lambda: _owed_to_company_impl())
+def owed_to_company(month=None):
+    return _memo(("agg", "owed_to_company", (month,)),
+                 lambda: _owed_to_company_impl(month))
 
 
-def _owed_to_company_impl():
+def _owed_to_company_impl(month=None):
+    from .month_scope import is_past_month
+    if is_past_month(month):
+        from .month_scope import month_money
+        money = month_money(month)
+        return {
+            "month": month, "month_basis": "month_activity",
+            "with_sales_managers": _s(
+                money["owed_with_sales_managers"]),
+            "with_customers": _s(money["customer_owed"]),
+            "direct_customer_owed": _s(money["customer_owed"]),
+            "sm_owing": _s(money["owed_with_sales_managers"]),
+            "sales_manager_owing": _s(
+                money["owed_with_sales_managers"]),
+            "direct_owing": _s(money["owed_direct"]),
+            "owed_to_company_total": _s(money["owed_total"]),
+            "owed_total": _s(money["owed_total"]),
+            "total_owed": _s(money["owed_total"]),
+            "components": {
+                "with_sales_managers": _s(
+                    money["owed_with_sales_managers"]),
+                "direct_owing": _s(money["owed_direct"])},
+            "basis": ("Selected month's recorded expected sales "
+                      "money less money the MD accepted that month; "
+                      "owed_total = with_sales_managers + "
+                      "direct_owing. Customer owed is separate "
+                      "and never added again. Zero when the "
+                      "month has no records."),
+        }
     """Owed to company without double counting (2026-12-29c 17).
 
     SM channel: expected company money from SM/team sales not yet
@@ -807,7 +1033,8 @@ def _owed_to_company_impl():
     # App hero breakdown (non-overlapping): with_sales_managers +
     # with_customers (direct/gate customer unpaid only).
     Direct = _m("sales.DirectSalePayment")
-    direct_customer_owed = _sum(Direct, "balance")
+    direct_customer_owed = _sum(
+        Direct, "balance", status__in=DIRECT_SALE_STATUSES)
     with_customers = direct_customer_owed
     return {
         "with_sales_managers": _s(sm_owing),
@@ -817,11 +1044,14 @@ def _owed_to_company_impl():
         "sales_manager_owing": _s(sm_owing),
         "direct_owing": _s(direct_owing),
         "owed_to_company_total": _s(sm_owing + direct_owing),
-        # Hero owed_total = with_sales_managers + with_customers
-        # (app contract); full accountability incl. unsold direct
-        # goods/GM-held direct money is owed_to_company_total.
-        "owed_total": _s(sm_owing + with_customers),
-        "total_owed": _s(sm_owing + with_customers),
+        # One definition (2026-12-30g): owed_total IS the company
+        # total, and its components sum to it. with_customers is
+        # the unpaid-customer subset of the direct channel, shown
+        # separately and never added again.
+        "owed_total": _s(sm_owing + direct_owing),
+        "total_owed": _s(sm_owing + direct_owing),
+        "components": {"with_sales_managers": _s(sm_owing),
+                       "direct_owing": _s(direct_owing)},
         "sm_sold_expected": _s(sm_sold),
         "sm_received_by_md": _s(md_sm),
         "sm_unsold_goods_expected": _s(sm_unsold),
@@ -833,19 +1063,130 @@ def _owed_to_company_impl():
                   "received by MD + unsold SM/team goods expected "
                   "value. Direct owing likewise. GM-held confirmed "
                   "money is inside SM owing, not added again. "
-                  "Customer unpaid and bran are shown separately."),
+                  "owed_total = owed_to_company_total = "
+                  "with_sales_managers + direct_owing. Customer "
+                  "unpaid (with_customers, inside direct) and bran "
+                  "are shown separately, never added again."),
     }
 
 
-def _md_totals(role, user):
-    return _memo(("agg", "_md_totals", (role, getattr(user,'pk',None))),
-                 lambda: __md_totals_impl(role, user))
+def _loc_card_fields(loc):
+    """Card fields from location rows, one basis everywhere.
+
+    Raw & clean = raw store + clean store ONLY (bags with cleaners
+    are their own card/stage); its maize/wheat/available/pending
+    come from those same two rows, so value = maize + wheat =
+    available + pending (2026-12-30f: was 211 vs 205 + 120)."""
+    def row(key, mat):
+        return (loc.get(key) or {}).get(mat) or {}
+    def total(key):
+        return sum((_dec(row(key, m).get("total"))
+                    for m in ("maize", "wheat")), Decimal("0"))
+    def by_mat(keys, field):
+        return {m: _s(sum((_dec(row(k, m).get(field)) for k in keys),
+                          Decimal("0")))
+                for m in ("maize", "wheat")}
+    def field_total(keys, field):
+        return _s(sum((_dec(row(k, m).get(field))
+                       for k in keys for m in ("maize", "wheat")),
+                      Decimal("0")))
+    raw_clean_keys = ("raw_store_bags", "clean_store_bags")
+    sales_keys = ("sales_packs", "team_packs")
+    company_keys = ("production_packs", "finished_store_packs",
+                    "sales_packs", "gm_packs", "team_packs")
+    return {
+        "raw_bags": _s(total("raw_store_bags")),
+        "clean_bags": _s(total("clean_store_bags")),
+        "cleaning_bags": _s(total("cleaning_bags")),
+        "raw_clean_bags": field_total(raw_clean_keys, "total"),
+        "raw_clean_maize": by_mat(raw_clean_keys, "total")["maize"],
+        "raw_clean_wheat": by_mat(raw_clean_keys, "total")["wheat"],
+        "raw_clean_available": field_total(raw_clean_keys,
+                                           "available"),
+        "raw_clean_pending": field_total(raw_clean_keys, "pending"),
+        "raw_clean_available_maize":
+            by_mat(raw_clean_keys, "available")["maize"],
+        "raw_clean_available_wheat":
+            by_mat(raw_clean_keys, "available")["wheat"],
+        "raw_clean_pending_maize":
+            by_mat(raw_clean_keys, "pending")["maize"],
+        "raw_clean_pending_wheat":
+            by_mat(raw_clean_keys, "pending")["wheat"],
+        "production_bags": _s(total("production_bags")),
+        "finished_packs": _s(total("finished_store_packs")),
+        "finished_maize": by_mat(("finished_store_packs",),
+                                 "total")["maize"],
+        "finished_wheat": by_mat(("finished_store_packs",),
+                                 "total")["wheat"],
+        "finished_available": field_total(
+            ("finished_store_packs",), "available"),
+        "finished_pending": field_total(
+            ("finished_store_packs",), "pending"),
+        "sales_manager_packs": field_total(sales_keys, "total"),
+        "sales_manager_maize": by_mat(sales_keys, "total")["maize"],
+        "sales_manager_wheat": by_mat(sales_keys, "total")["wheat"],
+        "sales_manager_available": field_total(sales_keys,
+                                               "available"),
+        "sales_manager_pending": field_total(sales_keys, "pending"),
+        "gm_packs": field_total(("gm_packs",), "total"),
+        "gm_maize": by_mat(("gm_packs",), "total")["maize"],
+        "gm_wheat": by_mat(("gm_packs",), "total")["wheat"],
+        "warehouse_packs": field_total(("warehouse_packs",), "total"),
+        "warehouse_maize": by_mat(("warehouse_packs",), "total")["maize"],
+        "warehouse_wheat": by_mat(("warehouse_packs",), "total")["wheat"],
+        "warehouse_available": field_total(
+            ("warehouse_packs",), "available"),
+        "warehouse_pending": field_total(
+            ("warehouse_packs",), "pending"),
+        "company_packs": field_total(company_keys, "total"),
+        "company_maize": by_mat(company_keys, "total")["maize"],
+        "company_wheat": by_mat(company_keys, "total")["wheat"],
+        "company_available": field_total(company_keys, "available"),
+        "company_pending": field_total(company_keys, "pending"),
+    }
 
 
-def __md_totals_impl(role, user):
+def _month_md_totals(role, user, month):
+    """MD/GM card figures for a past month: that month's recorded
+    activity (zero when none), same keys as the current cards."""
+    from .month_scope import month_location_totals, month_money, \
+        parse as _pm
+    start, end, _key = _pm(month)
+    loc = month_location_totals(month)
+    money = month_money(month, role, user)
+    owed = owed_to_company(month=month)
+    return {
+        **_loc_card_fields(loc),
+        "month": _key, "month_basis": "month_activity",
+        "owed_oldest_days": None,
+        "owed_today": "0.00",
+        "sales_today_packs": _s(money["sales_packs"]),
+        "sales_today_amount": _s(money["sales_amount"]),
+        "customer_owed_total": _s(money["customer_owed"]),
+        "owed_customers": 0,
+        **owed,
+        "sales_by_channel": sales_channel_totals(start, end),
+        "sales_week_packs": _s(money["sales_packs"]),
+        "sales_week_amount": _s(money["sales_amount"]),
+        "sales_month_packs": _s(money["sales_packs"]),
+        "sales_month_amount": _s(money["sales_amount"]),
+        "sales_basis": SALES_BASIS,
+        "sales_period_basis": "selected_month",
+    }
+
+
+def _md_totals(role, user, month=None):
+    return _memo(("agg", "_md_totals",
+                  (role, getattr(user, "pk", None), month)),
+                 lambda: __md_totals_impl(role, user, month))
+
+
+def __md_totals_impl(role, user, month=None):
+    from .month_scope import is_past_month
+    if is_past_month(month):
+        return _month_md_totals(role, user, month)
     today = timezone.localdate()
     week_start = today - timedelta(days=today.weekday())
-    company = _company_packs()
     balances = customer_balances(role, user)
     owed_customers = sum(
         1 for c in balances.get("customers", [])
@@ -861,11 +1202,8 @@ def __md_totals_impl(role, user):
         _loc = location_totals()
     except Exception:
         _loc = {}
-    def _loc_total(key):
-        rows = _loc.get(key, {})
-        return _s(sum((_dec(rows.get(m, {}).get("total"))
-                       for m in ("maize", "wheat")), Decimal("0")))
     return {
+        **_loc_card_fields(_loc),
         "owed_oldest_days": max(_oldest) if _oldest else None,
         "owed_today": _s(sum((_dec(c.get("outstanding_balance"))
                                for c in balances.get("customers", [])
@@ -873,17 +1211,6 @@ def __md_totals_impl(role, user):
                               Decimal("0"))),
         "sales_today_packs": _s(_today_packs),
         "sales_today_amount": _s(_today_amount),
-        "raw_bags": _loc_total("raw_store_bags"),
-        "clean_bags": _loc_total("clean_store_bags"),
-        "raw_clean_bags": _s(_dec(_loc_total("raw_store_bags"))
-                             + _dec(_loc_total("clean_store_bags"))),
-        "production_bags": _loc_total("production_bags"),
-        "finished_packs": _loc_total("finished_store_packs"),
-        "sales_manager_packs": _s(_dec(_loc_total("sales_packs"))
-                                  + _dec(_loc_total("team_packs"))),
-        "company_packs": _s(company["maize"] + company["wheat"]),
-        "company_maize": _s(company["maize"]),
-        "company_wheat": _s(company["wheat"]),
         "customer_owed_total": balances.get("total_outstanding",
                                             "0.00"),
         "owed_customers": owed_customers,
@@ -891,10 +1218,11 @@ def __md_totals_impl(role, user):
         "sales_by_channel": sales_channel_totals(),
         "sales_week_packs": _s(week_packs),
         "sales_week_amount": _s(week_amount),
+        "sales_basis": SALES_BASIS,
     }
 
 
-def _balance_captions(role, user):
+def _balance_captions(role, user, month=None):
     """MD price (10kg, per material) + cash/transfer tender split
     of recorded receipts in scope. Money roles only; other roles
     get nulls (fail closed)."""
@@ -906,16 +1234,35 @@ def _balance_captions(role, user):
                 for m, p in prices.items()}
     CustPay = _m("commerce.ReportedCustomerPayment")
     Direct = _m("sales.DirectSalePayment")
+    from .month_scope import is_past_month, parse as _pm
+    _dflt = {}
+    if is_past_month(month):
+        _b = _pm(month)
+        _dflt = {"date__gte": _b[0], "date__lte": _b[1]}
     cash = Decimal("0"); transfer = Decimal("0")
     if role in ("sales_manager", "md"):
         flt = ({"recorded_by_id": user.pk}
                if role == "sales_manager" else {})
-        cash += _sum(CustPay, "amount", method="cash", **flt)
-        transfer += _sum(CustPay, "amount", method="transfer", **flt)
+        cash += _sum(CustPay, "amount", method="cash", **flt, **_dflt)
+        transfer += _sum(CustPay, "amount", method="transfer",
+                         **flt, **_dflt)
     if role in ("gm", "md"):
         flt = {"recorded_by_id": user.pk} if role == "gm" else {}
-        cash += _sum(Direct, "amount_received_cash", **flt)
-        transfer += _sum(Direct, "amount_received_transfer", **flt)
+        _dok = {"status__in": DIRECT_SALE_STATUSES}
+        cash += _sum(Direct, "amount_received_cash",
+                     **flt, **_dflt, **_dok)
+        transfer += _sum(Direct, "amount_received_transfer",
+                         **flt, **_dflt, **_dok)
+        Follow = _m("sales.DirectSaleFollowUpPayment")
+        if Follow is not None:
+            _fflt = ({"recorded_by_id": user.pk}
+                     if role == "gm" else {})
+            cash += _sum(Follow, "amount", method="cash",
+                         sale__status__in=DIRECT_SALE_STATUSES,
+                         **_fflt, **_dflt)
+            transfer += _sum(Follow, "amount", method="transfer",
+                             sale__status__in=DIRECT_SALE_STATUSES,
+                             **_fflt, **_dflt)
     prices_1kg = {m: _md_pack_price(channel, m, Decimal("1"))
                   for m in ("maize", "wheat")}
     return {"md_price": md_price,
@@ -935,16 +1282,28 @@ def dashboard_figures(role, user, month=None):
 
 def _dashboard_figures_impl(role, user, month=None):
     today = timezone.localdate()
-    stock = stock_balances(role, user); money = money_summary(role, user)
+    from .month_scope import is_past_month, month_location_totals, \
+        parse as _pm, snapshot_balances
+    _month = month if is_past_month(month) else None
+    _loc = month_location_totals(_month) if _month else None
+    stock = stock_balances(role, user, month=_month)
+    money = money_summary(role, user, month=_month)
     aged = aged_handovers(role, user)
     figures = {"stock": stock, "aged_buckets": aged["buckets"],
                "waiting_total": aged["total_waiting"],
-               "hero_chain": _hero_chain(role, user),
-               "balance_captions": _balance_captions(role, user)}
+               "hero_chain": _hero_chain(role, user, loc=_loc),
+               "balance_captions": _balance_captions(role, user,
+                                                    _month),
+               "month": _month,
+               "month_basis": ("month_activity" if _month
+                               else "current"),
+               "month_opening": (snapshot_balances(_month, "opening")
+                                 if _month else None)}
     # One balance truth on the dashboard too (Sarah item 1).
     try:
         from .custody import custody_payload
-        _custody = custody_payload(user, role_override=role)
+        _custody = custody_payload(user, role_override=role,
+                                   month=_month)
         figures["balances"] = _custody["balances"]
         figures["totals"] = _custody["totals"]
         figures["stock_by_location"] = _custody["stock_by_location"]
@@ -955,7 +1314,15 @@ def _dashboard_figures_impl(role, user, month=None):
     except Exception:
         pass
     if role == "sales_manager":
-        figures["sm_liability"] = _sm_liability(user)
+        if _month:
+            _tot0 = figures.get("totals") or {}
+            figures["sm_liability"] = {
+                "packs": _s(_dec(_tot0.get("packs_in_hand"))),
+                "amount": _tot0.get("money_total"),
+                "price": None, "month": _month,
+                "basis": "month_activity"}
+        else:
+            figures["sm_liability"] = _sm_liability(user)
         _tot = figures.get("totals") or {}
         figures["sm_figures"] = {
             "gross_sold": _tot.get("gross_sold_money"),
@@ -969,7 +1336,7 @@ def _dashboard_figures_impl(role, user, month=None):
     # Dashboard stages (2026-12-29c 1/2): every stage present;
     # role-relevant stages carry the figure, others value=null so
     # the app shows a dash -- never a "Not shown" string.
-    _all_stages = _hero_chain("md", user, True)
+    _all_stages = _hero_chain("md", user, True, loc=_loc)
     _relevant = {st["stage"] for st in figures["hero_chain"]}
     if role in ("raw_store", "gm", "md"):
         _relevant.add("with_cleaners")
@@ -1007,22 +1374,31 @@ def _dashboard_figures_impl(role, user, month=None):
     except Exception:
         pass
     if role in ("md", "gm"):
-        figures["md_totals"] = _md_totals(role, user)
-        figures["owed_to_company"] = owed_to_company()
-        figures["sales_by_channel"] = sales_channel_totals()
+        figures["md_totals"] = _md_totals(role, user, month=_month)
+        figures["owed_to_company"] = owed_to_company(month=_month)
+        if _month:
+            _b = _pm(_month)
+            figures["sales_by_channel"] = sales_channel_totals(
+                _b[0], _b[1])
+        else:
+            figures["sales_by_channel"] = sales_channel_totals()
     if money:
         figures["money"] = money
     uid = user.pk
+    _mflt = {}
+    if _month:
+        _b = _pm(_month)
+        _mflt = {"date__gte": _b[0], "date__lte": _b[1]}
     if role == "raw_store":
         figures["mine"] = {
-            "receipts_today": _count(_m("procurement.RawMaterialReceipt"), received_by_id=uid, date=today),
+            "receipts_today": _count(_m("procurement.RawMaterialReceipt"), received_by_id=uid, **({"date": today} if not _month else _mflt)),
             "cleaning_jobs_open": _count(_m("bag_stock.CleaningJob"), issued_by_id=uid, status="in_progress"),
             "transfers_waiting": _count(_m("bag_stock.ProductionTransfer"), sent_by_id=uid, status="pending")}
     elif role == "production":
         figures["mine"] = {
             "incoming_waiting": _count(_m("bag_stock.ProductionTransfer"), recipient_id=uid, status="pending"),
-            "milling_today": _count(_m("bag_stock.MillingRecord"), officer_id=uid, date=today),
-            "packaging_today": _count(_m("bag_stock.PackagingRecord"), officer_id=uid, date=today),
+            "milling_today": _count(_m("bag_stock.MillingRecord"), officer_id=uid, **({"date": today} if not _month else _mflt)),
+            "packaging_today": _count(_m("bag_stock.PackagingRecord"), officer_id=uid, **({"date": today} if not _month else _mflt)),
             "finished_waiting": _count(_m("bag_stock.FinishedHandover"), sent_by_id=uid, status__in=("pending", "partial", "disputed"))}
     elif role == "finished_store":
         figures["mine"] = {
@@ -1033,13 +1409,14 @@ def _dashboard_figures_impl(role, user, month=None):
         figures["mine"] = {
             "incoming_waiting": _count(_m("bag_stock.SalesGoodsHandover"), recipient_id=uid, status="pending"),
             "disputed": _count(_m("bag_stock.SalesGoodsHandover"), recipient_id=uid, status="disputed"),
-            "sales_today": _count(_m("commerce.ReportedSale"), recorded_by_id=uid, date=today),
+            "sales_today": _count(_m("commerce.ReportedSale"), recorded_by_id=uid, **({"date": today} if not _month else _mflt)),
             "money_waiting": _count(_m("commerce.MoneyHandover"), sender_id=uid, status="pending"),
-            "customer_outstanding": customer_balances(role, user)["total_outstanding"]}
+            "customer_outstanding": (money.get("customer_owed_total") if _month and isinstance(money, dict) else customer_balances(role, user)["total_outstanding"])}
     elif role in ("gm", "md"):
         figures["oversight"] = oversight_counts(role, user)
-    # Month-scoped dashboard figures: current month starts fresh;
-    # balances/Pending/owed carry forward (custody rows above).
+    # Month sales: the selected month's recorded sales (current
+    # month to date when none chosen). Past-month balances/cards
+    # above are that month's activity (month_scope semantics).
     try:
         from .changes_20261230 import current_month, parse_month
         _bounds = parse_month(month) if month else None
@@ -1058,23 +1435,31 @@ def _dashboard_figures_impl(role, user, month=None):
             row = qs.aggregate(a=Sum(f1), b=Sum(f2))
             return _dec(row["a"]), _dec(row["b"])
         _rp, _ra = _agg2(_rep, "packs", "total")
-        _dp, _da = _agg2(_dir, "qty_sold", "total_sale_value")
+        _dp, _da = _agg2(_dir, "qty_sold", "total_sale_value",
+                         status__in=DIRECT_SALE_STATUSES)
         _tp, _ta = _agg2(_team, "qty_sold", "gross_value", is_corrected=False)
-        _wpk, _wa = (_agg2(_wp, "sold_packs", "amount")
-                     if role in ("md", "gm")
-                     else (Decimal("0"), Decimal("0")))
+        if role in ("md", "gm"):
+            _wpk, _wa = _warehouse_period(_mstart, _mend)
+            _bran_bags, _bran_amt = _bran_period(_mstart, _mend)
+        else:
+            _wpk = _wa = _bran_bags = _bran_amt = Decimal("0")
         _channels = {
             "reported": {"packs": _s(_rp), "amount": _s(_ra)},
             "direct": {"packs": _s(_dp), "amount": _s(_da)},
             "team": {"packs": _s(_tp), "amount": _s(_ta)},
             "warehouse": {"packs": _s(_wpk), "amount": _s(_wa)},
+            "bran": {"bags": _s(_bran_bags), "packs": "0.00",
+                     "amount": _s(_bran_amt), "unit": "bags"},
         }
-        _mpacks = sum((_dec(c["packs"]) for c in _channels.values()), Decimal("0"))
-        _mamount = sum((_dec(c["amount"]) for c in _channels.values()), Decimal("0"))
+        # Packs exclude bran bags; amount includes bran received.
+        _mpacks = _rp + _dp + _tp + _wpk
+        _mamount = _ra + _da + _ta + _wa + _bran_amt
         figures["month"] = _bounds[2] if _bounds else current_month(today)
         figures["month_sales"] = {"packs": _s(_mpacks),
                                   "amount": _s(_mamount),
-                                  "by_channel": _channels}
+                                  "bran_bags": _s(_bran_bags),
+                                  "by_channel": _channels,
+                                  "basis": SALES_BASIS}
         figures["month_sales_total"] = _s(_mamount)
         figures["month_sales_packs"] = _s(_mpacks)
     except Exception:
@@ -1154,20 +1539,43 @@ def report_figures(path, user, role, params=None):
     Reported = _m("commerce.ReportedSale"); Direct = _m("sales.DirectSalePayment")
     Milling = _m("bag_stock.MillingRecord"); Packaging = _m("bag_stock.PackagingRecord")
     Delivery = _m("finished_store.WarehouseDelivery")
+    _rflt = {}
+    if _p_start:
+        _rflt["date__gte"] = _p_start
+    if _p_end:
+        _rflt["date__lte"] = _p_end
+    _rmonth = (params or {}).get("month")
     if "weekly" in path:
-        return {"week_start": week_start.isoformat(), "week_end": today.isoformat(),
-                "reported_sales_total": _s(_sum(Reported, "total", date__gte=week_start)),
-                "reported_sales_count": _count(Reported, date__gte=week_start),
-                "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=week_start)),
-                "packs_produced": _s(_sum(Packaging, "packs", date__gte=week_start)),
-                "money": money_summary(role, user),
-                **period_handovers(week_start, today, user=user, role=role),
-                "factory": factory_activity(week_start, today,
+        _ws, _we = ((_p_start, _p_end) if _rmonth
+                    else (week_start, today))
+        return {"week_start": _ws.isoformat(),
+                "week_end": _we.isoformat(),
+                "month": _rmonth,
+                "reported_sales_total": _s(_sum(
+                    Reported, "total", date__gte=_ws, date__lte=_we)),
+                "reported_sales_count": _count(
+                    Reported, date__gte=_ws, date__lte=_we),
+                "direct_sales_total": _s(_sum(
+                    Direct, "total_sale_value",
+                    date__gte=_ws, date__lte=_we,
+                    status__in=DIRECT_SALE_STATUSES)),
+                "sales_by_channel": sales_channel_totals(_ws, _we),
+                "sales_total": sales_channel_totals(
+                    _ws, _we)["total_amount"],
+                "sales_packs": sales_channel_totals(
+                    _ws, _we)["total_packs"],
+                "sales_basis": SALES_BASIS,
+                "packs_produced": _s(_sum(
+                    Packaging, "packs", date__gte=_ws, date__lte=_we)),
+                "money": money_summary(role, user, month=_rmonth),
+                **period_handovers(_ws, _we, user=user, role=role),
+                "factory": factory_activity(_ws, _we,
                                             user=user, role=role)}
     if "sales-manager" in path:
         uid = user.pk
         from .custody import custody_payload, commission_by_material
-        _custody = custody_payload(user, role_override="sales_manager")
+        _custody = custody_payload(user, role_override="sales_manager",
+                                   month=_rmonth)
         _tot = _custody["totals"]
         # One period definition for every figure (2026-12-29c 12);
         # period figures and all-time figures are labelled as such.
@@ -1216,8 +1624,10 @@ def report_figures(path, user, role, params=None):
         _packs_returned = _in_period(
             Team, "qty_returned", recorded_by_id=uid,
             is_corrected=False)
-        return {"reported_sales_total": _s(_sum(Reported, "total", recorded_by_id=uid)),
-                "reported_sales_count": _count(Reported, recorded_by_id=uid),
+        return {"reported_sales_total": _s(_in_period(
+                    Reported, "total", recorded_by_id=uid)),
+                "reported_sales_count": _count(
+                    Reported, recorded_by_id=uid, **_rflt),
                 "packs_received": _s(_goods_received()),
                 "goods_received_packs": _s(_goods_received()),
                 "goods_received_by_material": {
@@ -1242,10 +1652,14 @@ def report_figures(path, user, role, params=None):
                 "expected_goods_owed": _tot.get("expected_goods_owed"),
                 "owes_company": _tot.get("owes_company"),
                 "commission_by_material": {
-                    m: _s(_comm[m]) for m in ("maize", "wheat")},
-                "commission_maize": _s(_comm["maize"]),
-                "commission_wheat": _s(_comm["wheat"]),
-                "commission_total": _s(sum(_comm.values())),
+                    m: _s(_comm_period[m] if _rmonth else _comm[m])
+                    for m in ("maize", "wheat")},
+                "commission_maize": _s(
+                    _comm_period["maize"] if _rmonth else _comm["maize"]),
+                "commission_wheat": _s(
+                    _comm_period["wheat"] if _rmonth else _comm["wheat"]),
+                "commission_total": _s(sum(
+                    (_comm_period if _rmonth else _comm).values())),
                 "commission_period_by_material": {
                     m: _s(_comm_period[m]) for m in ("maize", "wheat")},
                 "customer_outstanding": customer_balances(role, user)["total_outstanding"],
@@ -1291,15 +1705,23 @@ def report_figures(path, user, role, params=None):
     if path.endswith("/reports/sales/"):
         from .premium_reports import sales_report
         return {**sales_report(params),
-                "reported_sales_total": _s(_sum(Reported, "total")),
-                "reported_sales_count": _count(Reported),
-                "direct_sales_total": _s(_sum(Direct, "total_sale_value")),
-                "direct_balance_owed": _s(_sum(Direct, "balance")),
-                "customer_outstanding": customer_balances(role, user)["total_outstanding"],
+                "reported_sales_total": _s(_sum(Reported, "total",
+                                                **_rflt)),
+                "reported_sales_count": _count(Reported, **_rflt),
+                "direct_sales_total": _s(_sum(
+                    Direct, "total_sale_value",
+                    status__in=DIRECT_SALE_STATUSES, **_rflt)),
+                "direct_balance_owed": _s(_sum(
+                    Direct, "balance",
+                    status__in=DIRECT_SALE_STATUSES, **_rflt)),
+                "customer_outstanding": (
+                    owed_to_company(month=_rmonth)["with_customers"]
+                    if _rmonth else
+                    customer_balances(role, user)["total_outstanding"]),
                 "sales_by_channel": sales_channel_totals(
                     _p_start, _p_end),
                 "sales_by_channel_all_time": sales_channel_totals(),
-                "owed_to_company": owed_to_company(),
+                "owed_to_company": owed_to_company(month=_rmonth),
                 "sales_total": sales_channel_totals(
                     _p_start, _p_end)["total_amount"],
                 "sales_packs": sales_channel_totals(
@@ -1307,18 +1729,24 @@ def report_figures(path, user, role, params=None):
     if "production" in path:
         from .premium_reports import production_report
         return {**production_report(params),
-                "bags_milled": _s(_sum(Milling, "bags")), "powder_kg": _s(_sum(Milling, "powder_kg")),
-                "packs_produced": _s(_sum(Packaging, "packs")),
-                "milling_waiting_review": _count(Milling, review_status="needs_review"),
+                "bags_milled": _s(_sum(Milling, "bags", **_rflt)),
+                "powder_kg": _s(_sum(Milling, "powder_kg", **_rflt)),
+                "packs_produced": _s(_sum(Packaging, "packs", **_rflt)),
+                "milling_waiting_review": _count(
+                    Milling, review_status="needs_review", **_rflt),
                 "packaging_waiting_review": 0,  # packaging tier removed: always normal
-                "stock": stock_balances(role, user).get("production", {})}
+                "stock": stock_balances(
+                    role, user, month=_rmonth).get("production", {})}
     if "deliveries" in path:
         from .premium_reports import deliveries_report
         return {**deliveries_report(params),
-                "pending": _count(Delivery, status="pending"),
-                "accepted": _count(Delivery, status="accepted"),
-                "rejected": _count(Delivery, status="rejected"),
-                "quantity_accepted": _s(_sum(Delivery, "received_quantity"))}
+                "pending": _count(Delivery, status="pending", **_rflt),
+                "accepted": _count(Delivery, status="accepted",
+                                   **_rflt),
+                "rejected": _count(Delivery, status="rejected",
+                                   **_rflt),
+                "quantity_accepted": _s(_sum(
+                    Delivery, "received_quantity", **_rflt))}
     if "monthly" in path:
         from .changes_20261230 import (parse_month, current_month,
                                        ensure_month_rollover,
@@ -1331,12 +1759,15 @@ def report_figures(path, user, role, params=None):
         return {"month": _mk, "month_start": month_start.isoformat(),
                 "month_end": month_end.isoformat(),
                 "reported_sales_total": _s(_sum(Reported, "total", date__gte=month_start, date__lte=_end)),
-                "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=month_start, date__lte=_end)),
+                "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=month_start, date__lte=_end, status__in=DIRECT_SALE_STATUSES)),
+                "sales_by_channel": sales_channel_totals(month_start, _end),
+                "sales_basis": SALES_BASIS,
                 "packs_produced": _s(_sum(Packaging, "packs", date__gte=month_start, date__lte=_end)),
                 # GM expenses forbidden completely (2026-12-30d).
                 "expenses_approved": (None if role == "gm" else
                     _s(_sum(_m("pricing.OperationalExpense"), "amount",
-                            status="approved", date__gte=month_start,
+                            status__in=("approved", "pending"),
+                            date__gte=month_start,
                             date__lte=_end))),
                 "summary": (month_summary(_mk) if role != "gm" else {
                     "month": _mk,
@@ -1395,8 +1826,10 @@ def report_figures(path, user, role, params=None):
                     "period_end": _b[1].isoformat(),
                     "period_options": ["today", "week", "month",
                                        "custom"],
-                    "stock": stock_balances(role, user),
-                    "money": money_summary(role, user),
+                    "stock": stock_balances(role, user,
+                                            month=_b[2]),
+                    "money": money_summary(role, user, month=_b[2]),
+                    "month_basis": "month_activity",
                     "aged_buckets": aged_handovers(role, user)["buckets"],
                     **period_handovers(_b[0], _b[1], user=user,
                                        role=role),
@@ -1524,6 +1957,12 @@ def _section(spec, start, end, user, role, cache):
     if model is None:
         return out
     qs = model.objects.all()
+    # Sales basis in report sections too: corrected team results
+    # and non-completed direct sales never enter count/totals/rows.
+    if key == "team_results":
+        qs = qs.filter(is_corrected=False)
+    if key == "direct_sales":
+        qs = qs.filter(status__in=DIRECT_SALE_STATUSES)
     lookup = date_field + ("__date" if date_field.endswith("_at") else "")
     if start:
         qs = qs.filter(**{lookup + "__gte": start})
@@ -1676,7 +2115,9 @@ def _report_records(start, end, user, role):
                         getattr(getattr(obj, "job", None), "material", None))
             material = str(material).lower() if material else None
             if key == "direct_sales":
-                status = "completed"  # completes on save, no review
+                # Real status: only completed/confirmed count as
+                # sales; a legacy pending row is shown as pending.
+                status = str(getattr(obj, "status", "") or "completed")
             else:
                 status = str(getattr(obj, "status", "") or
                              getattr(obj, "review_status", "") or "recorded")
@@ -1755,13 +2196,16 @@ def _stock_by_material():
             "production_packs": _total("production_packs"),
             "finished_packs": _total("finished_store_packs"),
             "sales_packs": _total("sales_packs"),
+            "gm_packs": _total("gm_packs"),
+            "team_packs": _total("team_packs"),
+            "warehouse_packs": _total("warehouse_packs"),
             "bran_bags": _total("bran_bags"),
             "balances": [loc[k][mat] for k in loc if mat in loc[k]],
         }
     return out
 
 
-def _summary_cards(factory, role, user):
+def _summary_cards(factory, role, user, start=None, end=None):
     act = factory["activity"]
 
     def sec(k):
@@ -1810,15 +2254,35 @@ def _summary_cards(factory, role, user):
                              mat("packaging", ("packs", "powder_used_kg"))),
         "filter": {"category": "production"}}
     rep, direct, team = sec("reported_sales"), sec("direct_sales"), sec("team_results")
+    # One sales basis: warehouse results + bran received join the
+    # card for MD/GM (factory sales); other roles see own sales.
+    if role in ("md", "gm"):
+        wh_packs, wh_amount = _warehouse_period(start, end)
+        bran_bags, bran_amount = _bran_period(start, end)
+        wh_count = _count(_m("api_v1.WarehousePayment"),
+                          **_period_flt(start, end))
+        bran_count = sec("bran_sales")["count"]
+    else:
+        wh_packs = wh_amount = bran_bags = bran_amount = Decimal("0")
+        wh_count = bran_count = 0
     sales = {
         "key": "sales", "label": "Sales",
-        "count": rep["count"] + direct["count"] + team["count"],
+        "count": (rep["count"] + direct["count"] + team["count"]
+                  + wh_count + bran_count),
         "packs": _s(Decimal(rep["totals"].get("packs", "0"))
                     + Decimal(direct["totals"].get("qty_sold", "0"))
-                    + Decimal(team["totals"].get("qty_sold", "0"))),
+                    + Decimal(team["totals"].get("qty_sold", "0"))
+                    + wh_packs),
         "total_value": _s(Decimal(rep["totals"].get("total", "0"))
                           + Decimal(direct["totals"].get("total_sale_value", "0"))
-                          + Decimal(team["totals"].get("gross_value", "0"))),
+                          + Decimal(team["totals"].get("gross_value", "0"))
+                          + wh_amount + bran_amount),
+        "warehouse_packs": _s(wh_packs),
+        "warehouse_amount": _s(wh_amount),
+        "bran_bags": _s(bran_bags),
+        "bran_amount": _s(bran_amount),
+        "basis": SALES_BASIS if role in ("md", "gm") else
+                 "Own reported/team/direct sales in the period.",
         "direct_sales_total": direct["totals"].get("total_sale_value", "0.00"),
         "direct_outstanding_balance": direct["totals"].get("balance", "0.00"),
         "by_material": merge(
@@ -1844,10 +2308,12 @@ def _summary_cards(factory, role, user):
 
 def _report_extras(start, end, user, role):
     """Pass3 report charts/top sellers/owed, from real records in
-    the period. Sales = reported + direct + team (gross; retained
-    commission stays in gross, as on the summary cards). MD/GM see
-    all; other roles only sales they recorded (fail closed).
-    Owed = unpaid balance on sales dated in the period."""
+    the period, on the one sales basis (direct completed/
+    confirmed, team not corrected, warehouse results, bran money
+    received for MD/GM; retained commission stays in gross).
+    Other roles only sales they recorded (fail closed).
+    customer_owed_total = unpaid balance on period sales;
+    owed_total = owed_to_company_total (components sum to it)."""
     scope_own = role not in ("md", "gm")
     Reported = _m("commerce.ReportedSale")
     Direct = _m("sales.DirectSalePayment")
@@ -1869,7 +2335,7 @@ def _report_extras(start, end, user, role):
         return list(qs)
 
     reported = scoped(Reported)
-    direct = scoped(Direct)
+    direct = scoped(Direct, status__in=DIRECT_SALE_STATUSES)
     team = scoped(Result, is_corrected=False)
     paid_by_sale = {}
     if CustPay is not None and reported:
@@ -1950,6 +2416,24 @@ def _report_extras(start, end, user, role):
                          _packs, w.amount,
                          ("warehouse", getattr(w, "warehouse_name", "")),
                          getattr(w, "warehouse_name", "") or "Warehouse")
+    bran_rows = []
+    if not scope_own:
+        BranSale = _m("production.BrandSale")
+        if BranSale is not None:
+            bqs = BranSale.objects.all()
+            if start:
+                bqs = bqs.filter(date__gte=start)
+            if end:
+                bqs = bqs.filter(date__lte=end)
+            bran_rows = list(bqs)
+            for b in bran_rows:
+                # Amount = money received; packs stay 0 (bags are
+                # not packs) so chart packs match the Sales card.
+                add_sale(b.date, b.material_type, Decimal("0"),
+                         _dec(b.amount_cash)
+                         + _dec(b.amount_transfer),
+                         ("bran", b.buyer_name or ""),
+                         b.buyer_name or "Bran buyer")
 
     days = sorted(by_day)
     if start and end and (end - start).days <= 92:
@@ -2097,12 +2581,21 @@ def _report_extras(start, end, user, role):
                                            Decimal("0"))),
                             "accepted": _s(_accepted),
                             "waiting": _s(_waiting)}
+        _follow_paid = Decimal("0")
+        for _label, _extra in (
+                ("commerce.ReportedCustomerPayment", {}),
+                ("sales.DirectSaleFollowUpPayment",
+                 {"sale__status__in": DIRECT_SALE_STATUSES})):
+            _follow_paid += _sum(_m(_label), "amount",
+                                 **_period_flt(start, end), **_extra)
         _trail["customer_paid"] = _s(
             sum((_dec(getattr(s, "amount_paid", 0)) for s in reported),
                 Decimal("0"))
             + sum((_dec(s.amount_received_cash)
                    + _dec(s.amount_received_transfer) for s in direct),
-                  Decimal("0")))
+                  Decimal("0"))
+            + _follow_paid)
+        _trail["followup_paid"] = _s(_follow_paid)
         _trail["waiting_total"] = _s(
             _dec(_trail.get("to_gm", {}).get("waiting"))
             + _dec(_trail.get("to_md", {}).get("waiting")))
@@ -2166,8 +2659,17 @@ def _report_extras(start, end, user, role):
                 "amount": _s(sum((_dec(w.amount)
                                   for w in warehouse_rows), Decimal("0")))},
             "team": _chan(team, "gross_value", "qty_sold"),
+            "bran": {
+                "bags": _s(sum((_dec(b.qty_sacks)
+                                for b in bran_rows), Decimal("0"))),
+                "packs": "0.00",
+                "amount": _s(sum((_dec(b.amount_cash)
+                                  + _dec(b.amount_transfer)
+                                  for b in bran_rows), Decimal("0"))),
+                "unit": "bags"},
             "total": {"packs": _s(_sales_packs),
-                      "amount": _s(_sales_total)}},
+                      "amount": _s(_sales_total)},
+            "basis": SALES_BASIS},
         "powder_by_day": _powder_by_day,
         "production_flags": {
             "cleaning_needs_review": _period_qs(
@@ -2191,8 +2693,7 @@ def _report_extras(start, end, user, role):
                 "wheat_amount": _s(sum(
                     (by_weekday[i]["wheat"][1] for i in range(7)),
                     Decimal("0"))),
-                "basis": "Reported + direct + team + warehouse sales in the "
-                         "selected period, grouped by weekday "
+                "basis": SALES_BASIS + " Grouped by weekday "
                          "(Monday-Sunday); same basis as the Sales card."},
             "share_by_material": share,
             "powder_by_day": _powder_by_day,
@@ -2204,21 +2705,32 @@ def _report_extras(start, end, user, role):
         "sales_by_weekday": sales_by_weekday,
         "top_sellers": top_sellers,
         "customer_owed_total": _s(owed_total),
+        "period_customer_owed": _s(owed_total),
         "owed_to_company": owed_to_company(),
-        "owed_total": _s(owed_total),
+        "owed_to_company_total": owed_to_company()[
+            "owed_to_company_total"],
+        "owed_total": (owed_to_company()["owed_total"]
+                       if role in ("md", "gm") else _s(owed_total)),
         "sales_total": _s(_sales_total),
         "sales_packs": _s(_sales_packs),
         "share_by_seller": top_sellers,
         "owed_customers": owed_customers,
-        "owed": {"total": _s(owed_total),
+        "owed": {"total": owed_to_company()["owed_total"],
+                 "owed_to_company_total": owed_to_company()[
+                     "owed_to_company_total"],
                  "with_sales_managers": owed_to_company()[
                      "with_sales_managers"],
+                 "direct_owing": owed_to_company()["direct_owing"],
                  "with_customers": owed_to_company()["with_customers"],
                  "customer_total": _s(owed_total),
+                 "period_customer_owed": _s(owed_total),
                  "customers": owed_customers,
                  "count": len(owed_rows),
-                 "basis": "Unpaid balance on reported and direct "
-                          "sales dated in the selected period."},
+                 "basis": "owed total = owed_to_company_total = "
+                          "with_sales_managers + direct_owing. "
+                          "customer_total is the unpaid balance on "
+                          "reported/direct sales dated in the "
+                          "selected period, shown separately."},
     }
 
 
@@ -2291,7 +2803,7 @@ def report_summary(start, end, user, role, params):
         by_status[r["status"]] = by_status.get(r["status"], 0) + 1
         if r["material"]:
             by_material[r["material"]] = by_material.get(r["material"], 0) + 1
-    cards = _summary_cards(factory, role, user)
+    cards = _summary_cards(factory, role, user, start, end)
     return {
         "summary_cards": cards,
         "cards": {c["key"]: c for c in cards},
@@ -2398,12 +2910,12 @@ def team_ledger(person_id):
     return out
 
 
-def custodian_figures(user_id):
-    return _memo(("agg", "custodian_figures", (user_id,)),
-                 lambda: _custodian_figures_impl(user_id))
+def custodian_figures(user_id, month=None):
+    return _memo(("agg", "custodian_figures", (user_id, month)),
+                 lambda: _custodian_figures_impl(user_id, month))
 
 
-def _custodian_figures_impl(user_id):
+def _custodian_figures_impl(user_id, month=None):
     today = timezone.localdate()
     # Records made / today / last activity across the person's models.
     specs = [
@@ -2503,12 +3015,26 @@ def _custodian_figures_impl(user_id):
                 "status": "active" if _u.is_active else "inactive",
             }
             from .custody import custody_payload
-            _payload = custody_payload(_u)
+            _payload = custody_payload(_u, month=month)
             _balances = _payload.get("balances") or []
             _totals = _payload.get("totals") or {}
-            def _unit_holdings(unit, keys=None):
+            def _unit_holdings(unit, keys=None, location=False):
+                # Personal holdings only: factory location rows and
+                # duplicate alias rows (GM goods = packs_in_hand)
+                # never double-count a person's holding. Bran bags
+                # are their own holding, never inside bags (else
+                # bags + bran_bags double-counts bran).
                 rows = [b for b in _balances if b.get("unit") == unit
-                        and (keys is None or b.get("key") in keys)]
+                        and ((b.get("scope") == "location")
+                             if location else
+                             (b.get("scope") != "location"))
+                        and (keys is None or b.get("key") in keys)
+                        and not (unit == "bags" and keys is None
+                                 and b.get("key") == "bran_bags")]
+                if any(b.get("key", "").startswith("goods_")
+                       for b in rows):
+                    rows = [b for b in rows
+                            if b.get("key") != "packs_in_hand"]
                 def _sum(field, mat=None):
                     return sum((_dec(b.get(field)) for b in rows
                                 if mat is None
@@ -2531,11 +3057,28 @@ def _custodian_figures_impl(user_id):
                 _money_total = _dec(
                     _totals.get("cash_received_by_md")
                     or _totals.get("money_total"))
+            _location_packs = _unit_holdings(
+                "packs",
+                {"production_packs", "finished_store_packs",
+                 "sales_packs", "gm_packs", "team_packs",
+                 "warehouse_packs"},
+                location=True)
+            _location_packs["basis"] = (
+                "Factory location packs: production + finished "
+                "store + Sales Managers + GM + team + warehouse "
+                "net still held. packs_in_hand alias excluded "
+                "so Sales Manager/team packs count once.")
+            _personal_packs = _unit_holdings("packs")
             _holdings = {
                 "bags": _unit_holdings("bags"),
                 "bran_bags": _unit_holdings("bags", {"bran_bags"}),
                 "flour_kg": _unit_holdings("kg"),
-                "packs": _unit_holdings("packs"),
+                # MD holds no packs personally; his custodian
+                # packs are the factory location packs, labelled.
+                "packs": (_location_packs if _role == "md"
+                          else _personal_packs),
+                "personal_packs": _personal_packs,
+                "location_packs": _location_packs,
                 "money": {
                     "total": _s(_money_total),
                     "available": _s(_dec(
@@ -2639,8 +3182,8 @@ def decisions_queue(role=None, user=None):
     from .models import ApiRecord
     out = {"corrections_pending": _count(
                _m("api_v1.RecordCorrection"), status="pending"),
-           "expenses_pending": _count(
-               _m("pricing.OperationalExpense"), status="pending"),
+           # Expenses are complete on record: never waiting.
+           "expenses_pending": 0,
            "stock_adjustments_pending": ApiRecord.objects.filter(
                kind="stock-adjustments",
                status__in=("recorded", "pending", "needs_review")).count(),
@@ -2785,6 +3328,19 @@ def _handover_row(kind, obj, cache, sender_id, receiver_id, material,
         "shortage_quantity": getattr(obj, "shortage_qty", 0) or 0,
         "missing_quantity": getattr(obj, "shortage_qty", 0) or 0,
         "version": getattr(obj, "version", 1) or 1,
+        # Reject/return dispute (Sarah 2026-12-30).
+        "dispute_stage": getattr(obj, "dispute_stage", "") or "",
+        "dispute_qty": (str(obj.dispute_qty)
+                        if getattr(obj, "dispute_qty", None) is not None
+                        else None),
+        "dispute_settle_outcome": getattr(
+            obj, "dispute_settle_outcome", "") or "",
+        "dispute_settle_note": getattr(
+            obj, "dispute_settle_note", "") or "",
+        "dispute_against_note": getattr(
+            obj, "dispute_against_note", "") or "",
+        "dispute_referral_note": getattr(
+            obj, "dispute_referral_note", "") or "",
     }
 
 
@@ -2830,15 +3386,23 @@ def _all_handover_rows_impl(statuses=None, limit=1000):
 
     Transfer = _m("bag_stock.ProductionTransfer")
     for o in qs(Transfer):
-        rows.append(_handover_row(
+        row = _handover_row(
             "production-handovers", o, cache, o.sent_by_id, o.recipient_id,
-            o.material, o.bags - (o.received_bags or 0) - (o.shortage_qty or 0), "bags"))
+            o.material, o.bags - (o.received_bags or 0) - (o.shortage_qty or 0), "bags")
+        row["sent_quantity"] = o.bags
+        row["received_quantity"] = o.received_bags or 0
+        row["remaining_quantity"] = row["quantity"]
+        rows.append(row)
     Finished = _m("bag_stock.FinishedHandover")
     for o in qs(Finished):
         row = _handover_row(
             "finished-handovers", o, cache, o.sent_by_id, o.recipient_id,
             o.material, o.packs - (o.received_packs or 0) - (o.returned_packs or 0) - (o.shortage_qty or 0), "packs")
         row["received_packs"] = o.received_packs
+        row["sent_quantity"] = o.packs
+        row["received_quantity"] = o.received_packs or 0
+        row["returned_quantity"] = o.returned_packs or 0
+        row["remaining_quantity"] = row["quantity"]
         row["pack_size_kg"] = num_qty(o.pack_size_kg)
         rows.append(row)
     Sales = _m("bag_stock.SalesGoodsHandover")
@@ -2847,6 +3411,9 @@ def _all_handover_rows_impl(statuses=None, limit=1000):
             "sales-handovers", o, cache, o.sent_by_id, o.recipient_id,
             o.material, o.packs - (o.received_packs or 0) - (o.shortage_qty or 0), "packs")
         row["received_packs"] = o.received_packs
+        row["sent_quantity"] = o.packs
+        row["received_quantity"] = o.received_packs or 0
+        row["remaining_quantity"] = row["quantity"]
         row["pack_size_kg"] = num_qty(o.pack_size_kg)
         rows.append(row)
     Money = _m("commerce.MoneyHandover")
@@ -2859,6 +3426,9 @@ def _all_handover_rows_impl(statuses=None, limit=1000):
         row["sent_amount"] = _s(o.amount)
         row["confirmed_amount"] = _s(_confirmed)
         row["remaining_amount"] = _s(_dec(o.amount) - _confirmed)
+        row["sent_quantity"] = _s(o.amount)
+        row["received_quantity"] = _s(_confirmed)
+        row["remaining_quantity"] = row["remaining_amount"]
         if 0 < _confirmed < _dec(o.amount) and o.status in (
                 "pending", "review"):
             row["display_status"] = "partial"
@@ -2875,6 +3445,9 @@ def _all_handover_rows_impl(statuses=None, limit=1000):
         row["decided_at"] = (o.confirmed_at.isoformat()
                              if o.confirmed_at else None)
         row["customer_name"] = o.customer_name
+        row["sent_quantity"] = o.bags
+        row["received_quantity"] = o.confirmed_bags or 0
+        row["remaining_quantity"] = row["quantity"]
         rows.append(row)
     Delivery = _m("finished_store.WarehouseDelivery")
     for o in qs(Delivery):
@@ -2893,6 +3466,9 @@ def _all_handover_rows_impl(statuses=None, limit=1000):
         row["driver_phone"] = getattr(o, "driver_phone", "") or ""
         row["receiver_name"] = o.supply_to
         row["receiver_phone"] = o.supply_to_phone
+        row["sent_quantity"] = o.quantity
+        row["received_quantity"] = o.received_quantity or 0
+        row["remaining_quantity"] = row["quantity"]
         rows.append(row)
     return rows
 
@@ -2937,6 +3513,18 @@ def _handover_viewer(r, user, role=None):
                              else "Waiting" if waiting else "Pending")
         if waiting and direction == "oversight":
             direction = "incoming"
+    elif r.get("dispute_stage") in (
+            "rejected_waiting_sender", "against_waiting_md",
+            "with_gm_reconcile"):
+        from .handover_ops import STAGE_LABELS as _SL
+        _actor = {"rejected_waiting_sender": direction == "outgoing",
+                  "against_waiting_md": role == "md",
+                  "with_gm_reconcile": role == "gm"}[r["dispute_stage"]]
+        r["viewer_status"] = "waiting" if _actor else "pending"
+        r["status_label"] = _SL[r["dispute_stage"]]
+        r["needs_action"] = bool(_actor)
+        if _actor:
+            direction = "incoming"
     elif st in ("returned", "rejected") and direction == "outgoing":
         r["viewer_status"] = "confirm_return"
         r["status_label"] = "Confirm return"
@@ -2960,6 +3548,7 @@ def _incoming_handovers_impl(user):
     rows = [r for r in _all_handover_rows()
             if r["receiver"].get("id") == user.pk
             and r["status"] in _PENDING_STATUSES
+            and not r.get("dispute_stage")
             and not (r["type"] == "money-handovers"
                      and _dec(r.get("confirmed_amount")) > 0)]
     # Bran collections and warehouse deliveries wait for the GM
@@ -2983,22 +3572,26 @@ def _incoming_handovers_impl(user):
         if r["status"] in ("pending", "pending_gm", "partial", "disputed",
                            "review"):
             r["direction"] = "incoming"
-    # Sender confirm-return is also a next action (only the sender).
+    # Sender Confirm return / Against the return (only the sender).
     _seen2 = {(r["type"], r["id"]) for r in rows}
     for r in _all_handover_rows():
-        if r["sender"].get("id") == user.pk and r["status"] in (
-                "returned", "rejected") and (r["type"], r["id"]) not in _seen2:
+        if r["sender"].get("id") == user.pk and (
+                r["status"] in ("returned", "rejected")
+                or r.get("dispute_stage") == "rejected_waiting_sender") \
+                and (r["type"], r["id"]) not in _seen2:
             _handover_viewer(r, user, _role)
             r["direction"] = "outgoing"
             rows.append(r)
     for r in rows:
         r["needs_action"] = True
-        r["next_actor_id"] = (r["sender"].get("id")
-                              if r["status"] in ("returned", "rejected")
+        _sender_acts = r["status"] in ("returned", "rejected") or \
+            r.get("dispute_stage") == "rejected_waiting_sender"
+        r["next_actor_id"] = (r["sender"].get("id") if _sender_acts
                               else r["receiver"].get("id"))
-        r["next_actor_name"] = (r["sender_name"]
-                                if r["status"] in ("returned", "rejected")
+        r["next_actor_name"] = (r["sender_name"] if _sender_acts
                                 else r["receiver_name"])
+        if r.get("dispute_stage") == "rejected_waiting_sender":
+            r["action_label"] = "Confirm return"
     rows.sort(key=lambda r: r["created_at"] or "", reverse=True)
     return {"incoming": rows, "needs_action": rows, "count": len(rows)}
 
@@ -3067,7 +3660,16 @@ def _enrich_row(r, action_label=None):
         r["action_label"] = (
             "Review" if r.get("status") == "shortage_waiting_md"
             else "Confirm return" if r.get("status") in (
-                "returned", "rejected") else "Confirm")
+                "returned", "rejected")
+            or r.get("dispute_stage") == "rejected_waiting_sender"
+            else "Send to GM to reconcile"
+            if r.get("dispute_stage") == "against_waiting_md"
+            else "Settle" if r.get("dispute_stage") == "with_gm_reconcile"
+            else "Confirm")
+    if r.get("dispute_stage"):
+        from .handover_ops import STAGE_LABELS as _SL2
+        if r["dispute_stage"] in _SL2:
+            r["status_label"] = _SL2[r["dispute_stage"]]
     if r.get("status") == "shortage_waiting_md":
         r["status_label"] = "Shortage: waiting for MD"
         r["viewer_status"] = "waiting"
@@ -3100,12 +3702,25 @@ def _needs_action_rows_impl(user, role=None):
     rows = []
     base = incoming_handovers(user)["needs_action"]
     for r in base:
-        if r["type"] == "money-handovers":
+        if r["type"] == "money-handovers" \
+                and not r.get("dispute_stage"):
             confirmed = _money_confirmed_amount(r["id"])
             if confirmed > 0:
                 continue  # decided send; shortfall stays owing
         rows.append(_enrich_row(r))
     seen = {(r["type"], r["id"]) for r in rows}
+    # Reject/return dispute: MD sends to GM, GM settles. Actor only.
+    _want_stage = {"md": "against_waiting_md",
+                   "gm": "with_gm_reconcile"}.get(role)
+    if _want_stage:
+        for r in _all_handover_rows():
+            if r.get("dispute_stage") != _want_stage:
+                continue
+            if (r["type"], r["id"]) in seen:
+                continue
+            _handover_viewer(r, user, role)
+            rows.append(_enrich_row(r))
+            seen.add((r["type"], r["id"]))
     cache = {}
     # Shortages waiting for MD (all record types).
     if role == "md":
@@ -3150,14 +3765,8 @@ def _needs_action_rows_impl(user, role=None):
                     or row["sender_name"])
                 rows.append(_enrich_row(row, "Review"))
                 seen.add((resource, o.pk))
-        # Expenses / corrections / stock adjustments waiting for MD.
-        Expense = _m("pricing.OperationalExpense")
-        if Expense is not None:
-            for o in Expense.objects.filter(status="pending")[:500]:
-                row = _handover_row(
-                    "expenses", o, cache, o.recorded_by_id, None,
-                    None, o.amount, "naira")
-                rows.append(_enrich_row(row, "Review"))
+        # Corrections / stock adjustments waiting for MD. Expenses
+        # are complete on record and never appear here.
         Correction = _m("api_v1.RecordCorrection")
         if Correction is not None:
             for o in Correction.objects.filter(status="pending")[:500]:
@@ -3286,6 +3895,18 @@ def _who_row(r, pending):
         else:
             row["quantity"] = _s(sent)
             row["amount"] = _s(sent)
+    if not pending and r["type"] != "money-handovers":
+        # History quantity is what was received (or sent, when
+        # nothing was received e.g. a confirmed return), never
+        # the remainder left open (often zero once decided).
+        _received = r.get("received_quantity")
+        _sent = r.get("sent_quantity")
+        row["quantity"] = num_qty(
+            _received if _dec(_received) > 0 else _sent)
+        row["quantity_basis"] = (
+            "received" if _dec(_received) > 0 else "sent")
+    elif pending:
+        row["quantity_basis"] = "remaining"
     row["is_money"] = r["type"] == "money-handovers"
     row["is_goods"] = not row["is_money"]
     row["pending"] = pending
@@ -3327,6 +3948,9 @@ def _cleaning_rows(statuses, limit=500):
                            "username": ""}
         row["receiver_name"] = o.cleaner
         row["staff_name"] = o.cleaner
+        row["sent_quantity"] = o.issued_bags
+        row["received_quantity"] = int(returned)
+        row["remaining_quantity"] = remaining
         rows.append(row)
     return rows
 
@@ -3375,9 +3999,16 @@ def who_holds_history(limit=100):
     return _memo(("who_holds_history", limit), build)
 
 
-def who_holds_payload(history_limit=100):
+def who_holds_payload(history_limit=100, month=None):
     pending = who_holds_what()
     history = who_holds_history(history_limit)
+    from .month_scope import is_past_month
+    if is_past_month(month):
+        # History is the selected month's; pending is work waiting
+        # now (operational queue, labelled as such).
+        history = [h for h in history
+                   if str(h.get("date") or h.get("created_at")
+                          or "")[:7] == month]
     # Lean aliases only: each extra alias duplicates every row in
     # the JSON body. Oversight/staff-inventories add
     # pending_handovers for the existing app screens.
@@ -3385,16 +4016,17 @@ def who_holds_payload(history_limit=100):
             "who_holds_what": pending,
             "pending_count": len(pending),
             "open_count": len(pending),
+            "month": month if is_past_month(month) else None,
             "history": history, "recent_history": history,
             "history_count": len(history)}
 
 
-def custodians_payload():
-    return _memo(("agg", "custodians_payload", ()),
-                 lambda: _custodians_payload_impl())
+def custodians_payload(month=None):
+    return _memo(("agg", "custodians_payload", (month,)),
+                 lambda: _custodians_payload_impl(month))
 
 
-def _custodians_payload_impl():
+def _custodians_payload_impl(month=None):
     """All custodians with real name/initials/role/holdings (22)."""
     User = _m("accounts.User")
     out = []
@@ -3404,6 +4036,6 @@ def _custodians_payload_impl():
     for u in User.objects.all().order_by("full_name", "id"):
         if not _A.role_of(u):
             continue
-        figures = custodian_figures(u.pk)
+        figures = custodian_figures(u.pk, month=month)
         out.append(figures)
     return out

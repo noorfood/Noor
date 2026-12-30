@@ -65,25 +65,27 @@ class NeedsActionReadTests(TestCase):
         n.refresh_from_db()
         self.assertFalse(n.is_read)
 
-    def test_decided_correction_and_expense_leave(self):
+    def test_decided_correction_leaves_and_expense_never_waits(self):
         c = RecordCorrection.objects.create(
             requested_by_id=self.gm.pk, resource="expenses", record_id=1,
             requested_change="x", status="pending")
+        # Complete on record even if created as legacy pending.
         e = OperationalExpense.objects.create(
-            date=date.today(), description="Fuel", amount=1000, recorded_by=self.gm,
-            status="pending")
+            date=date.today(), description="Fuel", amount=1000,
+            recorded_by=self.md, status="pending")
+        self.assertEqual(e.status, "approved")
         nc = self.notify(self.md, "correction_requested",
                          "record-corrections", c.pk)
+        # A stale expense-approval row from an old server never
+        # needs action and never counts in the unread badge.
         ne = self.notify(self.md, "expense_approval_needed",
                          "expenses", e.pk)
-        self.assertEqual(unread_count(self.md.pk), 2)
+        self.assertFalse(notification_needs_action(ne))
+        self.assertEqual(unread_count(self.md.pk), 1)
         c.status = "rejected"
         c.save()
-        e.status = "approved"
-        e.save()
         self.assertFalse(notification_needs_action(nc))
-        self.assertFalse(notification_needs_action(ne))
-        self.assertEqual(unread_count(self.md.pk), 2)
+        self.assertEqual(unread_count(self.md.pk), 1)
 
     def test_open_marks_read_but_decides_nothing(self):
         m = MoneyHandover.objects.create(

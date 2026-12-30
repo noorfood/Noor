@@ -75,9 +75,15 @@ def staff_directory(request, user, role):
         api_role = A.role_of(u)
         if role_filter and api_role != role_filter:
             continue
+        _phone = getattr(u, "phone", "") or ""
         rows.append({"id": u.pk, "name": u.full_name, "full_name": u.full_name,
                      "role": api_role, "store_type": getattr(u, "store_type", None),
-                     "store": getattr(u, "store_type", None)})
+                     "store": getattr(u, "store_type", None),
+                     # Call MD (2026-12-30f): the MD row carries the
+                     # number he set in Control as md_phone.
+                     "phone": _phone or None,
+                     "md_phone": _phone or None if api_role == "md"
+                     else None})
     return rows
 
 
@@ -217,31 +223,22 @@ def direct_sale_decision(user, role, data, pid, approve):
 
 
 def expense_decision(user, role, data, pid, approve):
+    """Legacy approve/reject route. The MD records expenses himself
+    and each is complete on record, so there is nothing to decide:
+    answer with the completed record, unchanged (any legacy
+    pending/rejected row is completed, never decided)."""
     if role != "md":
         return err(403, "forbidden_role",
-                   "Only the MD decides legacy expenses. Only the MD records expenses; the GM sees history.")
+                   "Expenses are for the Managing Director only.")
     model = _model("pricing.OperationalExpense")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Expense not found.")
-    # Legacy/automated expenses may be recorded under the MD; the MD
-    # must still be able to approve them (owner screenshot 2026-12-27).
-    desired = "approved" if approve else "rejected"
-    if obj.status == desired:
-        return ok({**serialize(obj, role), "idempotent": True})
-    if obj.status != "pending" and not _keep_mine(data):
-        return err(409, "invalid_transition", f"Expense is already {obj.status}.",
-                   {"current_status": [obj.status]})
-    obj.status = "approved" if approve else "rejected"
-    obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
-    obj.decision_note = str(data.get("note") or "")[:300]
-    obj.save(update_fields=["status", "decided_by", "decided_at", "decision_note"])
-    sender = A.user_model().objects.filter(pk=obj.recorded_by_id).first()
-    _notify("expense_decided", actor=user, sender=sender, receiver=sender,
-            extra_users=(sender,) if sender else (),
-            reference=f"api:expenses:{obj.pk}", dedupe_suffix=f"decision:{obj.status}",
-            payload={"resource": "expenses", "decision": obj.status})
-    return ok(serialize(obj, role))
+    if obj.status != "approved":
+        obj.status = "approved"
+        obj.save(update_fields=["status"])
+    return ok({**serialize(obj, role), "idempotent": True,
+               "decision_required": False})
 
 
 def sales_dispute_resolve(request, user, role, data, pid):
@@ -253,6 +250,16 @@ def sales_dispute_resolve(request, user, role, data, pid):
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
         return err(404, "not_found", "Sales handover not found.")
+    if getattr(obj, "dispute_stage", ""):
+        # Sarah 2026-12-30: closes only through GM Settle.
+        from .handover_ops import settle_dispute
+        from . import enforcement as _E2
+        try:
+            obj = settle_dispute("sales-handovers", obj.pk, data,
+                                 user, role)
+        except _E2.ApiError as e:
+            return err(e.status, e.code, e.message, e.fields)
+        return ok(serialize(obj, role, user=user))
     if obj.status != "disputed":
         return err(409, "invalid_transition",
                    "Only a disputed sales handover can be resolved.",
@@ -312,6 +319,15 @@ def money_confirm(user, role, data, pid):
     if obj.recipient_id != user.pk:
         # Owner 2026-12-26: only the named receiver accepts money.
         return err(403, "wrong_receiver", "Only the named receiver can confirm this money.")
+    if getattr(obj, "dispute_stage", "") in (
+            "rejected_waiting_sender", "against_waiting_md",
+            "with_gm_reconcile"):
+        return err(409, "dispute_open",
+                   "This money was rejected and is waiting: "
+                   "Confirm return, Against the return, then GM "
+                   "Settle. It cannot be confirmed until it closes.",
+                   {"current_status": [obj.status],
+                    "dispute_stage": [obj.dispute_stage]})
     received = money_received_total(obj.pk)
     if obj.status == "confirmed":
         return ok({**serialize(obj, role, user=user), "received_total": format(received.quantize(Decimal("0.01")), "f")})
@@ -562,7 +578,7 @@ _RECEIPT_OWNING_ROLES = {
     "MoneyCorrectionRequest": ("sales_manager", "gm"),
     "SalesDistributionRecord": ("sales_manager",),
     "SalesResult": ("sales_manager",),
-    "OperationalExpense": ("gm",),
+    "OperationalExpense": ("md",),  # GM sees no expenses at all
     "RecordCorrection": (),
 }
 _RECEIPT_KIND_ROLES = {
@@ -586,6 +602,8 @@ def _receipt_full_allowed(obj, user, role):
     if role == "production" and (cls in _BRAN_CLASSES or
                                  getattr(obj, "kind", "") == "bran-collections"):
         return False
+    if cls == "OperationalExpense":
+        return role == "md"
     if role in ("md", "gm"):
         return True
     parties = {getattr(obj, a, None) for a in

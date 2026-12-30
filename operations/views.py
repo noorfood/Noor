@@ -30,6 +30,45 @@ def access(*roles, store_types=('raw',), md_read=False):
         return wrapper
     return decorate
 
+def dispute_context(user, resource, obj):
+    from api_v1.handover_ops import dispute_info
+    return {'dispute': dispute_info(resource, obj, user=user,
+                                    role=_api_role(user))}
+
+def handle_dispute_post(request, resource, obj):
+    """Sarah 2026-12-30 dispute actions on website detail pages.
+    Returns True when handled (caller redirects back)."""
+    action = request.POST.get('action') if request.method == 'POST' else None
+    if action not in ('dispute_confirm', 'dispute_against',
+                      'dispute_refer', 'dispute_settle'):
+        return False
+    from api_v1.handover_ops import (against_return,
+                                     confirm_return_dispute,
+                                     refer_to_gm, settle_dispute)
+    from api_v1 import enforcement as _E
+    fn = {'dispute_confirm': confirm_return_dispute,
+          'dispute_against': against_return,
+          'dispute_refer': refer_to_gm,
+          'dispute_settle': settle_dispute}[action]
+    data = {'note': request.POST.get('note', ''),
+            'reason': request.POST.get('note', ''),
+            'outcome': request.POST.get('outcome', '')}
+    if request.POST.get('quantity') not in (None, ''):
+        data['quantity'] = request.POST.get('quantity')
+    user = request.ops_user
+    try:
+        with transaction.atomic():
+            fn(resource, obj.pk, data, user, _api_role(user))
+            log_action(request, user, 'operations',
+                       action.upper(), 'Reject/return dispute',
+                       type(obj).__name__, obj.pk)
+        messages.success(request, 'Saved.')
+    except _E.ApiError as e:
+        messages.error(request, e.message)
+    except ValidationError as e:
+        messages.error(request, '; '.join(e.messages))
+    return True
+
 @access('store_officer','manager','md','production_officer')
 def home(request):
     user = request.ops_user
@@ -69,11 +108,17 @@ def cleaning_return(request):
 def production_issue(request):
     return _form_page(request,ProductionIssueForm,'Send to production','SEND_PRODUCTION',lambda d,u: services.send_to_production(key=d['request_key'],date=d['date'],material=d['material'],bags=d['bags'],weight_kg=d['weight_kg'],sender=u,recipient=d['recipient']))
 
-@access('production_officer')
+@access('production_officer','store_officer','manager','md')
 def production_decide(request, pk):
-    handover = get_object_or_404(ProductionTransfer.objects.select_related('sent_by','recipient'),pk=pk,recipient=request.ops_user)
+    user = request.ops_user
+    qs = ProductionTransfer.objects.select_related('sent_by','recipient')
+    if user.role == 'production_officer': qs = qs.filter(recipient=user)
+    elif user.role == 'store_officer': qs = qs.filter(sent_by=user)
+    handover = get_object_or_404(qs,pk=pk)
+    if handle_dispute_post(request, 'production-handovers', handover):
+        return redirect('operations:production_decide', pk=pk)
     form = DecisionForm(request.POST or None)
-    if request.method == 'POST' and form.is_valid():
+    if request.method == 'POST' and user.role == 'production_officer' and form.is_valid():
         try:
             with transaction.atomic():
                 obj = services.decide_transfer(transfer_id=handover.pk,actor=request.ops_user,accept=form.cleaned_data['decision']=='accept',reason=form.cleaned_data['reason'])
@@ -82,7 +127,9 @@ def production_decide(request, pk):
             return redirect('operations:home')
         except ValidationError as exc:
             form.add_error(None, exc)
-    return render(request,'operations/decision.html',{'current_user':request.ops_user,'handover':handover,'form':form})
+    return render(request,'operations/decision.html',{'current_user':request.ops_user,'handover':handover,'form':form,
+        'can_decide': user.role == 'production_officer' and handover.recipient_id == user.pk and handover.status in ('pending','partial') and not handover.dispute_stage,
+        **dispute_context(user, 'production-handovers', handover)})
 
 @access('store_officer','manager','md')
 def cleaning_detail(request, pk):
@@ -184,11 +231,13 @@ def finished_detail(request,pk):
     elif user.role=='store_officer':qs=qs.filter(recipient=user)
     item=get_object_or_404(qs,pk=pk)
     remaining=item.packs-item.received_packs-item.returned_packs
-    can_receive=user.pk==item.recipient_id and user.role=='store_officer' and item.status in ('pending','partial','disputed') and remaining>0
-    can_flag=user.pk==item.recipient_id and user.role=='store_officer' and item.status in ('pending','partial')
-    can_return=user.pk==item.sent_by_id and user.role=='production_officer' and item.status=='disputed' and remaining>0
-    can_resolve=user.role in ('manager','md') and item.status=='disputed' and remaining==0
+    can_receive=user.pk==item.recipient_id and user.role=='store_officer' and item.status in ('pending','partial') and not item.dispute_stage and remaining>0
+    can_flag=user.pk==item.recipient_id and user.role=='store_officer' and item.status in ('pending','partial') and not item.dispute_stage
+    can_return=False
+    can_resolve=False
     can_note=item.status=='disputed'
+    if handle_dispute_post(request, 'finished-handovers', item):
+        return redirect('operations:finished_detail', pk=pk)
     action=request.POST.get('action') if request.method=='POST' else None
     note_form=FinishedReviewNoteForm(request.POST if action=='note' else None,prefix='note')
     receipt_form=FinishedReceiptForm(request.POST if action=='receive' else None,prefix='receipt')
@@ -219,7 +268,8 @@ def finished_detail(request,pk):
                 form.add_error(None,'This submission was already recorded. Check the handover before trying again.')
     history=[{'row':r,'kind':'receipt'} for r in item.partial_receipts.select_related('recorded_by')]+[{'row':r,'kind':'return'} for r in item.partial_returns.select_related('recorded_by')]
     history.sort(key=lambda e:(e['row'].created_at,e['row'].pk))
-    return render(request,'operations/finished_detail.html',{'current_user':user,'item':item,'remaining':remaining,'can_receive':can_receive,'can_flag':can_flag,'can_return':can_return,'can_resolve':can_resolve,'receipt_form':receipt_form,'flag_form':flag_form,'return_form':return_form,'resolve_form':resolve_form,'history':history,'can_note':can_note,'note_form':note_form,'review_notes':item.review_notes.select_related('recorded_by')})
+    return render(request,'operations/finished_detail.html',{'current_user':user,'item':item,'remaining':remaining,'can_receive':can_receive,'can_flag':can_flag,'can_return':can_return,'can_resolve':can_resolve,'receipt_form':receipt_form,'flag_form':flag_form,'return_form':return_form,'resolve_form':resolve_form,'history':history,'can_note':can_note,'note_form':note_form,'review_notes':item.review_notes.select_related('recorded_by'),
+        **dispute_context(user, 'finished-handovers', item)})
 
 @access('store_officer','manager','md',store_types=('finished',))
 def finished_counts(request):
@@ -276,8 +326,10 @@ def sales_goods_detail(request,pk):
     qs=SalesGoodsHandover.objects.select_related('sent_by','recipient','decided_by','returned_by')
     if user.role=='sales_manager':qs=qs.filter(recipient=user)
     obj=get_object_or_404(qs,pk=pk)
-    can_decide=user.role=='sales_manager' and obj.recipient_id==user.pk and obj.status=='pending'
-    can_return=user.role=='store_officer' and obj.sent_by_id==user.pk and obj.status=='disputed'
+    can_decide=user.role=='sales_manager' and obj.recipient_id==user.pk and obj.status in ('pending','partial') and not obj.dispute_stage
+    can_return=False
+    if handle_dispute_post(request, 'sales-handovers', obj):
+        return redirect('operations:sales_goods_detail', pk=pk)
     action=request.POST.get('action') if request.method=='POST' else None
     form=DecisionForm(request.POST if action=='decide' else None,prefix='decision')
     if request.method=='POST':
@@ -300,4 +352,5 @@ def sales_goods_detail(request,pk):
                 return redirect('operations:sales_goods_detail',pk=obj.pk)
             except ValidationError as exc:form.add_error(None,exc)
         else:return forbidden_response(request)
-    return render(request,'operations/sales_goods_detail.html',{'current_user':user,'item':obj,'form':form,'can_decide':can_decide,'can_return':can_return,'events':obj.events.select_related('recorded_by')})
+    return render(request,'operations/sales_goods_detail.html',{'current_user':user,'item':obj,'form':form,'can_decide':can_decide,'can_return':can_return,'events':obj.events.select_related('recorded_by'),
+        **dispute_context(user, 'sales-handovers', obj)})

@@ -1,7 +1,8 @@
 {% extends 'rebuild/base.html' %}
 {% block title %}Main Sales Record — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Main Sales Record{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">SALES RECORD</div><h1>Main sales record</h1></div></div>
+<div class="page-heading"><div><div class="eyebrow">OLD RECORDS</div><h1>Old sales records</h1></div></div>
+<div class="notice">These are old sales records kept for history. They are not counted in current sales totals or balances.</div>
 <section class="panel"><div class="table-scroll"><table>
 <thead><tr><th>S/N</th><th>Date</th><th>Sales person</th><th>Sold by</th><th>Material and size</th><th class="number">Qty</th>{% if current_user.role == 'sales_manager' or show_money %}<th class="number">Total price (₦)</th><th class="number">Money paid (₦)</th><th class="number">Still owed (₦)</th>{% endif %}<th>Status</th><th>Actions</th></tr></thead>
 <tbody>

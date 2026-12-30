@@ -195,23 +195,62 @@ class SalesReportTotalsTests(TestCase):
             sale=self.direct, date=timezone.localdate(),
             amount=Decimal('6000'), method='cash', recorded_by=self.gm)
 
-    def test_totals_match_the_old_row_by_row_figures(self):
+    def test_totals_exclude_legacy_sales_records(self):
+        # Real lanes only: team 50000 + direct 16000. The legacy
+        # SalesRecord (100000) is shown as old records, not counted.
         resp = self.client.get(reverse('reports:sales'))
         self.assertEqual(resp.status_code, 200)
         ctx = resp.context
-        self.assertEqual(ctx['total_value'], 166000.0)
-        self.assertEqual(ctx['total_commission'], 7500.0)
-        self.assertEqual(ctx['total_net'], 158500.0)
-        self.assertEqual(ctx['total_received'], 121000.0)
-        self.assertEqual(ctx['total_outstanding'], 37500.0)
-        self.assertEqual(ctx['maize_value'], 116000.0)
+        self.assertEqual(ctx['total_value'], 66000.0)
+        self.assertEqual(ctx['total_commission'], 2500.0)
+        self.assertEqual(ctx['total_net'], 63500.0)
+        self.assertEqual(ctx['total_received'], 46000.0)
+        self.assertEqual(ctx['total_outstanding'], 17500.0)
+        self.assertEqual(ctx['maize_value'], 16000.0)
         self.assertEqual(ctx['wheat_value'], 50000.0)
-        self.assertEqual(ctx['maize_received'], 91000.0)
+        self.assertEqual(ctx['maize_received'], 16000.0)
         self.assertEqual(ctx['wheat_received'], 30000.0)
-        self.assertEqual(ctx['maize_outstanding'], 20000.0)
+        self.assertEqual(ctx['maize_outstanding'], 0.0)
         self.assertEqual(ctx['wheat_outstanding'], 17500.0)
-        # The direct-sale row now shows the customer's name.
+        self.assertEqual(ctx['legacy_total_value'], 100000.0)
         self.assertContains(resp, 'Amina')
+        self.assertContains(resp, 'OLD RECORDS')
+
+    def test_reported_warehouse_and_corrected_team(self):
+        from commerce.models import ReportedSale, ReportedCustomerPayment
+        from api_v1.models import WarehousePayment
+        from sales.models import SalesResult
+        reported = ReportedSale.objects.create(
+            date=timezone.localdate(), material='maize',
+            pack_size_kg=Decimal('10'), packs=2,
+            unit_price=Decimal('10000'), total=Decimal('20000'),
+            buyer='Bello', recorded_by=self.sm)
+        ReportedCustomerPayment.objects.create(
+            sale=reported, date=timezone.localdate(), method='cash',
+            amount=Decimal('12000'), recorded_by=self.sm)
+        WarehousePayment.objects.create(
+            warehouse_name='Kano Warehouse', warehouse_key='kano warehouse',
+            amount=Decimal('7000'), payment_type='partial',
+            date=timezone.localdate(), recorded_by_id=self.gm.pk,
+            material='maize', sold_packs=Decimal('1'))
+        corrected = SalesResult.objects.create(
+            date=timezone.localdate(), sales_person=self.sp,
+            material_type='maize', qty_sold=9, qty_pieces_sold=0,
+            unit_price=Decimal('10000'),
+            unit_price_piece=Decimal('1000'), commission_pct=Decimal('5'),
+            amount_returned=Decimal('90000'), recorded_by=self.sm)
+        SalesResult.objects.filter(pk=corrected.pk).update(
+            is_corrected=True)
+        resp = self.client.get(reverse('reports:sales'))
+        ctx = resp.context
+        # 66000 + reported 20000 + warehouse 7000; corrected excluded.
+        self.assertEqual(ctx['total_value'], 93000.0)
+        self.assertEqual(
+            ctx['total_commission'],
+            2500.0 + float(reported.commission_amount))
+        self.assertEqual(ctx['total_received'], 46000.0 + 12000 + 7000)
+        self.assertContains(resp, 'Bello')
+        self.assertContains(resp, 'Kano Warehouse')
 
     def test_person_filter_actually_filters(self):
         resp = self.client.get(reverse('reports:sales'),
@@ -224,6 +263,7 @@ class SalesReportTotalsTests(TestCase):
                                {'sales_person': 'Nobody Here'})
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'No team sales match the current filter.')
-        self.assertContains(resp, 'No sales records match the current filter.')
+        self.assertContains(resp, 'No old sales records match the current filter.')
+        # Direct sales have no sales person and stay; legacy excluded.
         self.assertEqual(resp.context['total_value'], 16000.0)
         self.assertEqual(resp.context['total_commission'], 0.0)

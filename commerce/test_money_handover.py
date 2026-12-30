@@ -45,16 +45,20 @@ class MoneyHandoverTests(TestCase):
         u.status='active';u.role='sales_manager';u.save(update_fields=['status','role'])
         with self.assertRaises(ValidationError):decide_money_handover(handover_id=h.pk,actor=u,decision='confirmed')
         h.refresh_from_db();self.assertEqual(h.status,'pending')
-    def test_review_requires_reason_and_cannot_be_silently_reconfirmed(self):
+    def test_reject_requires_reason_and_sender_confirms_return(self):
+        # Sarah 2026-12-30: rejecting money goes back to the sender,
+        # who Confirm return or Against the return; the receiver
+        # cannot silently re-confirm while it waits.
         h=self.report()
         with self.assertRaises(ValidationError):decide_money_handover(handover_id=h.pk,actor=self.users['gm'],decision='review',reason='  ')
         decide_money_handover(handover_id=h.pk,actor=self.users['gm'],decision='review',reason='Count differs')
-        with self.assertRaises(ValidationError):decide_money_handover(handover_id=h.pk,actor=self.users['gm'],decision='confirmed')
+        with self.assertRaises(ValidationError):decide_money_handover(handover_id=h.pk,actor=self.users['gm'],decision='confirmed',reason='Full amount subsequently received')
         h.refresh_from_db();self.assertEqual(h.reason,'Count differs');self.assertEqual(h.status,'review')
-        decide_money_handover(handover_id=h.pk,actor=self.users['gm'],decision='confirmed',reason='Full amount subsequently received')
-        h.refresh_from_db();self.assertEqual(h.status,'confirmed')
-        self.assertEqual(list(h.events.values_list('kind',flat=True)),['sent','review','confirmed'])
-        self.assertEqual(h.events.get(kind='review').reason,'Count differs')
+        self.assertEqual(h.dispute_stage,'rejected_waiting_sender')
+        from api_v1.handover_ops import confirm_return_dispute
+        confirm_return_dispute('money-handovers',h.pk,{'amount':'200.50'},self.users['sm'],'sales_manager')
+        h.refresh_from_db();self.assertEqual(h.status,'returned_confirmed')
+        self.assertEqual(h.dispute_stage,'return_confirmed')
     def test_invalid_data_and_duplicate_request(self):
         for changes in ({'amount':'-1'},{'amount':'NaN'},{'method':'cheque'},{'date':self.today+timedelta(days=1)},{'actor':self.users['prod']},{'recipient_id':self.users['md'].pk}):
             with self.subTest(changes=changes),self.assertRaises(ValidationError):self.report(**changes)
@@ -102,13 +106,16 @@ class MoneyHandoverTests(TestCase):
         self.assertEqual(response.context['my_money_reviews'],1)
         decide_money_handover(handover_id=a.pk,actor=self.users['gm'],decision='confirmed')
         self.assertEqual(self.clients['gm'].get(reverse('reports:dashboard')).context['my_money_reviews'],0)
-    def test_http_review_and_confirm_after_review(self):
+    def test_http_reject_then_sender_confirms_return(self):
         h=self.report();url=reverse('commerce:money_detail',args=[h.pk]);c=self.clients['gm']
         self.assertEqual(c.post(url,{'decision':'review','reason':'Amount not fully received'}).status_code,302)
-        self.assertContains(c.post(url,{'decision':'confirmed','reason':''}),'Enter a reason')
-        self.assertEqual(c.post(url,{'decision':'confirmed','reason':'Full amount later received'}).status_code,302)
-        self.assertContains(c.get(url),'Amount not fully received')
-        self.assertContains(c.get(url),'Full amount later received')
+        h.refresh_from_db();self.assertEqual(h.dispute_stage,'rejected_waiting_sender')
+        sm=self.clients['sm']
+        self.assertContains(sm.get(url),'Confirm return')
+        self.assertContains(sm.get(url),'Against the return')
+        self.assertEqual(sm.post(url,{'action':'dispute_confirm','quantity':'200.50'}).status_code,302)
+        h.refresh_from_db();self.assertEqual(h.status,'returned_confirmed')
+        self.assertContains(sm.get(url),'Amount not fully received')
     def test_csrf_is_required_for_handover_submission(self):
         from accounts.session_security import session_fingerprint
         c=Client(enforce_csrf_checks=True);s=c.session;u=self.users['sm']

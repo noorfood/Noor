@@ -116,7 +116,8 @@ class RoleEnforcementTests(TestCase):
                            "period_end": "2026-12-31"})
             self.assertEqual(r.status_code, 403, (who, r.content))
         exp.refresh_from_db()
-        self.assertEqual(exp.status, "pending")
+        # Complete on record; non-MD decision attempts changed nothing.
+        self.assertEqual(exp.status, "approved")
 
     def test_gm_cannot_view_as_or_staff_create_md_only_areas(self):
         self.assertEqual(

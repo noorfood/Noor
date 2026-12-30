@@ -1,6 +1,6 @@
 from decimal import Decimal
 from django.core.exceptions import ValidationError
-from .models import MasterRecord, norm_phone, ControlConfig
+from .models import MasterRecord, norm_phone
 
 def find_by_phone(kind, phone):
     n = norm_phone(phone)
@@ -26,11 +26,6 @@ def create_with_duplicate_check(kind, name, phone='', actor=None, **kw):
         return existing, False
     return MasterRecord.objects.create(kind=kind, name=name.strip(), phone=(phone or '').strip(), **kw), True
 
-def check_credit(customer, amount, current_owed=Decimal('0'), override=False):
-    limit = customer.credit_limit if customer and customer.credit_limit is not None else ControlConfig.get().default_credit_limit
-    if limit is not None and not override and Decimal(str(current_owed)) + Decimal(str(amount)) > limit:
-        raise ValidationError('Credit limit exceeded.')
-    return True
 
 def notify(recipient, event, title, body='', ref=''):
     from .models import Notification

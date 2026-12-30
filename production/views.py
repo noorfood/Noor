@@ -10,11 +10,11 @@ from django.db.models.functions import Coalesce
 import datetime
 
 def get_production_balance(user, material_type):
-    accepted = CleanRawIssuance.objects.filter(issued_to=user, status='accepted', material_type=material_type).aggregate(t=Sum('num_bags'))['t'] or 0
-    milled_new = MillingBatch.objects.filter(production_officer=user, material_type=material_type).aggregate(t=Sum('bags_milled_new'))['t'] or 0
-    milled_old = MillingBatch.objects.filter(production_officer=user, material_type=material_type).aggregate(t=Sum('outstanding_bags_milled'))['t'] or 0
-    returned = CleanRawReturn.objects.filter(returned_by=user, status__in=['pending', 'accepted'], material_type=material_type).aggregate(t=Sum('num_bags'))['t'] or 0
-    return max(0, accepted - milled_new - milled_old - returned)
+    """Clean bags in this officer's hands: custody holding."""
+    from bag_stock.models import ProductionHolding
+    row = ProductionHolding.objects.filter(
+        officer=user, material=material_type).first()
+    return row.bags if row else 0
 
 def _get_milling_powder_balance(milling_batch):
     """Calculate remaining bulk powder kg on a milling batch: produced minus packaged."""
@@ -22,28 +22,34 @@ def _get_milling_powder_balance(milling_batch):
     return float(milling_batch.bulk_powder_kg) - float(used)
 
 def get_powder_balance(user, material_type):
-    """Ledger: total bulk powder in hand = total milled kg - total packaged kg (per user per material)."""
-    milled = MillingBatch.objects.filter(production_officer=user, material_type=material_type).aggregate(t=Sum('bulk_powder_kg'))['t'] or 0
-    packaged = PackagingBatch.objects.filter(production_officer=user, material_type=material_type).aggregate(t=Sum('powder_used_kg'))['t'] or 0
-    return max(0.0, float(milled) - float(packaged))
+    """Flour in this officer's hands: custody holding (kg).
+    An unknown (NULL) holding reads as 0 here; custody cards flag
+    unknown flour separately."""
+    from bag_stock.models import PowderHolding
+    row = PowderHolding.objects.filter(
+        officer=user, material=material_type).first()
+    return float(row.kg) if row and row.kg is not None else 0.0
 
 def get_sacks_in_hand(user, material_type):
-    """Sacks packaged but not yet issued to store (sum of remaining qty on all batches)."""
-    from finished_store.models import FinishedGoodsReceipt
-    batches = PackagingBatch.objects.filter(production_officer=user, material_type=material_type)
-    total = 0
-    for b in batches:
-        total += b.get_qty_remaining
-    return total
+    """Finished packs still with production: the custody holding
+    (FinishedProductionStock), not old packaging-batch remainders."""
+    from bag_stock.models import FinishedProductionStock
+    return FinishedProductionStock.objects.filter(
+        officer=user, material=material_type).aggregate(
+        t=Sum('packs'))['t'] or 0
+
 
 def get_sacks_in_transit(user, material_type):
-    """Sacks issued but not yet accepted by the Finished Goods store."""
-    from finished_store.models import FinishedGoodsReceipt
-    return FinishedGoodsReceipt.objects.filter(
-        submitted_by=user, 
-        material_type=material_type, 
-        status='pending'
-    ).aggregate(t=Sum('qty_received'))['t'] or 0
+    """Finished packs sent to the finished store, waiting for
+    acceptance (Pending part of the production holding)."""
+    from bag_stock.models import FinishedHandover
+    total = 0
+    for h in FinishedHandover.objects.filter(
+            sent_by=user, material=material_type,
+            status__in=('pending', 'partial', 'disputed')):
+        total += (h.packs or 0) - (h.received_packs or 0) \
+            - (h.returned_packs or 0)
+    return total
 
 
 @role_required('production_officer', 'manager', 'md')

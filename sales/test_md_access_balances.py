@@ -131,6 +131,7 @@ class MdReadAccessTests(TestCase):
         login(client_gm, 'gm')
         resp = client_gm.post(reverse('operations:bran_home'), {
             'action': 'confirm', 'collection_id': collection.pk,
+            'total_amount': '30000',
             'amount_paid': '30000', 'payment_status': 'full',
             'payment_method': 'cash'})
         self.assertEqual(resp.status_code, 302)
@@ -159,11 +160,25 @@ class MdReadAccessTests(TestCase):
             self.client_md.get(reverse('reports:bran_sales')).status_code, 200)
 
     def _make_collection(self, sm, qty=10):
-        return SalesManagerCollection.objects.create(
+        collection = SalesManagerCollection.objects.create(
             date='2026-11-06', material_type='maize', qty_sacks=qty,
             store_officer=self.fin, sales_manager=sm,
             price_per_sack=Decimal('8500'),
             total_value=Decimal('8500') * qty, status='accepted')
+        # Canonical custody: packs in hand + company money from a
+        # reported sale of the same value still to send.
+        from bag_stock.models import SalesManagerStock
+        from commerce.models import ReportedSale
+        SalesManagerStock.objects.create(
+            officer=sm, material='maize', pack_size_kg=10, packs=qty)
+        sale = ReportedSale.objects.create(
+            date='2026-11-06', material='maize', pack_size_kg=Decimal('10'),
+            packs=qty, unit_price=Decimal('8500'),
+            total=Decimal('8500') * qty, buyer='Buyer', recorded_by=sm)
+        ReportedSale.objects.filter(pk=sale.pk).update(
+            commission_amount=Decimal('0'),
+            expected_company_amount=Decimal('8500') * qty)
+        return collection
 
     def test_sm_report_shows_own_data_only(self):
         self._make_collection(self.sm1, qty=10)

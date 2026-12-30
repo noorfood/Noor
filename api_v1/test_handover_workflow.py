@@ -176,7 +176,9 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("prod1", f"/api/v1/production-handovers/{hid}/reject/",
                       {"reason": "Bags are wet"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "rejected")
+        self.assertEqual(r.json()["data"]["status"], "disputed")
+        self.assertEqual(r.json()["data"]["dispute_stage"],
+                         "rejected_waiting_sender")
         self.assertEqual(BagPosition.objects.get(
             material="wheat", location="clean_store").bags, 20)
         self.assertFalse(ProductionHolding.objects.filter(
@@ -242,7 +244,7 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("fin1", f"/api/v1/finished-handovers/{hid}/return/",
                       {"reason": "Packs torn"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "returned")
+        self.assertEqual(r.json()["data"]["status"], "disputed")
         self.assertEqual(FinishedProductionStock.objects.get(
             officer=self.prod).packs, 8)
         self.assertFalse(FinishedStoreStock.objects.filter(
@@ -278,7 +280,7 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("sm1", f"/api/v1/sales-handovers/{hid2}/reject/",
                       {"reason": "Wrong material"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "returned")
+        self.assertEqual(r.json()["data"]["status"], "disputed")
         self.assertEqual(FinishedStoreStock.objects.get(
             material="maize").packs, 14)
 
@@ -360,7 +362,7 @@ class HandoverWorkflowTests(TestCase):
         r = self.post("md1", f"/api/v1/money-handovers/{hid2}/reject/",
                       {"reason": "Amount wrong"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["status"], "returned")
+        self.assertEqual(r.json()["data"]["status"], "review")
         self.assertEqual(MoneyHandover.objects.get(pk=hid2).reason,
                          "Amount wrong")
 
@@ -407,7 +409,7 @@ class HandoverWorkflowTests(TestCase):
         self.assertEqual(rows[("production-handovers",
                                r1.json()["data"]["id"])]["status"], "accepted")
         self.assertEqual(rows[("finished-handovers",
-                               r2.json()["data"]["id"])]["status"], "returned")
+                               r2.json()["data"]["id"])]["status"], "disputed")
         self.assertEqual(rows[("finished-handovers",
                                r2.json()["data"]["id"])]["reason"],
                          "Short count")

@@ -98,7 +98,10 @@ class ServiceWiringTests(WiringBase):
         all_kinds = set(Notification.objects.values_list("kind", flat=True))
         self.assertEqual(all_kinds, {"handover_waiting", "handover_accepted"})
 
-    def test_handover_dispute_tells_sender_and_md(self):
+    def test_handover_reject_tells_sender_only(self):
+        # Sarah 2026-12-30: reject alerts only the sender (Confirm
+        # return / Against the return); MD is alerted only if the
+        # sender goes against the return.
         from bag_stock.models import BagPosition
         from bag_stock import services
         BagPosition.objects.create(material="maize", location="clean_store",
@@ -108,9 +111,10 @@ class ServiceWiringTests(WiringBase):
             weight_kg=None, sender=self.raw, recipient=self.prod)
         services.decide_transfer(transfer_id=transfer.pk, actor=self.prod,
                                  accept=False, reason="Count differs")
-        self.assertIn("handover_disputed", kinds_for(self.raw))
-        self.assertIn("handover_disputed", kinds_for(self.gm))
-        self.assertNotIn("handover_disputed", kinds_for(self.md))
+        self.assertIn("handover_returned", kinds_for(self.raw))
+        self.assertNotIn("handover_returned", kinds_for(self.gm))
+        self.assertNotIn("handover_returned", kinds_for(self.md))
+        self.assertNotIn("handover_disputed", kinds_for(self.raw))
 
     def test_cleaning_count_difference_needs_review(self):
         from bag_stock.models import BagPosition

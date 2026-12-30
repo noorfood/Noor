@@ -50,12 +50,29 @@ def money(value):
     return format(Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP), "f")
 
 
+PACK_Q = Decimal("0.0000000001")  # packs sold kept to 10dp (2026-12-30f)
+
+
 def qty_str(value):
     if value is None:
         return None
     d = Decimal(value)
     return format(d.normalize(), "f") if d == d.to_integral_value() \
-        else format(d.quantize(Decimal("0.0001")).normalize(), "f")
+        else format(d.quantize(PACK_Q, rounding=ROUND_HALF_UP).normalize(),
+                    "f")
+
+
+def packs_from_money(amount, price):
+    """Money-first warehouse packs sold (Sarah 2026-12-30f): exact
+    Decimal money / MD warehouse price snapshot, kept to 10 decimal
+    places (half-up) so part money gives part packs, e.g.
+    85,000 / 8,500 = 10 packs and 4,250 / 8,500 = 0.5 packs. The
+    unpaid remainder stays as packs still with the warehouse plus
+    money outstanding; nothing is rounded to whole packs."""
+    if not price:
+        return None
+    return (Decimal(amount) / Decimal(price)).quantize(
+        PACK_Q, rounding=ROUND_HALF_UP)
 
 
 def _m(label):
@@ -170,7 +187,7 @@ def _received_packs(delivery):
     return received
 
 
-def warehouse_account_rows(month=None):
+def warehouse_account_rows(month=None, as_of=None):
     """Per warehouse + material account. Legacy typed-name deliveries
     group by normalised name; picker deliveries group by warehouse id.
     owe = received*price - paid - returned_accepted*price (snapshot
@@ -182,6 +199,9 @@ def warehouse_account_rows(month=None):
     Return = _m("api_v1.WarehouseReturn")
     Warehouse = _m("finished_store.Warehouse")
     bounds = parse_month(month) if month else None
+    if as_of is not None and bounds is None:
+        # Outstanding at a date: everything up to that date.
+        bounds = (date.min, as_of)
     accounts = {}
 
     def acct(ref_id, name, state=""):
@@ -201,6 +221,7 @@ def warehouse_account_rows(month=None):
                              "value": D0, "unpriced": 0, "paid": D0,
                              "returned_accepted": 0, "returned_pending": 0,
                              "returned_value": D0, "sold_recorded": D0,
+                             "sold_unrecorded_paid": D0,
                              "has_sold_recorded": False,
                              "price": None,
                              "price_date": None}
@@ -248,6 +269,13 @@ def warehouse_account_rows(month=None):
                 if p.sold_packs is not None:
                     a["_mat"][mat]["sold_recorded"] += Decimal(p.sold_packs)
                     a["_mat"][mat]["has_sold_recorded"] = True
+                else:
+                    # Money recorded with no packs figure (legacy
+                    # warehouse-payments): packs sold are derived
+                    # from the money below, once, never double-counted
+                    # alongside recorded results.
+                    a["_mat"][mat]["sold_unrecorded_paid"] += Decimal(
+                        p.amount or 0)
             else:
                 # Legacy payment with no material: allocate to the
                 # material(s) with value owed, maize first, so the
@@ -257,9 +285,11 @@ def warehouse_account_rows(month=None):
                     owed_m = a["_mat"][m]["value"] - a["_mat"][m]["paid"]
                     take = min(left, max(owed_m, D0))
                     a["_mat"][m]["paid"] += take
+                    a["_mat"][m]["sold_unrecorded_paid"] += take
                     left -= take
                 if left > 0:
                     a["_mat"]["maize"]["paid"] += left
+                    a["_mat"]["maize"]["sold_unrecorded_paid"] += left
     if Return is not None:
         for r in Return.objects.all().order_by("date", "id"):
             if bounds and r.date > bounds[1]:
@@ -279,7 +309,8 @@ def warehouse_account_rows(month=None):
     for a in accounts.values():
         by_material = {}
         totals = {"received": 0, "paid": D0, "owe": D0, "sold": D0,
-                  "still_hold": D0,
+                  "still_hold": D0, "unpaid_packs": D0,
+                  "outstanding_packs": D0,
                   "returned_accepted": 0, "returned_pending": 0}
         for mat in MATERIALS:
             bm = a["_mat"][mat]
@@ -290,15 +321,36 @@ def warehouse_account_rows(month=None):
             owe = bm["value"] - paid - bm["returned_value"]
             if owe < 0:
                 owe = D0
-            # Explicit packs sold on results wins; legacy payments
-            # without it fall back to money / price. Either way the
-            # same packs are counted once (2026-12-30d).
-            sold = bm["sold_recorded"] if bm["has_sold_recorded"] \
-                else ((paid / price) if price else D0)
+            # MD warehouse price snapshot for money -> packs: the
+            # weighted snapshot value of the packs given out (less
+            # accepted returns) over those packs, so a later MD
+            # price change never reprices goods already out and a
+            # full payment always equals the unpaid packs. At one
+            # price this is exactly that price. Unpriced packs keep
+            # the latest priced snapshot / current MD price.
+            _denom = bm["received"] - bm["returned_accepted"]
+            _numer = bm["value"] - bm["returned_value"]
+            if not bm["unpriced"] and _denom > 0 and _numer > 0:
+                snapshot = _numer / Decimal(_denom)
+            else:
+                snapshot = price
+            # Packs sold recorded on results (money-first results
+            # store money / snapshot) plus money-only legacy
+            # payments derived the same way. Counted once only.
+            sold = bm["sold_recorded"] + (
+                packs_from_money(bm["sold_unrecorded_paid"], snapshot)
+                if snapshot and bm["sold_unrecorded_paid"] else D0)
             still = (Decimal(bm["received"]) - sold
                      - bm["returned_accepted"] - bm["returned_pending"])
             if still < 0:
                 still = D0
+            # Remaining unpaid packs are the packs still with the
+            # warehouse; outstanding packs equivalent is the money
+            # still owed at the snapshot price (it also covers
+            # returned packs still Pending acceptance).
+            unpaid_packs = still
+            outstanding_packs = packs_from_money(owe, snapshot) \
+                if snapshot else None
             by_material[mat] = {
                 "material": mat,
                 "received": bm["received"],
@@ -315,17 +367,31 @@ def warehouse_account_rows(month=None):
                 "hold": qty_str(still),
                 "held": qty_str(still),
                 "packs_still_held": qty_str(still),
+                "packs_with_warehouse": qty_str(still),
+                "unpaid_packs": qty_str(unpaid_packs),
+                "remaining_unpaid_packs": qty_str(unpaid_packs),
+                "packs_remaining_unpaid": qty_str(unpaid_packs),
+                "outstanding_packs_equivalent":
+                    qty_str(outstanding_packs),
                 "paid": money(paid), "amount_paid": money(paid),
+                "paid_total": money(paid),
                 "owe": money(owe), "outstanding": money(owe),
+                "outstanding_amount": money(owe),
                 "amount_owed": money(bm["value"]),
                 "price": money(price),
                 "price_per_10kg_pack": money(price),
+                "snapshot_price": money(snapshot),
+                "price_snapshot": money(snapshot),
+                "conversion_price": money(snapshot),
+                "snapshot_price_exact": qty_str(snapshot),
                 "unpriced_packs": bm["unpriced"],
                 "price_unknown": bm["unpriced"] > 0,
             }
             totals["received"] += bm["received"]
             totals["sold"] += sold
             totals["still_hold"] += still
+            totals["unpaid_packs"] += unpaid_packs
+            totals["outstanding_packs"] += outstanding_packs or D0
             totals["paid"] += paid
             totals["owe"] += owe
             totals["returned_accepted"] += bm["returned_accepted"]
@@ -342,14 +408,22 @@ def warehouse_account_rows(month=None):
             "hold": qty_str(totals["still_hold"]),
             "held": qty_str(totals["still_hold"]),
             "packs_still_held": qty_str(totals["still_hold"]),
+            "packs_with_warehouse": qty_str(totals["still_hold"]),
+            "unpaid_packs": qty_str(totals["unpaid_packs"]),
+            "remaining_unpaid_packs": qty_str(totals["unpaid_packs"]),
+            "packs_remaining_unpaid": qty_str(totals["unpaid_packs"]),
+            "outstanding_packs_equivalent":
+                qty_str(totals["outstanding_packs"]),
             "returned": totals["returned_accepted"],
             "packs_returned": totals["returned_accepted"],
             "returned_accepted": totals["returned_accepted"],
             "returned_pending": totals["returned_pending"],
             "paid": money(totals["paid"]),
             "amount_paid": money(totals["paid"]),
+            "paid_total": money(totals["paid"]),
             "owe": money(totals["owe"]),
             "outstanding": money(totals["owe"]),
+            "outstanding_amount": money(totals["owe"]),
             "amount_owed": money(sum(
                 (dec(by_material[m]["amount_owed"], D0) for m in MATERIALS), D0)),
             "fully_paid": totals["owe"] == 0,
@@ -395,8 +469,13 @@ def warehouse_accounts(request, ep, user, role, params, data):
 
 
 def warehouse_results(request, ep, user, role, params, data):
-    """MD/GM record a warehouse result: returned packs (Pending to
-    Finished Goods) + money Full/Partial, like team results."""
+    """MD/GM record a warehouse result, money-first (2026-12-30f):
+    money paid + material + returned packs (optional, Pending to
+    Finished Goods) + Full/Partial + method. Packs sold are derived
+    as money / MD warehouse price snapshot (exact Decimal, part
+    packs allowed); money is capped at what is owed for the
+    material and returned packs at what is held after those packs.
+    The old packs_sold payload is still accepted (see below)."""
     if ep["method"] == "GET":
         Payment = _m("api_v1.WarehousePayment")
         qs = Payment.objects.all()
@@ -435,89 +514,143 @@ def warehouse_results(request, ep, user, role, params, data):
     fields = {}
     if material not in MATERIALS:
         fields["material"] = ["Choose maize or wheat."]
-    returned = _int_field(data, ("returned_packs", "returned", "returns"),
-                          "returned_packs", fields, default=0)
-    sold_in = _int_field(data, ("packs_sold", "sold_packs", "sold"),
-                         "packs_sold", fields, default=None) \
-        if any(data.get(k) not in (None, "")
-               for k in ("packs_sold", "sold_packs", "sold")) else None
-    ptype = str(data.get("payment_type") or data.get("type")
-                or "").strip().lower()
-    if ptype in ("part", "part_paid"):
-        ptype = "partial"
+    returned = _int_field(
+        data, ("returned_packs", "packs_returned", "returned", "returns"),
+        "returned_packs", fields, default=0)
+    # Old payload compatibility: packs_sold may still be sent. Money
+    # is authoritative now (2026-12-30f); a claimed packs figure is
+    # only a cap check, and only derives the money when no money was
+    # sent with Full. Part money for claimed packs stores the exact
+    # part packs the money covers, the rest stays unpaid/held.
+    sold_in = None
+    _sold_raw = next((data[k] for k in ("packs_sold", "sold_packs", "sold")
+                      if data.get(k) not in (None, "")), None)
+    if _sold_raw is not None:
+        sold_in = dec(_sold_raw)
+        if sold_in is None or sold_in < 0:
+            fields["packs_sold"] = ["Enter packs sold of zero or more."]
+            sold_in = None
+    ptype = str(data.get("payment_type") or data.get("payment_status")
+                or data.get("type") or "").strip().lower()
+    ptype = {"part": "partial", "part_paid": "partial",
+             "paid_in_full": "full", "complete": "full"}.get(ptype, ptype)
     if ptype not in ("full", "partial"):
         fields["payment_type"] = ["Choose Full or Partial."]
     method_pay = str(data.get("method") or data.get("payment_method")
-                     or "").strip().lower()
+                     or data.get("how_paid") or "").strip().lower()
+    method_pay = {"bank_transfer": "transfer"}.get(method_pay, method_pay)
     if method_pay and method_pay not in ("cash", "transfer"):
         fields["method"] = ["Choose cash or transfer."]
-    amount = dec(data.get("amount_paid", data.get("amount")))
+    _amount_raw = next((data[k] for k in (
+        "amount_paid", "money_paid", "paid_amount", "amount", "money")
+        if data.get(k) not in (None, "")), None)
+    amount = dec(_amount_raw) if _amount_raw is not None else None
+    if _amount_raw is not None and (amount is None or amount < 0):
+        fields["amount_paid"] = ["Enter the money paid, zero or more."]
     if fields:
         return err(422, "validation_failed", "Check the fields.", fields)
+    amount = amount.quantize(CENT, rounding=ROUND_HALF_UP) \
+        if amount is not None else None
     account = _account_for(wh.pk if wh else None, name)
     if account is None:
         return err(422, "validation_failed",
                    "That warehouse has no goods record.",
                    {"warehouse_id": ["No goods given to this warehouse."]})
     bm = account["by_material"][material]
-    price = dec(bm["price"])
+    price = dec(bm.get("snapshot_price_exact")) or dec(bm["price"])
     owe = dec(bm["owe"], D0)
     still = dec(bm["still_hold"], D0)
-    if returned > still:
+    eps = Decimal("0.000000001")
+    if Decimal(returned) > still + eps:
         return err(422, "validation_failed",
                    "Returned packs cannot be more than the warehouse "
                    "still holds.",
                    {"returned_packs": [
                        f"They still hold {qty_str(still)} {material} packs."]})
-    if sold_in is not None and Decimal(sold_in + returned) > still:
+    if sold_in is not None and sold_in + Decimal(returned) > still + eps:
         return err(422, "validation_failed",
                    "Packs sold plus packs returned cannot be more "
                    "than the warehouse still holds.",
                    {"packs_sold": [
                        f"They still hold {qty_str(still)} {material} packs."]})
-    if sold_in is not None and sold_in > 0 and not price:
-        return err(422, "validation_failed",
-                   "The MD has not set the warehouse price for "
-                   f"{material} yet.",
-                   {"packs_sold": ["Warehouse price is not set."]})
-    # Money due after the returned packs come back: full pays that
-    # whole remainder, partial pays part of it. Never double-count.
+    # Money due for this material after the returned packs come
+    # back at the snapshot price. Money is capped at this owed
+    # figure for the material; the other material is untouched.
     due = owe - (Decimal(returned) * price if price else D0)
     if due < 0:
         due = D0
-    if sold_in is not None:
-        # Full/Partial is about the packs sold in this result:
-        # Full pays packs_sold x price; Partial pays part of it and
-        # the shortfall stays owing. Unsold packs stay held.
-        due = Decimal(sold_in) * price if price else D0
+    due = due.quantize(CENT, rounding=ROUND_HALF_UP)
+    if amount is None:
+        if ptype == "full" and sold_in is not None:
+            if not price:
+                return err(422, "validation_failed",
+                           "The MD has not set the warehouse price for "
+                           f"{material} yet.",
+                           {"packs_sold": ["Warehouse price is not set."]})
+            amount = (sold_in * price).quantize(
+                CENT, rounding=ROUND_HALF_UP)
+        elif ptype == "full":
+            amount = due
+        elif returned and due == 0:
+            amount = D0
+        else:
+            return err(422, "validation_failed",
+                       "Enter the money paid.",
+                       {"amount_paid": ["Enter an amount above zero."]})
+    if amount > 0 and not price:
+        return err(422, "validation_failed",
+                   "The MD has not set the warehouse price for "
+                   f"{material} yet.",
+                   {"amount_paid": ["Warehouse price is not set."]})
+    sold_derived = packs_from_money(amount, price) if price else D0
+    # Returned packs are capped by what is held after the packs the
+    # money covers: sold-from-money + returned <= packs held.
+    if returned and Decimal(returned) > still - sold_derived + eps:
+        return err(422, "validation_failed",
+                   "Returned packs cannot be more than the packs "
+                   "left with the warehouse after the packs this "
+                   "money covers.",
+                   {"returned_packs": [
+                       f"They hold {qty_str(still)} {material} packs and "
+                       f"this money covers {qty_str(sold_derived)} packs."]})
+    if amount > due:
+        return err(422, "validation_failed",
+                   "Never accept more than is owed for this material.",
+                   {"amount_paid": [
+                       f"Amount owed for {material} is {money(due)}."]})
+    # Full = the whole amount owed for the material is paid (after
+    # returns), or, on the old payload, the claimed packs are paid
+    # in full. Partial = part of the amount owed; the shortfall
+    # stays outstanding with its packs still at the warehouse.
+    claimed_full = (sold_in is not None and price
+                    and amount == (sold_in * price).quantize(
+                        CENT, rounding=ROUND_HALF_UP))
     if ptype == "full":
-        if amount is not None and amount.quantize(CENT) != due.quantize(CENT):
+        if amount != due and not claimed_full:
             return err(422, "validation_failed", "This is partial, not full.",
                        {"payment_type": ["This is partial, not full."],
                         "amount_paid": [f"Full payment is {money(due)}."]})
-        amount = due
     else:
-        if amount is None or amount <= 0:
-            if returned and due == 0:
-                amount = D0
-            else:
-                return err(422, "validation_failed",
-                           "Enter the amount paid.",
-                           {"amount_paid": ["Enter an amount above zero."]})
-        if amount > due:
+        if amount <= 0 and not (returned and due == 0):
             return err(422, "validation_failed",
-                       "Never accept more than is owed.",
-                       {"amount_paid": [f"Amount owed is {money(due)}."]})
+                       "Enter the money paid.",
+                       {"amount_paid": ["Enter an amount above zero."]})
         if amount == due and due > 0:
             return err(422, "validation_failed", "This is full, not partial.",
                        {"payment_type": ["This is full, not partial."]})
-    if amount == 0 and returned == 0 and not sold_in:
+    if amount == 0 and returned == 0:
         return err(422, "nothing_owed",
                    "Record returned packs or money paid.",
                    {"amount_paid": ["Nothing was recorded."]})
     if not method_pay and amount > 0:
         return err(422, "validation_failed", "Choose cash or transfer.",
                    {"method": ["Choose cash or transfer."]})
+    # Legacy guard: recorded packs sold can never exceed the packs
+    # physically held less returns (old explicit-packs results).
+    _max_sold = still - Decimal(returned)
+    if sold_derived > _max_sold:
+        sold_derived = max(_max_sold, D0).quantize(
+            PACK_Q, rounding=ROUND_HALF_UP)
     pay_date = data.get("date") or date.today()
     if isinstance(pay_date, str):
         try:
@@ -529,22 +662,35 @@ def warehouse_results(request, ep, user, role, params, data):
     Return = _m("api_v1.WarehouseReturn")
     act = getattr(request, "_act_as", None)
     with transaction.atomic():
-        # Re-check inside the lock so two results cannot overpay.
+        # Re-check inside the transaction so two results cannot
+        # overpay the material or return packs no longer held.
         locked = _account_for(wh.pk if wh else None, name)
-        owe_now = dec(locked["by_material"][material]["owe"], D0)
-        due_now = owe_now - (Decimal(returned) * price if price else D0)
-        if amount > max(due_now, D0):
+        lbm = locked["by_material"][material]
+        owe_now = dec(lbm["owe"], D0)
+        price_now = dec(lbm.get("snapshot_price_exact")) or price
+        due_now = owe_now - (Decimal(returned) * price_now
+                             if price_now else D0)
+        if amount > max(due_now, D0).quantize(CENT, rounding=ROUND_HALF_UP):
             return err(422, "validation_failed",
-                       "Never accept more than is owed.",
-                       {"amount_paid": [f"Amount owed is {money(max(due_now, D0))}."]})
+                       "Never accept more than is owed for this material.",
+                       {"amount_paid": [
+                           f"Amount owed for {material} is "
+                           f"{money(max(due_now, D0))}."]})
+        if returned and Decimal(returned) > dec(lbm["still_hold"], D0) \
+                - sold_derived + eps:
+            return err(422, "validation_failed",
+                       "Returned packs cannot be more than the packs "
+                       "left with the warehouse.",
+                       {"returned_packs": [
+                           f"They still hold {lbm['still_hold']} "
+                           f"{material} packs."]})
         obj = Payment.objects.create(
             warehouse_name=account["warehouse_name"],
             warehouse_key=account["warehouse_key"],
             warehouse_ref_id=account["warehouse_id"],
             material=material, returned_packs=returned,
             unit_price=price,
-            sold_packs=(Decimal(sold_in) if sold_in is not None
-                        else (amount / price) if price else None),
+            sold_packs=sold_derived,
             amount=amount, payment_type=ptype, method=method_pay,
             date=pay_date, note=str(data.get("note") or ""),
             recorded_by_id=(act["actor_id"] if act else user.pk),
@@ -578,10 +724,15 @@ def warehouse_results(request, ep, user, role, params, data):
     out = _result_out(obj)
     out["account"] = _account_for(account["warehouse_id"],
                                   account["warehouse_name"])
+    _abm = (out["account"] or {}).get("by_material", {}).get(material, {})
+    out["remaining_unpaid_packs"] = _abm.get("remaining_unpaid_packs")
+    out["unpaid_packs"] = _abm.get("unpaid_packs")
+    out["outstanding"] = _abm.get("outstanding")
+    out["outstanding_amount"] = _abm.get("outstanding")
+    out["paid_total"] = _abm.get("paid_total")
     out["warehouse_return"] = _return_out(ret) if ret else None
     out["return_status"] = "pending" if ret else None
     return ok(out, 201)
-
 
 def _result_out(p):
     return {"id": p.pk, "warehouse_id": p.warehouse_ref_id,
@@ -590,8 +741,11 @@ def _result_out(p):
             "amount_paid": money(p.amount), "amount": money(p.amount),
             "payment_type": p.payment_type, "method": p.method,
             "unit_price": money(p.unit_price),
+            "snapshot_price": money(p.unit_price),
+            "price_snapshot": money(p.unit_price),
             "sold_packs": qty_str(p.sold_packs),
             "packs_sold": qty_str(p.sold_packs),
+            "packs_sold_derived": qty_str(p.sold_packs),
             "payment_method": p.method,
             "date": p.date.isoformat() if p.date else None,
             "note": p.note, "recorded_by_id": p.recorded_by_id,
@@ -1030,8 +1184,31 @@ def bran_payments(request, ep, user, role, params, data):
         return err(409, "invalid_transition",
                    "Confirm the collection before recording more money.")
     total = dec(coll.total_amount)
+    if total is None:
+        # No total recorded: the GM must enter it now (total or
+        # price per bag) so follow-up money is capped, never
+        # accepted against an unknown total.
+        entered_total = dec(data.get(
+            "total_amount", data.get("expected_total",
+                                     data.get("total"))))
+        entered_unit = dec(data.get(
+            "unit_price", data.get("price_per_bag")))
+        if entered_total is None and entered_unit is not None \
+                and coll.bags:
+            entered_total = entered_unit * coll.bags
+        if entered_total is None or entered_total <= 0:
+            return err(422, "validation_failed",
+                       "Enter the total for this bran sale first.",
+                       {"total_amount": [
+                           "Total not recorded. Enter the total "
+                           "or price per bag."]})
+        total = entered_total
     paid_so_far = dec(coll.amount_paid, D0) or D0
-    owing = (total - paid_so_far) if total is not None else None
+    if total < paid_so_far:
+        return err(422, "validation_failed",
+                   "Total is less than money already paid.",
+                   {"total_amount": ["Less than already paid."]})
+    owing = total - paid_so_far
     ptype = str(data.get("payment_type") or data.get("type")
                 or "").strip().lower()
     if ptype in ("part", "part_paid"):
@@ -1083,7 +1260,13 @@ def bran_payments(request, ep, user, role, params, data):
     with transaction.atomic():
         coll = Collection.objects.select_for_update().get(pk=coll.pk)
         paid_so_far = dec(coll.amount_paid, D0) or D0
-        if total is not None and paid_so_far + amount > total:
+        if coll.total_amount is None:
+            coll.total_amount = total
+            if coll.bags:
+                coll.unit_price = (total / coll.bags).quantize(CENT)
+        else:
+            total = dec(coll.total_amount)
+        if paid_so_far + amount > total:
             return err(422, "validation_failed",
                        "Never accept more than is owed.",
                        {"amount": [f"Amount owed is {money(total - paid_so_far)}."]})
@@ -1102,7 +1285,9 @@ def bran_payments(request, ep, user, role, params, data):
         if method_pay:
             coll.payment_method = method_pay
         coll.save(update_fields=["amount_paid", "payment_status",
-                                 "payment_method", "status", "updated_at"])
+                                 "payment_method", "status",
+                                 "total_amount", "unit_price",
+                                 "updated_at"])
         # Keep the bran sale money in step (bran revenue = received).
         if coll.bran_sale_id:
             BrandSale = _m("production.BrandSale")

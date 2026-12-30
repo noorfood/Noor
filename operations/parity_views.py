@@ -112,6 +112,7 @@ def bran_home(request):
                 request, {'path': '/api/v1/bran/collections/{id}/confirm/',
                           'method': 'POST'}, user, role,
                 {'amount_paid': request.POST.get('amount_paid'),
+                 'total_amount': request.POST.get('total_amount'),
                  'payment_status': request.POST.get('payment_status'),
                  'payment_method': request.POST.get('payment_method',
                                                     'cash')}, pk)

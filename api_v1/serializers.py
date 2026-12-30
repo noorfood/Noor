@@ -64,7 +64,13 @@ LABELS = {"pending": "Pending", "waiting": "Waiting",
           "resolve_conflict": "Resolve conflict",
           "signed_out": "Signed out", "ready": "Ready",
           "closed_with_shortage": "Closed with shortage",
-          "shortage_waiting_md": "Shortage: waiting for MD"}
+          "shortage_waiting_md": "Shortage: waiting for MD",
+          "rejected_waiting_sender": "Rejected: waiting for sender",
+          "against_waiting_md": "Against the return: waiting for MD",
+          "with_gm_reconcile": "With GM to reconcile",
+          "settled": "Settled",
+          "return_to_sender": "Returned to sender",
+          "receiver_keeps": "Receiver keeps"}
 
 
 def plain_label(value):
@@ -262,6 +268,15 @@ def serialize(obj, role=None, user=None):
     # ApiRecord payload is the resource body for generic kinds
     if obj.__class__.__name__ == "ApiRecord":
         merged = dict(obj.payload or {})
+        # Sarah final 2026-12-30: removed limit fields never surface,
+        # even from old rows. Limits keeps only aged_days +
+        # default_limit; a customer's own limit does not exist.
+        for _gone in ("md_approval_above", "cash_proof_above",
+                      "credit_limit"):
+            merged.pop(_gone, None)
+        if obj.kind == "credit-limits":
+            merged = {k: v for k, v in merged.items()
+                      if k in ("aged_days", "default_limit")}
         merged.update({k: out[k] for k in ("id", "kind", "reference", "status", "parent_id", "created_at")})
         merged["generic_record"] = True
         merged["record_type"] = obj.kind
@@ -372,7 +387,6 @@ def serialize(obj, role=None, user=None):
                        "shortage_waiting_md", "discrepancy",
                        "damaged_decision_needed",
                        "correction_requested",
-                       "expense_approval_needed",
                        "warehouse_waiting_verification",
                        "bran_confirm_needed"):
             _action = "Review"
@@ -381,6 +395,10 @@ def serialize(obj, role=None, user=None):
             _action = "Confirm"
         elif _kind in ("handover_returned", "money_returned"):
             _action = "Confirm return"
+        elif _kind == "return_disputed_md":
+            _action = "Send to GM to reconcile"
+        elif _kind == "return_dispute_referred_gm":
+            _action = "Settle"
         else:
             _action = _pl.get("action_label") or "View"
         out["action_label"] = _action
@@ -874,6 +892,13 @@ def serialize(obj, role=None, user=None):
         out["balance"] = format(
             decimal.Decimal(str(obj.total_amount or 0)) - _paid, "f")
     if _cls2 == "OperationalExpense":
+        # Complete on record: a legacy pending row reads Complete,
+        # never waiting for anyone.
+        if out.get("status") == "pending":
+            out["status"] = "approved"
+        if out.get("status") == "approved":
+            out["status_label"] = "Complete"
+            out["viewer_status"] = "complete"
         out["payment_method"] = getattr(obj, "tender", "") or None
         out["category"] = getattr(obj, "category", "") or ""
         out["paid_to"] = getattr(obj, "paid_to", "") or ""
@@ -1023,6 +1048,23 @@ def serialize(obj, role=None, user=None):
             out["previous_cost"] = out["last_cost_per_bag"]
         except Exception:
             out["last_cost_per_bag"] = None
+    # Reject/return dispute (Sarah 2026-12-30): stage, next actor,
+    # this viewer's exact actions and receipt lines on every record.
+    _dispute = None
+    _dres = {"ProductionTransfer": "production-handovers",
+             "FinishedHandover": "finished-handovers",
+             "SalesGoodsHandover": "sales-handovers",
+             "MoneyHandover": "money-handovers"}.get(
+                 obj.__class__.__name__)
+    if _dres:
+        try:
+            from .handover_ops import dispute_info as _dinfo
+            _dispute = _dinfo(_dres, obj, user=user, role=role)
+        except Exception:
+            _dispute = None
+        if _dispute:
+            out.update(_dispute)
+            out["dispute_stage_label"] = _dispute["dispute_stage_label"]
     # Pending reads differently per viewer: the sender sees Pending,
     # the person who must act sees Waiting.
     _sender_id = next((getattr(obj, a, None) for a in
@@ -1041,9 +1083,10 @@ def serialize(obj, role=None, user=None):
     _cls = obj.__class__.__name__
     if _cls == "DirectSalePayment":
         _st = "completed"  # even for a legacy pending_md/confirmed row
+    if _cls == "OperationalExpense" and _st == "pending":
+        _st = "approved"  # complete on record, even a legacy row
     # (class, status) -> role that must act and sees Waiting.
     _actor_role = {
-        ("OperationalExpense", "pending"): "md",
         ("WarehouseDelivery", "pending"): "gm",
         ("BranCollection", "pending_gm"): "gm",
         ("RecordCorrection", "pending"): "md",
@@ -1079,6 +1122,16 @@ def serialize(obj, role=None, user=None):
                                 if out["direction"] == "outgoing"
                                 else "returned")
         out["status_label"] = plain_label(out["viewer_status"])
+    elif _dispute and _dispute["dispute_stage"] in (
+            "rejected_waiting_sender", "against_waiting_md",
+            "with_gm_reconcile"):
+        out["viewer_status"] = (
+            "waiting" if _dispute["dispute_needs_action"]
+            else "pending")
+        out["status_label"] = _dispute["dispute_stage_label"]
+        out["needs_action"] = _dispute["dispute_needs_action"]
+        if _dispute["dispute_actions"]:
+            out["action_label"] = _dispute["dispute_actions"][0]["label"]
     elif _st == "shortage_waiting_md":
         out["viewer_status"] = "waiting" if role == "md" else "pending"
         out["status_label"] = "Shortage: waiting for MD"
@@ -1091,6 +1144,10 @@ def serialize(obj, role=None, user=None):
         out["viewer_status"] = "partial"
         out["status_label"] = ("Partial" if _cls == "MoneyHandover"
                                else "Part received")
+    elif _cls == "OperationalExpense" and _st == "approved":
+        out["viewer_status"] = "complete"
+        out["status_label"] = "Complete"
+        out["needs_action"] = False
     elif _st:
         out["viewer_status"] = _st
         out["status_label"] = plain_label(_st)

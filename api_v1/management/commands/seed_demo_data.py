@@ -21,7 +21,8 @@ DEMO_RECORDS = [
     ("suppliers", "SUP-DEMO-1", {"name": "Demo Supplier One", "phone": "08000000003"}),
     ("products", "PRD-DEMO-1", {"name": "10kg pack", "size": "10kg", "pieces": 10}),
     ("pack-sizes", "PCK-DEMO-1", {"size": "10kg"}),
-    ("credit-limits", "CRL-DEMO-1", {"default_limit": "500000.00"}),
+    ("credit-limits", "CRL-DEMO-1",
+     {"aged_days": 2, "default_limit": "500000.00"}),
 ]
 
 

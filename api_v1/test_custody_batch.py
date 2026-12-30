@@ -163,7 +163,8 @@ class CustodyBatchTests(TestCase):
             "raw1", f"/api/v1/bran/collections/{cid}/confirm/",
             {"amount_paid": "9000", "payment_status": "partial", "payment_method": "cash"}).status_code, 403)
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
-                      {"amount_paid": "9000", "payment_status": "partial", "payment_method": "cash"})
+                      {"amount_paid": "9000", "total_amount": "18000",
+                       "payment_status": "partial", "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
         self.assertEqual(data["status"], "confirmed")

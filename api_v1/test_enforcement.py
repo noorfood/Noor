@@ -6,11 +6,9 @@ from django.test import SimpleTestCase, TestCase
 from .enforcement import (
     ApiError,
     audit_override,
-    cash_proof_required,
     check_credit_limit,
     check_stock_reservation,
     check_version,
-    expense_receipt_required,
     validate_money_amount,
     validate_partial,
     validate_sender_receiver,
@@ -361,35 +359,13 @@ class MoneyAmountTests(SimpleTestCase, ApiErrorMixin):
         self.assertIn("cash_amount", err.fields)
 
 
-class ProofThresholdTests(SimpleTestCase, ApiErrorMixin):
-    def test_cash_boundary_exactly_100000(self):
-        self.assertTrue(cash_proof_required("100000", None))
-        self.assertTrue(cash_proof_required("99999.99", None))
-        self.assertTrue(cash_proof_required("100000.01", "att-1"))
-        err = self.assertApiError(422, "cash_proof_required", cash_proof_required,
-                                  "100000.01", None)
-        self.assertEqual(err.fields["threshold"], ["100000"])
-        self.assertApiError(422, "cash_proof_required", cash_proof_required,
-                            200000, "")
-        self.assertApiError(422, "cash_proof_required", cash_proof_required,
-                            200000, 0)
-
-    def test_expense_boundary_exactly_10000(self):
-        self.assertTrue(expense_receipt_required("10000", None))
-        self.assertTrue(expense_receipt_required("9999.99", None))
-        self.assertTrue(expense_receipt_required("10000.01", "receipt-9"))
-        err = self.assertApiError(422, "expense_receipt_required",
-                                  expense_receipt_required, "10000.01", None)
-        self.assertEqual(err.fields["threshold"], ["10000"])
-
-    def test_custom_threshold_and_amount_validation(self):
-        self.assertTrue(cash_proof_required(60000, None, threshold=Decimal("60000")))
-        self.assertApiError(422, "cash_proof_required", cash_proof_required,
-                            60001, None, threshold=60000)
-        # Amount itself is validated even when proof is present.
-        self.assertApiError(422, "amount_not_positive", cash_proof_required, 0, "att")
-        self.assertApiError(422, "amount_too_precise", expense_receipt_required,
-                            "10.001", "att")
+class ExpensePhotoGateRemovedTests(SimpleTestCase):
+    def test_no_expense_receipt_gate_exists(self):
+        # Sarah: a photo is optional evidence at any amount; the
+        # MD expense is complete on record. No gate helper remains.
+        from . import enforcement
+        self.assertFalse(hasattr(enforcement, "expense_receipt_required"))
+        self.assertFalse(hasattr(enforcement, "EXPENSE_RECEIPT_THRESHOLD"))
 
 
 class VersionTests(SimpleTestCase, ApiErrorMixin):

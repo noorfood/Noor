@@ -53,8 +53,6 @@ class MasterRecord(models.Model):
             raise ValidationError('Enter the name.')
         if self.phone and len(norm_phone(self.phone))<7:
             raise ValidationError('Enter a valid phone number, or leave it blank.')
-        if self.credit_limit is not None and Decimal(str(self.credit_limit))<0:
-            raise ValidationError('Credit limit cannot be negative.')
     def save(self,*a,**k):
         self.name=(self.name or '').strip()
         self.phone=(self.phone or '').strip()

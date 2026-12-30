@@ -9,10 +9,10 @@
 </div></div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STORE</span><h2>Store balances</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags</span></div><span class="metric-value">{{ balance_maize }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags</span></div><span class="metric-value">{{ balance_wheat }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Received in period</span></div><span class="metric-value">{{ p_rec_m|add:p_rec_w }}</span><span class="metric-label">Bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Issued in period</span></div><span class="metric-value">{{ p_iss_m|add:p_iss_w }}</span><span class="metric-label">Bags</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize raw bags</span></div><span class="metric-value">{{ balance_maize }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat raw bags</span></div><span class="metric-value">{{ balance_wheat }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">All bags received in period</span></div><span class="metric-value">{{ p_rec_m|add:p_rec_w }}</span><span class="metric-label">Bags</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">All bags issued in period</span></div><span class="metric-value">{{ p_iss_m|add:p_iss_w }}</span><span class="metric-label">Bags</span></div>
 {% if current_user.role == 'md' %}
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Costs waiting for approval</span></div><span class="metric-value">{{ pending_costs }}</span></div>
 {% endif %}

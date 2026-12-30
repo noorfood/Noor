@@ -1,0 +1,21 @@
+{% if dispute %}<section class="panel form-panel action-panel"><div class="form-heading"><h2>{{ dispute.dispute_stage_label }}</h2></div>
+<div class="handover-details"><dl>
+{% if dispute.dispute_qty %}<div><dt>Quantity in dispute</dt><dd>{{ dispute.dispute_qty }}</dd></div>{% endif %}
+{% for line in dispute.dispute_receipt_lines %}<div><dt>{{ line.label }}</dt><dd>{{ line.value }}</dd></div>{% endfor %}
+</dl></div>
+{% for act in dispute.dispute_actions %}
+{% if act.action == 'confirm-return' %}<form method="post" novalidate>{% csrf_token %}<input type="hidden" name="action" value="dispute_confirm">
+<div class="field"><label for="dispute-qty">Quantity returned</label><input type="text" id="dispute-qty" name="quantity" value="{{ dispute.dispute_qty }}"></div>
+<div class="form-actions"><button class="button button-primary" type="submit">Confirm return</button></div></form>
+{% elif act.action == 'against-return' %}<form method="post" novalidate>{% csrf_token %}<input type="hidden" name="action" value="dispute_against">
+<div class="field"><label for="dispute-against-note">Why are you against the return? <span class="optional">Optional</span></label><textarea id="dispute-against-note" name="note" rows="3"></textarea></div>
+<div class="form-actions"><button class="button button-secondary" type="submit">Against the return</button></div></form>
+{% elif act.action == 'send-to-gm' %}<form method="post" novalidate>{% csrf_token %}<input type="hidden" name="action" value="dispute_refer">
+<div class="field"><label for="dispute-refer-note">Note for the General Manager <span class="optional">Optional</span></label><textarea id="dispute-refer-note" name="note" rows="3"></textarea></div>
+<div class="form-actions"><button class="button button-primary" type="submit">Send to GM to reconcile</button></div></form>
+{% elif act.action == 'settle' %}<form method="post" novalidate>{% csrf_token %}<input type="hidden" name="action" value="dispute_settle">
+<div class="field"><label for="dispute-outcome">Settle outcome</label><select id="dispute-outcome" name="outcome" required><option value="">Select</option><option value="return_to_sender">Returned to sender</option><option value="receiver_keeps">Receiver keeps</option></select></div>
+<div class="field"><label for="dispute-settle-note">Settle note</label><textarea id="dispute-settle-note" name="note" rows="3" required></textarea></div>
+<div class="form-actions"><button class="button button-primary" type="submit">Settle</button></div></form>
+{% endif %}{% endfor %}
+</section>{% endif %}

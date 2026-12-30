@@ -35,6 +35,10 @@ class User(models.Model):
 
     username = models.CharField(max_length=150, unique=True)
     full_name = models.CharField(max_length=200)
+    # Phone staff can call (2026-12-30f): the MD sets his own number
+    # in Control and staff see it as md_phone / Call MD. Blank = not
+    # set yet; never invent a number.
+    phone = models.CharField(max_length=40, blank=True, default='')
     role = models.CharField(max_length=30, choices=ROLE_CHOICES)
 
     store_type = models.CharField(

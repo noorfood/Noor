@@ -6,7 +6,7 @@ from accounts.mixins import forbidden_response
 from django.shortcuts import get_object_or_404, redirect, render
 from audit.utils import log_action
 from bag_stock.models import SalesManagerStock
-from operations.views import access
+from operations.views import access, dispute_context, handle_dispute_post
 from .forms import SaleForm, CustomerPaymentForm
 from .models import ReportedSale, ReportedCustomerPayment
 from .services import record_sale, record_customer_payment
@@ -109,8 +109,10 @@ def money_detail(request,pk):
     if user.role!='md':items=items.filter(Q(sender=user)|Q(recipient=user))
     item=get_object_or_404(items,pk=pk)
     expected='manager' if item.route=='sales_to_gm' else 'md'
-    can_decide=item.status in ('pending','review') and item.recipient_id==user.pk and user.role==expected
+    can_decide=item.status in ('pending','review') and not item.dispute_stage and item.recipient_id==user.pk and user.role==expected
     can_allocate=user.role=='sales_manager' and item.sender_id==user.pk and item.route=='sales_to_gm'
+    if handle_dispute_post(request, 'money-handovers', item):
+        return redirect('commerce:money_detail', pk=pk)
     action=request.POST.get('action') if request.method=='POST' else ''
     if request.method=='POST' and ((action=='allocate' and not can_allocate) or (action!='allocate' and not can_decide)):return forbidden_response(request)
     is_allocation=request.method=='POST' and action=='allocate'
@@ -156,7 +158,8 @@ def money_detail(request,pk):
     allocations=item.payment_allocations.select_related('payment','payment__sale','recorded_by').annotate(corrected=Exists(MoneyCorrectionRequest.objects.filter(allocation_id=OuterRef('pk'),status='approved')),correction_pending=Exists(MoneyCorrectionRequest.objects.filter(allocation_id=OuterRef('pk'),status='pending')))
     received=sum((r.amount for r in receipts if not r.corrected),Decimal('0'))
     can_request=user.pk in (item.sender_id,item.recipient_id)
-    return render(request,'commerce/money_detail.html',{'current_user':user,'item':item,'form':form,'receipt_form':receipt_form,'receipts':receipts,'received':received,'remaining':item.amount-received,'can_decide':can_decide,'can_allocate':can_allocate,'allocation_form':allocation_form,'allocations':allocations,'can_request':can_request,'corrections':item.corrections.select_related('requested_by','decided_by','receipt','allocation'),'events':item.events.select_related('actor')})
+    return render(request,'commerce/money_detail.html',{'current_user':user,'item':item,'form':form,'receipt_form':receipt_form,'receipts':receipts,'received':received,'remaining':item.amount-received,'can_decide':can_decide,'can_allocate':can_allocate,'allocation_form':allocation_form,'allocations':allocations,'can_request':can_request,'corrections':item.corrections.select_related('requested_by','decided_by','receipt','allocation'),'events':item.events.select_related('actor'),
+        **dispute_context(user, 'money-handovers', item)})
 
 
 @access('sales_manager','manager','md')

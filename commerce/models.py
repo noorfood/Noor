@@ -100,6 +100,26 @@ class MoneyHandover(models.Model):
     source=models.CharField(max_length=24,blank=True,default='',choices=[('',''),('direct_sales','Direct sales'),('sales_manager_money','Sales manager money'),('bran_money','Bran money')])
     version=models.PositiveIntegerField(default=1)
     edit_history=models.JSONField(default=list,blank=True)
+    # Reject/return dispute (Sarah 2026-12-30): stage on top of the
+    # frozen disputed/review status; see api_v1.handover_ops.
+    dispute_stage=models.CharField(max_length=32,blank=True,default='',db_index=True)
+    dispute_qty=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
+    dispute_rejected_by_id=models.IntegerField(null=True,blank=True)
+    dispute_rejected_by_name=models.CharField(max_length=200,blank=True)
+    dispute_rejected_at=models.DateTimeField(null=True,blank=True)
+    dispute_against_by_id=models.IntegerField(null=True,blank=True)
+    dispute_against_by_name=models.CharField(max_length=200,blank=True)
+    dispute_against_at=models.DateTimeField(null=True,blank=True)
+    dispute_against_note=models.CharField(max_length=500,blank=True)
+    dispute_referred_by_id=models.IntegerField(null=True,blank=True)
+    dispute_referred_by_name=models.CharField(max_length=200,blank=True)
+    dispute_referred_at=models.DateTimeField(null=True,blank=True)
+    dispute_referral_note=models.CharField(max_length=500,blank=True)
+    dispute_settle_outcome=models.CharField(max_length=24,blank=True,default='')
+    dispute_settle_note=models.CharField(max_length=500,blank=True)
+    dispute_settled_by_id=models.IntegerField(null=True,blank=True)
+    dispute_settled_by_name=models.CharField(max_length=200,blank=True)
+    dispute_settled_at=models.DateTimeField(null=True,blank=True)
     class Meta:
         ordering=['-created_at','-id']
         constraints=[
@@ -143,7 +163,7 @@ class MoneyHandover(models.Model):
         self.confirmation_flag='exact' if self.variance_amount==0 else 'shortfall' if self.variance_amount<0 else 'over'
         return self.confirmation_flag
     def save(self,*args,**kwargs):
-        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag','return_confirmed_qty','return_confirmed_by','return_confirmed_at','version','edit_history','source','amount'}):raise ValueError('Handover details cannot be edited.')
+        if self.pk and (not kwargs.get('update_fields') or not set(kwargs['update_fields']) <= {'status','reason','decided_at','decided_by','expected_amount','variance_amount','confirmation_flag','return_confirmed_qty','return_confirmed_by','return_confirmed_at','version','edit_history','source','amount','dispute_stage','dispute_qty','dispute_rejected_by_id','dispute_rejected_by_name','dispute_rejected_at','dispute_against_by_id','dispute_against_by_name','dispute_against_at','dispute_against_note','dispute_referred_by_id','dispute_referred_by_name','dispute_referred_at','dispute_referral_note','dispute_settle_outcome','dispute_settle_note','dispute_settled_by_id','dispute_settled_by_name','dispute_settled_at'}):raise ValueError('Handover details cannot be edited.')
         if not self.pk and self.route=='sales_to_gm' and self.expected_amount is None:
             from decimal import Decimal
             self.expected_amount=self.expected_outstanding_before().quantize(Decimal('0.01'))

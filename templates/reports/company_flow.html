@@ -2,6 +2,7 @@
 {% block title %}Company Flow — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Company Flow{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">COMPANY FLOW</div><h1>Company flow</h1></div></div>
+<div class="notice">Balances on this page are the current stock and money in hand. Period in/out figures are old-record activity for the chosen dates and are not balances.</div>
 <section class="panel form-panel"><div class="form-heading"><h2>Filter</h2></div>
 <form method="get" id="dateFilterForm"><input type="hidden" name="range" value="{{ active_range }}">
 {% include 'partials/date_toggles.html' with active_range=active_range %}

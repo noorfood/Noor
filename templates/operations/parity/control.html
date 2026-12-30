@@ -12,10 +12,18 @@
 <a href="{% url 'operations:records_history' %}"><span>Records History — export CSV</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'audit:log' %}"><span>Audit log</span><span aria-hidden="true">→</span></a>
 </div></section>
+<section class="panel form-panel"><div class="form-heading"><h2>Your phone number — Call MD</h2></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="md_phone">
+<p class="panel-intro">Staff tap Call MD in Help to phone this number.{% if not md_phone_set %} You have not set it yet.{% endif %}</p>
+{% if error and error_action == 'md_phone' %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
+<div class="form-grid">
+<div class="field"><label for="md_phone">MD phone number</label><input id="md_phone" name="md_phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="0803 123 4567" value="{{ md_phone }}"></div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Save phone number</button></div></form></section>
 <section class="panel form-panel"><div class="form-heading"><h2>Factory reset</h2></div>
 <form method="post">{% csrf_token %}
 <p class="panel-intro">This wipes every record and starts the factory fresh. Only the Managing Director account remains. Type <strong>RESET</strong> and enter your password.</p>
-{% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
+{% if error and error_action != 'md_phone' %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <div class="form-grid">
 <div class="field"><label for="confirm">Type RESET</label><input id="confirm" name="confirm" type="text" autocomplete="off" required></div>
 <div class="field"><label for="password">Your password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>

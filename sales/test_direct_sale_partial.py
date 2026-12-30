@@ -35,11 +35,11 @@ class DirectSalePartialTests(TestCase):
             channel='company', material_type='maize', product_size='10kg',
             price_per_unit=Decimal('8000'), effective_from=timezone.localdate(),
             created_by=self.md)
-        # GM holds 10 sacks of maize (accepted company issuance).
-        FinishedGoodsIssuance.objects.create(
-            date=timezone.localdate(), material_type='maize', product_size='10kg',
-            qty_issued=10, channel='company', buyer_name='GM hand',
-            approver=self.gm, issued_by=self.fg, status='accepted')
+        # GM holds 10 maize packs (canonical custody stock, the same
+        # stock a direct sale is checked against).
+        from bag_stock.models import SalesManagerStock
+        SalesManagerStock.objects.create(
+            officer=self.gm, material='maize', pack_size_kg=10, packs=10)
         self.client_gm = Client()
         login(self.client_gm, 'gm')
         self.client_md = Client()

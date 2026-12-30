@@ -18,6 +18,7 @@
 </select></div>
 </div><div class="form-actions"><button type="submit" class="button button-primary">Apply filters</button><a href="?" class="button button-secondary">Reset</a></div></form></section>
 <div class="metric-grid">
+<div class="notice">Totals count team results (corrected ones excluded), the Sales Manager's own reported sales, direct sales and warehouse money recorded on results. Old sales records at the bottom are shown for history only and are not counted in these totals.</div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Total value</span></div><span class="metric-value">₦{{ total_value|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Commission</span></div><span class="metric-value">₦{{ total_commission|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Net due</span></div><span class="metric-value">₦{{ total_net|floatformat:0 }}</span></div>
@@ -48,13 +49,31 @@
 <tr><td colspan="6" class="empty-state">No direct sales match the current filter.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
-<section class="panel"><div class="panel-header"><div><span class="panel-kicker">ARCHIVE SALES</span><h2>Sales records</h2></div></div><div class="table-scroll"><table>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">REPORTED SALES</span><h2>Sales Manager's own sales</h2></div></div><div class="table-scroll"><table>
+<thead><tr><th>Customer / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Total value (₦)</th><th class="number">Commission (₦)</th></tr></thead>
+<tbody>
+{% for r in reported_sales %}
+<tr><td class="cell-main"><strong>{{ r.buyer|default:"Customer" }}</strong><span>{{ r.date }} · By {{ r.recorded_by.full_name }}</span></td><td><span class="status-pill">{{ r.material|title }}</span></td><td class="number">{{ r.packs }}</td><td class="number">{{ r.total|floatformat:0 }}</td><td class="number">{{ r.commission_amount|floatformat:0 }}</td></tr>
+{% empty %}
+<tr><td colspan="5" class="empty-state">No reported sales match the current filter.</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">WAREHOUSE SALES</span><h2>Warehouse results recorded</h2></div></div><div class="table-scroll"><table>
+<thead><tr><th>Warehouse / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Money recorded (₦)</th></tr></thead>
+<tbody>
+{% for r in warehouse_results %}
+<tr><td class="cell-main"><strong>{{ r.warehouse_name }}</strong><span>{{ r.date }}</span></td><td><span class="status-pill">{{ r.material|title|default:"—" }}</span></td><td class="number">{{ r.sold_packs|default:"—" }}</td><td class="number">{{ r.amount|floatformat:0 }}</td></tr>
+{% empty %}
+<tr><td colspan="4" class="empty-state">No warehouse results match the current filter.</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">OLD RECORDS — NOT COUNTED IN TOTALS</span><h2>Old sales records</h2></div></div><div class="table-scroll"><table>
 <thead><tr><th>Person / Date</th><th>Material / Size</th><th class="number">Quantity</th><th class="number">Net payable (₦)</th><th class="number">Paid (₦)</th><th class="number">Outstanding (₦)</th><th>Status</th></tr></thead>
 <tbody>
 {% for r in sales %}
 <tr><td class="cell-main"><strong>{{ r.display_person }}</strong><span>{{ r.date }}</span></td><td><span class="status-pill">{{ r.get_material_type_display }}</span> {% if r.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</td><td class="number">{{ r.qty_sold }}</td><td class="number">{{ r.net_payable|floatformat:0 }}</td><td class="number">{{ r.total_paid|floatformat:0 }}</td><td class="number">{{ r.amount_outstanding|floatformat:0 }}</td><td><span class="status-pill">{% if r.status == 'pending' %}Goods not yet given{% elif r.status == 'issued' %}Goods given{% elif r.status == 'paid' %}Fully paid{% elif r.status == 'partial' %}Part paid{% else %}{{ r.get_status_display }}{% endif %}</span></td></tr>
 {% empty %}
-<tr><td colspan="7" class="empty-state">No sales records match the current filter.</td></tr>
+<tr><td colspan="7" class="empty-state">No old sales records match the current filter.</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endblock %}

@@ -61,11 +61,9 @@ def get_inventory_valuation(material_type):
     dirty_cost = metrics['avg_dirty_cost']
     clean_cost = metrics['clean_unit_cost']
     
-    # Raw Store (Dirty)
-    from procurement.models import RawMaterialReceipt, RawMaterialIssuance
-    raw_in = RawMaterialReceipt.objects.filter(material_type=material_type).aggregate(t=Sum('num_bags'))['t'] or 0
-    raw_out = RawMaterialIssuance.objects.filter(material_type=material_type).aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    raw_bal = max(0, raw_in - raw_out)
+    # Raw Store (Dirty): current custody balance, not old sums.
+    from procurement.views import _get_raw_store_balance
+    raw_bal = _get_raw_store_balance(material_type)
     raw_value = raw_bal * dirty_cost if dirty_cost is not None else None
     
     # Clean Store

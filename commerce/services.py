@@ -171,6 +171,7 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
     h=MoneyHandover.objects.select_for_update().get(pk=handover_id)
     actor=_money_recipient(h,actor)
     if h.status not in ('pending','review'):raise ValidationError('This handover is no longer open.')
+    if getattr(h,'dispute_stage','') in ('rejected_waiting_sender','against_waiting_md','with_gm_reconcile'):raise ValidationError('This money was rejected and is waiting: Confirm return, Against the return, then GM Settle.')
     if not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid note.')
     amount=money(amount,MAX_TOTAL)
     remaining=h.amount-_received_total(h)
@@ -208,6 +209,18 @@ def decide_money_handover(*,handover_id,actor,decision,reason=''):
     h=MoneyHandover.objects.select_for_update().get(pk=handover_id)
     actor=_money_recipient(h,actor)
     if decision not in ('confirmed','review'):raise ValidationError('Select a valid action.')
+    if decision=='review':
+        # Sarah 2026-12-30: rejecting money goes back to the sender.
+        from api_v1.handover_ops import reject_handover
+        from api_v1 import enforcement as _E
+        from api_v1.auth import role_of as _role_of
+        try:
+            return reject_handover('money-handovers', h.pk,
+                                   {'reason': reason}, actor,
+                                   _role_of(actor))
+        except _E.ApiError as e:
+            raise ValidationError(e.message)
+    if getattr(h,'dispute_stage','') in ('rejected_waiting_sender','against_waiting_md','with_gm_reconcile'):raise ValidationError('This money was rejected and is waiting: Confirm return, Against the return, then GM Settle.')
     if h.status not in ('pending','review') or (h.status=='review' and decision!='confirmed'):raise ValidationError('This action is no longer available.')
     if not isinstance(reason,str) or len(reason.strip())>500 or ((decision=='review' or h.status=='review') and not reason.strip()):raise ValidationError('Enter a reason for review or resolution.')
     if decision=='confirmed':

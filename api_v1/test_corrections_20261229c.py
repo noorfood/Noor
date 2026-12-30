@@ -578,8 +578,11 @@ class AppContractTests(Base):
                    "payment_status": "partial"})
         r = self.get("md1", "/api/v1/dashboards/md/")
         owed = r.json()["data"]["figures"]["owed_to_company"]
+        # 2026-12-30g one definition.
         self.assertEqual(
-            D(owed["with_sales_managers"]) + D(owed["with_customers"]),
+            D(owed["with_sales_managers"]) + D(owed["direct_owing"]),
             D(owed["owed_total"]))
+        self.assertEqual(D(owed["owed_total"]),
+                         D(owed["owed_to_company_total"]))
         self.assertEqual(D(owed["with_customers"]),
                          D(owed["direct_customer_owed"]))

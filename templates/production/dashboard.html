@@ -25,10 +25,10 @@
 {% if current_user.is_production_officer %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">FLOOR</span><h2>Floor balances</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags</span></div><span class="metric-value">{{ balance_maize|default:0 }}</span><span class="metric-label">Bags in hand</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize flour</span></div><span class="metric-value">{{ powder_maize|floatformat:1 }} kg</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags</span></div><span class="metric-value">{{ balance_wheat|default:0 }}</span><span class="metric-label">Bags in hand</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat flour</span></div><span class="metric-value">{{ powder_wheat|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags in hand</span></div><span class="metric-value">{{ balance_maize|default:0 }}</span><span class="metric-label">Clean bags</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize milled flour</span></div><span class="metric-value">{{ powder_maize|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags in hand</span></div><span class="metric-value">{{ balance_wheat|default:0 }}</span><span class="metric-label">Clean bags</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat milled flour</span></div><span class="metric-value">{{ powder_wheat|floatformat:1 }} kg</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PACKS</span><h2>Packs in hand and in transit</h2></div></div>
 <div class="metric-grid">
@@ -39,14 +39,14 @@
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PERIOD</span><h2>Period performance</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Bags milled</span></div><span class="metric-value">{{ period_milled_bags }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Packs packaged</span></div><span class="metric-value">{{ period_packaged_sacks }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">All bags milled</span></div><span class="metric-value">{{ period_milled_bags }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">All packs packaged</span></div><span class="metric-value">{{ period_packaged_sacks }}</span></div>
 </div></section>
 {% endif %}
 {% if all_user_stats %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TEAM</span><h2>Production team</h2></div></div>
 <div class="table-scroll"><table>
-<thead><tr><th>Production officer</th><th class="number">Maize bags</th><th class="number">Wheat bags</th><th class="number">Milled in period</th><th class="number">Packaged in period</th><th class="number">Packs in hand</th><th class="number">Packs in transit</th><th class="number">Maize flour kg</th><th class="number">Wheat flour kg</th></tr></thead>
+<thead><tr><th>Production officer</th><th class="number">Maize bags</th><th class="number">Wheat bags</th><th class="number">Milled in period</th><th class="number">Packaged in period</th><th class="number">All packs in hand</th><th class="number">All packs in transit</th><th class="number">Maize flour kg</th><th class="number">Wheat flour kg</th></tr></thead>
 <tbody>
 {% for stat in all_user_stats %}
 <tr>

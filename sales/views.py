@@ -72,121 +72,56 @@ def get_gm_direct_money_outstanding(user):
 
 
 def get_sm_goods_holding(sales_manager, material_type=None):
-    """
-    Physical sacks held by the Sales Manager (In Hand).
-    = Accepted collections - Total distributed to team.
-    """
-    qs = SalesManagerCollection.objects.filter(
-        sales_manager=sales_manager, status='accepted'
-    )
+    """Packs in this person's hands: the one custody balance
+    (SalesManagerStock, as custody/stock_by_location show it).
+    Team packs already handed to the team are Pending there, not
+    part of this Available holding. The old accepted-collections
+    minus distributions sum is an old-records figure only."""
+    from bag_stock.models import SalesManagerStock
+    qs = SalesManagerStock.objects.filter(officer=sales_manager)
     if material_type:
-        qs = qs.filter(material_type=material_type)
-    total_collected = qs.aggregate(t=Sum('qty_sacks'))['t'] or 0
-
-    # Subtract all distributions recorded by this SM
-    dist_qs = SalesDistributionRecord.objects.filter(
-        recorded_by=sales_manager
-    )
-    if material_type:
-        dist_qs = dist_qs.filter(material_type=material_type)
-    total_distributed = dist_qs.aggregate(t=Sum('qty_given'))['t'] or 0
-
-    # Add back all returned goods
-    ret_qs = SalesResult.objects.filter(
-        recorded_by=sales_manager, is_corrected=False
-    )
-    if material_type:
-        ret_qs = ret_qs.filter(material_type=material_type)
-    total_returned_sacks = ret_qs.aggregate(t=Sum('qty_returned'))['t'] or 0
-    total_returned_pieces = ret_qs.aggregate(t=Sum('qty_pieces_returned'))['t'] or 0
-    total_returned = total_returned_sacks + (total_returned_pieces / 10.0)
-
-    return max(0, float(total_collected) - float(total_distributed) + float(total_returned))
+        qs = qs.filter(material=material_type)
+    return qs.aggregate(t=Sum('packs'))['t'] or 0
 
 
 def get_company_goods_holding(user, material_type, size='10kg'):
-    """
-    Physical sacks held by a specific manager (GM or MD) for Company Direct sales.
-    = Accepted Company Issuances (where approver=user) - Company Sales by this user - Sacks opened for retail by this user.
-    """
-    total_issued = FinishedGoodsIssuance.objects.filter(
-        channel='company', status='accepted',
-        material_type=material_type, product_size=size,
-        approver=user
-    ).aggregate(t=Sum('qty_issued'))['t'] or 0
-
-    total_sold = SalesRecord.objects.filter(
-        channel='company', material_type=material_type, product_size=size,
-        recorded_by=user
-    ).aggregate(t=Sum('qty_sold'))['t'] or 0
-
-    total_direct_sold = DirectSalePayment.objects.filter(
-        material_type=material_type, product_size=size,
-        status__in=['completed', 'pending_md', 'confirmed'],
-        recorded_by=user
-    ).aggregate(t=Sum('qty_sold'))['t'] or 0
-
-    total_sold += total_direct_sold
-
-    # Also subtract sacks that were "opened" to replenish the 1kg retail piece ledger
-    total_opened_pieces = CompanyRetailLedger.objects.filter(
-        material_type=material_type, action='open_sack',
-        recorded_by=user
-    ).aggregate(t=Sum('pieces_changed'))['t'] or 0
-    total_opened_sacks = total_opened_pieces / 10 if total_opened_pieces > 0 else 0
-
-    return max(0, total_issued - total_sold - total_opened_sacks)
+    """Company packs in this manager's hands: the one custody
+    balance (SalesManagerStock for that person — the same stock a
+    GM direct sale debits)."""
+    from decimal import Decimal, InvalidOperation
+    from bag_stock.models import SalesManagerStock
+    try:
+        size_kg = Decimal(str(size).replace('kg', ''))
+    except InvalidOperation:
+        return 0
+    return SalesManagerStock.objects.filter(
+        officer=user, material=material_type,
+        pack_size_kg=size_kg).aggregate(t=Sum('packs'))['t'] or 0
 
 
 def get_gm_goods_holding(material_type, size='10kg'):
-    """
-    Legacy wrapper: Total company channel holding across ALL managers.
-    Used by reports that show aggregate company holdings.
-    """
-    total_issued = FinishedGoodsIssuance.objects.filter(
-        channel='company', status='accepted',
-        material_type=material_type, product_size=size
-    ).aggregate(t=Sum('qty_issued'))['t'] or 0
-
-    total_sold = SalesRecord.objects.filter(
-        channel='company', material_type=material_type, product_size=size
-    ).aggregate(t=Sum('qty_sold'))['t'] or 0
-
-    total_direct_sold = DirectSalePayment.objects.filter(
-        material_type=material_type, product_size=size,
-        status__in=['completed', 'pending_md', 'confirmed']
-    ).aggregate(t=Sum('qty_sold'))['t'] or 0
-
-    total_sold += total_direct_sold
-
-    total_opened_pieces = CompanyRetailLedger.objects.filter(
-        material_type=material_type, action='open_sack'
-    ).aggregate(t=Sum('pieces_changed'))['t'] or 0
-    total_opened_sacks = total_opened_pieces / 10 if total_opened_pieces > 0 else 0
-
-    return max(0, total_issued - total_sold - total_opened_sacks)
+    """Company packs in the GM's hands (all active managers):
+    SalesManagerStock for manager-role holders, the custody truth."""
+    from decimal import Decimal, InvalidOperation
+    from bag_stock.models import SalesManagerStock
+    try:
+        size_kg = Decimal(str(size).replace('kg', ''))
+    except InvalidOperation:
+        return 0
+    return SalesManagerStock.objects.filter(
+        officer__role='manager', officer__status='active',
+        material=material_type, pack_size_kg=size_kg).aggregate(
+        t=Sum('packs'))['t'] or 0
 
 
 def get_sm_money_outstanding(sales_manager):
-    """
-    Total money outstanding for the Sales Manager.
-    = Total value of accepted collections - Total confirmed payments.
-    """
-    total_value = SalesManagerCollection.objects.filter(
-        sales_manager=sales_manager, status='accepted'
-    ).aggregate(t=Sum('total_value'))['t'] or 0
-
-    total_paid = SalesManagerPayment.objects.filter(
-        sales_manager=sales_manager, status='confirmed'
-    ).aggregate(
-        t=Sum('amount_cash') + Sum('amount_transfer')
-    )['t'] or 0
-
-    total_commission = SalesResult.objects.filter(
-        recorded_by=sales_manager, is_corrected=False
-    ).aggregate(t=Sum('commission_amount'))['t'] or 0
-
-    return max(0.0, float(total_value) - float(total_paid) - float(total_commission))
+    """Company money this Sales Manager holds and still has to send:
+    the one custody figure (money_in_hand — expected company money
+    from his own reported sales and team results, less what the GM
+    has accepted from him). Goods merely collected are not money
+    owed; the old collection-value-minus-payments sum said they were."""
+    from api_v1.custody import money_in_hand
+    return float(money_in_hand(sales_manager, 'sales_manager'))
 
 
 def get_sm_money_received(sales_manager):
@@ -1374,20 +1309,15 @@ def list_salespersons_view(request):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_bran_balance(material_type=None):
-    """Bran sacks on hand = bran received from milling minus bran sold.
-    Bran produced was never recorded, so this is receipts minus sales
-    only — nothing is derived or invented. A negative figure means
-    bran was sold before receipts were recorded."""
-    from django.db.models import Sum
-    from production.models import BrandSale, BranReceipt
-    receipts = BranReceipt.objects.all()
-    sales = BrandSale.objects.all()
+    """Bran bags on hand: the single bran_balance used everywhere
+    (custody/app/website) — receipts minus confirmed bran sales,
+    plus MD opening bran, minus shortage-closed bran. With no
+    material, the maize+wheat total."""
+    from api_v1.custody import bran_balance
+    balances = bran_balance(material_type)
     if material_type:
-        receipts = receipts.filter(material_type=material_type)
-        sales = sales.filter(material_type=material_type)
-    received = receipts.aggregate(t=Sum('qty_sacks'))['t'] or 0
-    sold = sales.aggregate(t=Sum('qty_sacks'))['t'] or 0
-    return received - sold
+        return balances.get(material_type, 0)
+    return sum(balances.values())
 
 
 @role_required('store_officer', md_read='Procurement Officer')
@@ -1860,7 +1790,7 @@ def record_gm_remittance(request):
 
             # Calculate cash available: outstanding minus any pending (unconfirmed) remittances
             gm_pending = float(GMRemittance.objects.filter(
-                recorded_by=user, status='completed'
+                recorded_by=user, status='pending_md'
             ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
             cash_available = max(0.0, outstanding - gm_pending)
 
@@ -1879,7 +1809,8 @@ def record_gm_remittance(request):
                     amount_cash=cash,
                     amount_transfer=transfer,
                     recorded_by=user,
-                    notes=notes
+                    notes=notes,
+                    status='pending_md',
                 )
                 log_action(request, user, 'sales', 'RECORD_GM_REMITTANCE',
                            f'GM recorded remittance of ₦{total:,.0f} pending MD receipt.',
@@ -1896,7 +1827,7 @@ def record_gm_remittance(request):
 
     # Calculate pending and available for display
     gm_pending_display = float(GMRemittance.objects.filter(
-        recorded_by=user, status='completed'
+        recorded_by=user, status='pending_md'
     ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
     cash_available_display = max(0.0, outstanding - gm_pending_display)
 

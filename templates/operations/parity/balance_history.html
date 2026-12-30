@@ -1,9 +1,10 @@
-{% extends 'rebuild/base.html' %}{% block title %}Balance{% endblock %}{% block breadcrumb %}Balance{% endblock %}
+{% extends 'rebuild/base.html' %}{% load noor_math %}{% block title %}Balance{% endblock %}{% block breadcrumb %}Balance{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">IN HAND{% if viewing_other %} · {{ target.full_name }} (read-only){% endif %}</div>
 <h1>{% if balance %}{{ balance.label }}{% else %}Balance{% endif %}</h1></div></div>
 {% if balance %}
 <section class="panel" style="padding:24px"><strong style="font-size:36px">{{ balance.quantity }} {{ balance.unit }}</strong>
+{% if balance.available is not None and balance.pending is not None and not balance.gross_sold %}<p style="margin:6px 0 0;color:#52687c">Available {{ balance.available|decimal_add:0 }} {{ balance.unit }} · Pending {{ balance.pending|decimal_add:0 }} {{ balance.unit }} · Total {{ balance.available|decimal_add:balance.pending }} {{ balance.unit }}</p>{% endif %}
 <p style="margin:6px 0 0;color:#52687c">Total balance now · Wheat bags {{ totals.bags_by_material.wheat }} · Maize bags {{ totals.bags_by_material.maize }} · Flour {{ totals.total_powder_kg }} kg · Packs {{ totals.total_packs }}</p></section>
 <section class="panel list-panel"><div class="panel-header"><h2>History — records that tally to this balance</h2></div>
 <div class="record-list">

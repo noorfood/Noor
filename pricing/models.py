@@ -508,8 +508,10 @@ class OperationalExpense(models.Model):
     tender = models.CharField(max_length=20, blank=True, default='')
     attachment_id = models.CharField(max_length=64, blank=True, default='')
     recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role__in': ['md', 'manager']})  # legacy GM rows kept; new API records MD only
-    # Decision flow (v2): recorder cannot decide own expense; MD/GM other party decides.
-    status = models.CharField(max_length=16, choices=[('pending','Waiting decision'),('approved','Approved'),('rejected','Rejected')], default='pending')
+    # No approval step: the MD records expenses himself and each is
+    # complete on record. 'approved' is the stored complete value;
+    # 'rejected' only remains on legacy rows from the old flow.
+    status = models.CharField(max_length=16, choices=[('approved','Complete'),('rejected','Rejected')], default='approved')
     decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses_decided')
     decided_at = models.DateTimeField(null=True, blank=True)
     decision_note = models.CharField(max_length=300, blank=True)
@@ -522,6 +524,12 @@ class OperationalExpense(models.Model):
     def save(self, *args, **kwargs):
         if self.amount is None or _Decimal(str(self.amount)) <= 0:
             raise ValidationError('Enter an expense amount greater than zero.')
+        if self.status == 'pending':
+            # Legacy rows / old clients: complete on record.
+            self.status = 'approved'
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = list(
+                    dict.fromkeys([*kwargs['update_fields'], 'status']))
         super().save(*args, **kwargs)
 
     def __str__(self):

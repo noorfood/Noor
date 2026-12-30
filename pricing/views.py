@@ -79,35 +79,23 @@ def new_price(request):
                     effective_from=effective_from, created_by=user, notes=notes,
                 )
                 
-                # Retroactive Price Update Magic
-                from sales.models import SalesManagerCollection, DirectSalePayment
-                eff_date = price.effective_from
-                updated_count = 0
-                
-                if channel == 'sales_manager':
-                    collections = SalesManagerCollection.objects.filter(date__gte=eff_date, material_type=material_type)
-                    for c in collections:
-                        c.price_per_sack = price_per_unit
-                        c.total_value = float(price_per_unit) * c.qty_sacks
-                        c.save(update_fields=['price_per_sack', 'total_value'])
-                        updated_count += 1
-                elif channel == 'company':
-                    direct_sales = DirectSalePayment.objects.filter(date__gte=eff_date, material_type=material_type, product_size=product_size)
-                    for ds in direct_sales:
-                        ds.unit_price = price_per_unit
-                        ds.total_sale_value = float(price_per_unit) * ds.qty_sold
-                        ds.save(update_fields=['unit_price', 'total_sale_value'])
-                        updated_count += 1
-
+                # A new price applies from its effective date to
+                # NEW records only. It must never rewrite goods
+                # already given out or sales already sold: direct
+                # sales and Sales Manager collections keep the
+                # price snapshot they were recorded at (Sarah
+                # 2026-12-30). No existing record is touched here.
                 _config_changed(user,f'pricing:price_config:{price.pk}',
                                 {'kind':'price','channel':channel,'material':material_type,'product_size':product_size})
                 log_action(request, user, 'pricing', 'SET_PRICE',
-                           f'Price set for {material_type}: ₦{price_per_unit} per pack from {effective_from}. Auto-updated {updated_count} records.',
+                           f'Price set for {material_type}: ₦{price_per_unit} per pack from {effective_from}. Existing records keep their recorded price.',
                            'PriceConfig', price.pk)
                 
-                msg = f"Price saved: {material_type.title()} 10 kg pack ({'sales manager' if channel == 'sales_manager' else 'company direct sale'}) → ₦{price_per_unit:,.2f} per pack from {effective_from}."
-                if updated_count > 0:
-                    msg += f' Proactively applied to {updated_count} existing transactions.'
+                msg = (f"Price saved: {material_type.title()} 10 kg pack "
+                       f"({'sales manager' if channel == 'sales_manager' else 'company direct sale'}) "
+                       f"→ ₦{price_per_unit:,.2f} per pack from {effective_from}. "
+                       "Sales and collections already recorded keep the "
+                       "price they were recorded at.")
                 messages.success(request, msg)
                 
                 return redirect('pricing:list')
@@ -326,7 +314,9 @@ def list_expenses(request):
 
 @role_required('md')
 def new_expense(request):
-    """Only the Managing Director records expenses (Sarah 2026-12-30)."""
+    """Only the Managing Director records expenses, and each one is
+    complete as soon as it is saved -- no approval step, and a photo
+    is optional evidence at any amount, never required."""
     user = get_current_user(request)
     error = None
 
@@ -340,15 +330,25 @@ def new_expense(request):
             if not date_val or not description or amount <= 0:
                 error = 'Please fill in all required fields with valid values.'
             else:
+                attachment_id = ''
+                photo = request.FILES.get('photo')
+                if photo:
+                    from api_v1.models import Attachment
+                    att = Attachment.objects.create(
+                        file=photo, filename=getattr(photo, 'name', ''),
+                        content_type=getattr(photo, 'content_type', ''),
+                        size_bytes=getattr(photo, 'size', 0) or 0,
+                        owner_id=user.pk)
+                    attachment_id = str(att.pk)
                 exp = OperationalExpense.objects.create(
                     date=date_val,
                     description=description,
                     amount=amount,
                     notes=notes,
                     recorded_by=user,
+                    status='approved',
+                    attachment_id=attachment_id,
                 )
-                if exp.status != 'approved':
-                    exp.status = 'approved'; exp.save(update_fields=['status'])
                 log_action(request, user, 'pricing', 'NEW_EXPENSE',
                            f'Recorded expense: {description} | \u20a6{amount:,.0f}',
                            'OperationalExpense', exp.pk)
@@ -411,11 +411,8 @@ def new_packaging_cost(request):
                            f'Set packaging costs: per pack=₦{cost_per_sack}, nylon per pack=₦{nylon_cost_per_piece}',
                            'PackagingCostConfig', cost.pk)
 
-                # Retroactive update for produced batches
-                from production.models import PackagingBatch
-                batches = PackagingBatch.objects.filter(date__gte=effective_from)
-                for b in batches:
-                    b.save()
+                # New cost, new records only: existing batches
+                # keep their recorded cost snapshot.
                 messages.success(request, f'Global packaging costs updated from {effective_from}.')
                 return redirect('pricing:packaging_costs')
         except Exception as e:
@@ -458,11 +455,8 @@ def new_cleaning_cost(request):
                            f'Set Cleaning Cost for {material_type}: ₦{cleaning_cost_per_bag}',
                            'CleaningCostConfig', cost.pk)
 
-                # Retroactive update for issuances
-                from procurement.models import RawMaterialIssuance
-                issuances = RawMaterialIssuance.objects.filter(material_type=material_type, date__gte=effective_from)
-                for ri in issuances:
-                    ri.save()
+                # New cost, new records only: existing issuances
+                # keep the cost snapshot they were recorded at.
                 messages.success(request, f'Cleaning fee updated for {material_type.title()} from {effective_from}.')
                 return redirect('pricing:packaging_costs')
         except Exception as e:
@@ -499,21 +493,16 @@ def new_labour_cost(request):
                     notes=notes,
                 )
                 
-                # Retroactive Labour Update
-                from production.models import MillingBatch
-                updated_batches = MillingBatch.objects.filter(date__gte=cost.effective_from)
-                for b in updated_batches:
-                    b.save()
-                updated_count = updated_batches.count()
+                # New cost, new records only: existing milling
+                # records keep their recorded cost snapshot.
 
                 _config_changed(user,f'pricing:labour_cost:{cost.pk}',{'kind':'labour_cost'})
                 log_action(request, user, 'pricing', 'SET_LABOUR_COST',
-                           f'Set labour cost per pack: ₦{labour_cost_per_sack}. Auto-updated {updated_count} milling records.',
+                           f'Set labour cost per pack: ₦{labour_cost_per_sack}. Existing records keep their recorded cost.',
                            'LabourCostConfig', cost.pk)
                 
-                msg = f'General labour cost updated from {effective_from}.'
-                if updated_count > 0:
-                    msg += f' Applied to {updated_count} existing milling records.'
+                msg = (f'General labour cost updated from {effective_from}. '
+                       'Existing milling records keep their recorded cost.')
                 messages.success(request, msg)
                 return redirect('pricing:packaging_costs')
         except Exception as e:

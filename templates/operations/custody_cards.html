@@ -6,8 +6,9 @@
 <div class="custody-grid">
 {% for b in custody.balances %}
 <a href="{% url 'operations:balance_history' %}?key={{ b.key }}&material={{ b.material|default:'' }}{% if b.pack_size_kg %}&pack_size_kg={{ b.pack_size_kg }}{% endif %}{% if custody_staff_id %}&staff_id={{ custody_staff_id }}{% endif %}" class="custody-card">
-<strong>{{ b.quantity }} <small>{{ b.unit }}</small></strong>
-<span>{{ b.label }}</span></a>
+<strong>{% if b.unit == 'naira' %}₦{{ b.available|floatformat:0 }}{% else %}{{ b.available }} <small>{{ b.unit }}</small>{% endif %}</strong>
+<span>{{ b.label }}</span>
+<span class="custody-split">Available {% if b.unit == 'naira' %}₦{{ b.available|floatformat:0 }}{% else %}{{ b.available }} {{ b.unit }}{% endif %} · Pending {% if b.unit == 'naira' %}₦{{ b.pending|floatformat:0 }}{% else %}{{ b.pending }} {{ b.unit }}{% endif %} · Total {% if b.unit == 'naira' %}₦{{ b.total|floatformat:0 }}{% else %}{{ b.total }} {{ b.unit }}{% endif %}</span></a>
 {% empty %}<p class="custody-empty">No balances yet.</p>{% endfor %}
 </div></section>
 {% endif %}

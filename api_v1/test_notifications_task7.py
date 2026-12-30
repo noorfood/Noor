@@ -53,13 +53,18 @@ class SenderExcludedTests(TestCase):
     def ids(self, rows):
         return [r.user_id for r in rows]
 
-    def test_expense_sender_never_notified_only_md(self):
-        rows = notify_event(
-            "expense_approval_needed", actor=self.gm, sender=self.gm,
-            receiver=self.gm, extra_users=(self.gm, self.raw),
-            extra_roles=("md",), reference="api:expenses:1",
-            dedupe_suffix="approval")
-        self.assertEqual(self.ids(rows), [self.md.pk])
+    def test_expense_needs_no_decision_notification(self):
+        # MD expenses are complete on record: the old approval and
+        # decided events notify nobody, ever.
+        for event in ("expense_approval_needed", "expense_decided"):
+            rows = notify_event(
+                event, actor=self.gm, sender=self.gm,
+                receiver=self.gm, extra_users=(self.gm, self.raw),
+                extra_roles=("md",), reference="api:expenses:1",
+                dedupe_suffix="approval")
+            self.assertEqual(rows, [], event)
+        self.assertNotIn("expense_approval_needed", MATRIX)
+        self.assertNotIn("expense_decided", MATRIX)
 
     def test_correction_sender_excluded_md_and_other_party_notified(self):
         rows = notify_event(
@@ -114,11 +119,6 @@ class SenderExcludedTests(TestCase):
             self.assertNotIn(sender.pk, self.ids(rows), event)
 
     def test_outcome_events_still_tell_sender(self):
-        rows = notify_event(
-            "expense_decided", actor=self.md, sender=self.gm,
-            receiver=self.gm, extra_users=(self.gm,),
-            reference="api:expenses:1", dedupe_suffix="approved")
-        self.assertEqual(self.ids(rows), [self.gm.pk])
         rows = notify_event(
             "correction_decided", actor=self.md, sender=self.raw,
             receiver=self.raw, extra_users=(self.raw,),

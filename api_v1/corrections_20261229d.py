@@ -243,7 +243,8 @@ def md_cards(figures):
 
     def stage_card(name, unit):
         st = stages.get(name) or {}
-        return {"value": st.get("total"), "maize": st.get("maize"),
+        return {"value": st.get("total"), "total": st.get("total"),
+                "maize": st.get("maize"),
                 "wheat": st.get("wheat"),
                 "available": st.get("available"),
                 "pending": st.get("pending"),
@@ -265,30 +266,50 @@ def md_cards(figures):
         "production_bags": stage_card("production", "bags"),
         "production_flour": stage_card("mill", "kg"),
         "production_packs": stage_card("pack", "packs"),
-        "finished": stage_card("finished", "packs"),
-        "sales_managers": stage_card("sales", "packs"),
+        "finished": {
+            **stage_card("finished", "packs"),
+            "value": totals.get("finished_packs"),
+            "total": totals.get("finished_packs"),
+            "maize": totals.get("finished_maize"),
+            "wheat": totals.get("finished_wheat"),
+            "available": totals.get("finished_available"),
+            "pending": totals.get("finished_pending")},
+        "sales_managers": {
+            **stage_card("sales", "packs"),
+            "value": totals.get("sales_manager_packs"),
+            "total": totals.get("sales_manager_packs"),
+            "maize": totals.get("sales_manager_maize"),
+            "wheat": totals.get("sales_manager_wheat"),
+            "available": totals.get("sales_manager_available"),
+            "pending": totals.get("sales_manager_pending")},
         "warehouse": stage_card("warehouse", "packs"),
         "bran": stage_card("bran", "bags"),
+        # Raw & clean = raw store + clean store only, every field
+        # from those same rows (2026-12-30f): value = maize + wheat
+        # = available + pending. Bags with cleaners are the
+        # with_cleaners card / clean stage, never mixed in here.
         "raw_clean": {
             "value": totals.get("raw_clean_bags"),
-            "maize": _s(_dec((stages.get("raw") or {}).get("maize"))
-                        + _dec((stages.get("clean") or {}).get("maize"))),
-            "wheat": _s(_dec((stages.get("raw") or {}).get("wheat"))
-                        + _dec((stages.get("clean") or {}).get("wheat"))),
-            "available": _s(
-                _dec((stages.get("raw") or {}).get("available"))
-                + _dec((stages.get("clean") or {}).get("available"))),
-            "pending": _s(
-                _dec((stages.get("raw") or {}).get("pending"))
-                + _dec((stages.get("clean") or {}).get("pending"))),
+            "total": totals.get("raw_clean_bags"),
+            "maize": totals.get("raw_clean_maize"),
+            "wheat": totals.get("raw_clean_wheat"),
+            "available": totals.get("raw_clean_available"),
+            "pending": totals.get("raw_clean_pending"),
+            "available_maize": totals.get(
+                "raw_clean_available_maize"),
+            "available_wheat": totals.get(
+                "raw_clean_available_wheat"),
+            "pending_maize": totals.get("raw_clean_pending_maize"),
+            "pending_wheat": totals.get("raw_clean_pending_wheat"),
             "unit": "bags", "unknown_reason": None},
         "company_packs": {
             "value": totals.get("company_packs"),
+            "total": totals.get("company_packs"),
             "maize": totals.get("company_maize"),
             "wheat": totals.get("company_wheat"),
-            "available": totals.get("company_packs"),
-            "pending": "0.00", "unit": "packs",
-            "unknown_reason": None},
+            "available": totals.get("company_available"),
+            "pending": totals.get("company_pending"),
+            "unit": "packs", "unknown_reason": None},
         "owed_to_company": money_card(owed.get("owed_total")),
         "owed_with_sales_managers": money_card(
             owed.get("with_sales_managers")),
@@ -310,10 +331,21 @@ def md_cards(figures):
             "value": (channels.get("direct") or {}).get("amount"),
             "packs": (channels.get("direct") or {}).get("packs"),
             "unit": "NGN", "unknown_reason": None},
+        "warehouse_sales": {
+            "value": (channels.get("warehouse") or {}).get("amount"),
+            "packs": (channels.get("warehouse") or {}).get("packs"),
+            "unit": "NGN", "unknown_reason": None},
+        "bran_sales": {
+            "value": (channels.get("bran") or {}).get("amount"),
+            "bags": (channels.get("bran") or {}).get("bags"),
+            "packs": "0.00",
+            "unit": "NGN", "unknown_reason": None,
+            "basis": "Bran money received; bags separate."},
         "sales_total": {
             "value": (channels.get("total") or {}).get("amount"),
             "packs": (channels.get("total") or {}).get("packs"),
-            "unit": "NGN", "unknown_reason": None},
+            "unit": "NGN", "unknown_reason": None,
+            "basis": channels.get("basis")},
     }
     # Genuinely unknown flour: a PowderHolding with kg NULL means an
     # officer's flour was never counted; the known total would lie.
@@ -342,7 +374,7 @@ _DASHBOARD_PATHS = {
 }
 
 
-def home_payload(user, role):
+def home_payload(user, role, month=None):
     """One batched home response: dashboard figures + custody
     balances + needs-action rows/count + notification counts, all
     scoped to (user, role) -- under MD view-as that is the viewed
@@ -351,8 +383,8 @@ def home_payload(user, role):
     from . import aggregates as AG
     from .custody import custody_payload
     from .notifications import needs_action_count, unread_count
-    figures = AG.dashboard_figures(role, user)
-    custody = custody_payload(user, role_override=role)
+    figures = AG.dashboard_figures(role, user, month=month)
+    custody = custody_payload(user, role_override=role, month=month)
     needs_rows = AG.needs_action_rows(user, role)
     unread = unread_count(user.pk)
     needs_count = needs_action_count(user.pk)
@@ -363,6 +395,8 @@ def home_payload(user, role):
         _cover = None
     return {
         "role": role,
+        "month": figures.get("month"),
+        "month_basis": figures.get("month_basis"),
         "cover": _cover, "cover_context": _cover,
         "is_covering": _cover is not None,
         "dashboard_path": _DASHBOARD_PATHS.get(role),

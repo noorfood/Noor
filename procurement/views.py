@@ -11,10 +11,14 @@ import datetime
 
 
 def _get_raw_store_balance(material_type):
-    """Raw store balance = bags received from market minus bags issued to cleaners."""
-    received = RawMaterialReceipt.objects.filter(material_type=material_type).aggregate(t=Sum('num_bags'))['t'] or 0
-    issued = RawMaterialIssuance.objects.filter(material_type=material_type).aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    return received - issued
+    """Raw bags on hand: the one custody balance (BagPosition
+    raw_store, as stock_by_location shows it). The old receipts-minus-
+    issuances sum diverged after opening balances/corrections and is
+    no longer a balance anywhere on the website."""
+    from bag_stock.models import BagPosition
+    row = BagPosition.objects.filter(
+        material=material_type, location='raw_store').first()
+    return row.bags if row else 0
 
 
 @role_required('store_officer', 'manager', md_read='Procurement Officer or General Manager')

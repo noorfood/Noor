@@ -114,17 +114,26 @@ def pending_production_packs(officer_id, material, size):
         "packs", "received_packs", "returned_packs")
 
 
-def pending_finished_packs(material, size):
+def pending_finished_packs(material, size=None):
+    """Packs sent from the finished store, waiting acceptance.
+
+    Sales handovers are per pack size; warehouse deliveries carry no
+    pack-size split in this balance, so they are counted ONCE (when
+    ``size`` is None or the 10 kg row), never once per size row --
+    the old per-size sum double-counted warehouse Pending whenever
+    more than one pack size was in stock (2026-12-30f)."""
     Sales = _model("bag_stock.SalesGoodsHandover")
-    pending = _remainder_sum(
-        Sales.objects.filter(material=material, pack_size_kg=size,
-                             status__in=OPEN_GOODS_STATUSES),
-        "packs", "received_packs")
-    Delivery = _model("finished_store.WarehouseDelivery")
-    pending += _remainder_sum(
-        Delivery.objects.filter(material_type=material,
-                                status__in=("pending", "partial")),
-        "quantity", "received_quantity")
+    qs = Sales.objects.filter(material=material,
+                              status__in=OPEN_GOODS_STATUSES)
+    if size is not None:
+        qs = qs.filter(pack_size_kg=size)
+    pending = _remainder_sum(qs, "packs", "received_packs")
+    if size is None or dec(size) == Decimal("10"):
+        Delivery = _model("finished_store.WarehouseDelivery")
+        pending += _remainder_sum(
+            Delivery.objects.filter(material_type=material,
+                                    status__in=("pending", "partial")),
+            "quantity", "received_quantity")
     return pending
 
 
@@ -218,6 +227,92 @@ def _sum_field(label, field, **flt):
     return Model.objects.filter(**flt).aggregate(n=Sum(field))["n"] or 0
 
 
+def _warehouse_received(material):
+    Delivery = _model("finished_store.WarehouseDelivery")
+    total = 0
+    for o in Delivery.objects.filter(material_type=material, status__in=(
+            "accepted", "partial", "closed_with_shortage",
+            "shortage_waiting_md")):
+        total += int(o.received_quantity or 0) or (
+            int(o.quantity or 0) if o.status == "accepted" else 0)
+    return total
+
+
+def _warehouse_pending(material):
+    Delivery = _model("finished_store.WarehouseDelivery")
+    return _remainder_sum(
+        Delivery.objects.filter(material_type=material,
+                                status__in=("pending", "partial")),
+        "quantity", "received_quantity")
+
+
+def officer_ids_for_role(role):
+    """Staff ids whose effective role is `role` (small staff list;
+    role_of is request-memoised). GM officer stock is never Sales
+    Manager stock, however large the sales history is."""
+    User = _model("accounts.User")
+    from . import auth as _auth
+    return [u.pk for u in User.objects.all()
+            if _auth.role_of(u) == role]
+
+
+def warehouse_net(material):
+    """Net packs still with warehouses for one material.
+
+    total   = received - sold recorded on warehouse results
+              - returned packs the finished store accepted
+    pending = returned packs still waiting acceptance (still in
+              warehouse custody, so inside total)
+    available = total - pending = the warehouse account still_hold
+    incoming  = deliveries sent, not yet received (not in total)
+
+    Reuses contract_b.warehouse_account_rows (the one warehouse
+    account logic: snapshot prices, legacy money-only payments
+    derived to packs once, returns). Imported lazily: contract_b
+    does not import balances, so there is no cycle."""
+    from .contract_b import warehouse_account_rows
+    received = sold = Decimal("0")
+    returned_accepted = returned_pending = incoming = 0
+    for account in warehouse_account_rows():
+        bm = (account.get("by_material") or {}).get(material) or {}
+        received += dec(bm.get("received"))
+        sold += dec(bm.get("packs_sold"))
+        returned_accepted += int(bm.get("returned_accepted") or 0)
+        returned_pending += int(bm.get("returned_pending") or 0)
+        incoming += int(bm.get("packs_pending") or 0)
+    total = received - sold - Decimal(returned_accepted)
+    return {"received": received, "sold_recorded": sold,
+            "returned_accepted": returned_accepted,
+            "returned_pending": returned_pending,
+            "incoming_pending": incoming, "total": total,
+            "pending": returned_pending,
+            "still_hold": total - Decimal(returned_pending)}
+
+
+def sales_manager_rows(loc=None):
+    """Combined Sales-managers packs rows (SM + team), one per
+    material: total = sales_packs + team_packs, pending = team packs
+    (with the team, waiting sale/return), available = SM packs.
+    This is the row the MD "Sales managers" card and its detail both
+    read (2026-12-30f); the detail must never fall back to summing
+    money history because this row was missing from custody."""
+    loc = loc if loc is not None else location_totals()
+    rows = []
+    for mat in MATERIALS:
+        sales = (loc.get("sales_packs") or {}).get(mat) or {}
+        team = (loc.get("team_packs") or {}).get(mat) or {}
+        row = balance_row(
+            "packs_in_hand", f"Packs {mat.title()}", mat, "packs",
+            dec(sales.get("total")) + dec(team.get("total")),
+            pending=dec(team.get("pending")), pack_size_kg=10)
+        row["scope"] = "location"
+        row["sales_manager_packs"] = row["total"]
+        row["basis"] = ("Sales Manager packs + team packs only; "
+                        "GM officer packs are gm_packs, separate.")
+        rows.append(row)
+    return rows
+
+
 def stock_by_location():
     from .request_cache import memo as _memo
     return _memo(("stock_by_location",), lambda: _stock_by_location_impl())
@@ -245,12 +340,17 @@ def _stock_by_location_impl():
             "packs", "received_packs", "returned_packs")
         fin_total = _sum_field("bag_stock.FinishedStoreStock", "packs",
                                material=mat)
-        fin_pending = pending_finished_packs(mat, Decimal("10")) \
-            + sum(pending_finished_packs(mat, r.pack_size_kg)
-                  for r in _model("bag_stock.FinishedStoreStock").objects
-                  .filter(material=mat).exclude(pack_size_kg=Decimal("10")))
-        sales_total = _sum_field("bag_stock.SalesManagerStock", "packs",
-                                 material=mat)
+        fin_pending = pending_finished_packs(mat)
+        # Sales packs = Sales Manager officers only. The GM's own
+        # direct-sale packs live in the same table but are gm_packs,
+        # separate everywhere (2026-12-30g).
+        sales_total = _sum_field(
+            "bag_stock.SalesManagerStock", "packs", material=mat,
+            officer_id__in=officer_ids_for_role("sales_manager"))
+        gm_total = _sum_field(
+            "bag_stock.SalesManagerStock", "packs", material=mat,
+            officer_id__in=officer_ids_for_role("gm"))
+        wh = warehouse_net(mat)
         try:
             from .team_sales import all_team_goods
             team_total = dec(all_team_goods().get(mat))
@@ -282,14 +382,36 @@ def _stock_by_location_impl():
                         pack_size_kg=10),
             balance_row("sales_packs", f"Sales {mat.title()}", mat, "packs",
                         sales_total, pack_size_kg=10),
+            balance_row("gm_packs", f"GM {mat.title()}", mat, "packs",
+                        gm_total, pack_size_kg=10),
             balance_row("team_packs", f"Team {mat.title()}", mat, "packs",
                         team_total, pending=team_total, pack_size_kg=10),
+            balance_row("warehouse_packs", f"Warehouse {mat.title()}",
+                        mat, "packs", wh["total"],
+                        pending=wh["pending"],
+                        incoming=wh["incoming_pending"],
+                        pack_size_kg=10),
             bran[mat],
         ])
+        _wh_row = rows[-2]
+        _wh_row.update({
+            "received_packs": num(wh["received"]),
+            "sold_packs": num(wh["sold_recorded"]),
+            "sold_recorded_packs": num(wh["sold_recorded"]),
+            "returned_accepted": wh["returned_accepted"],
+            "returned_pending": wh["returned_pending"],
+            "still_hold": num(wh["still_hold"]),
+            "basis": ("Net still with warehouses: received - sold "
+                      "recorded - returns accepted. Pending = "
+                      "returns waiting acceptance; Available = "
+                      "still_hold."),
+        })
+        rows[-5]["basis"] = "Sales Manager officers only (not GM)."
+        rows[-4]["basis"] = "GM officer packs for direct sales."
         if flour_rows and len(flour_known) < len(flour_rows):
             # Unknown flour (NULL holding) is flagged, not shown as 0
             # pretending to be the whole truth.
-            rows[-6]["unknown_officers"] = len(flour_rows) - len(flour_known)
+            rows[-8]["unknown_officers"] = len(flour_rows) - len(flour_known)
     return rows
 
 

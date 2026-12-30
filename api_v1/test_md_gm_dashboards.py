@@ -93,12 +93,21 @@ class MdGmDashboardTests(TestCase):
         self.seed_sales_and_stock()
         data = self.get("md1", "/api/v1/custody/me/").json()["data"]
         by_key = {b["key"]: b for b in data["balances"]}
-        self.assertEqual(set(by_key), {
+        # Personal money cards only as cards; factory location rows
+        # ride along tagged scope=location so dashboard card detail
+        # reads the same rows the cards count (2026-12-30f).
+        personal = {b["key"] for b in data["balances"]
+                    if b.get("scope") != "location"}
+        self.assertEqual(personal, {
             "direct_sales_wheat", "direct_sales_maize",
             "manager_sales_wheat", "manager_sales_maize",
             "total_sales_wheat", "total_sales_maize",
             "expected_goods_wheat", "expected_goods_maize",
-            "packs_in_hand", "money_in_hand"})
+            "money_in_hand"})
+        self.assertTrue({"raw_store_bags", "clean_store_bags",
+                         "finished_store_packs", "sales_packs",
+                         "packs_in_hand"}
+                        <= set(by_key))
         self.assertEqual(by_key["direct_sales_maize"]["quantity"], 15000)
         self.assertEqual(by_key["direct_sales_wheat"]["quantity"], 8000)
         self.assertEqual(by_key["manager_sales_maize"]["quantity"], 8100)
@@ -125,7 +134,9 @@ class MdGmDashboardTests(TestCase):
             handover=handover, amount=Decimal("8100"), actor=self.gm)
         data = self.get("gm1", "/api/v1/custody/me/").json()["data"]
         by_key = {b["key"]: b["quantity"] for b in data["balances"]}
-        self.assertEqual(set(by_key), {
+        personal = {b["key"] for b in data["balances"]
+                    if b.get("scope") != "location"}
+        self.assertEqual(personal, {
             "direct_sales_wheat", "direct_sales_maize",
             "manager_money_wheat", "manager_money_maize",
             "goods_wheat", "goods_maize", "packs_in_hand",

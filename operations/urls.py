@@ -13,6 +13,7 @@ path('warehouse-accounts/<str:key>/record-result/',web_pages.warehouse_record_re
 path('warehouse-result/',web_pages.warehouse_record_result,name='warehouse_record_result'),
 path('labour/',web_pages.labour,name='labour'),
 path('control/',web_pages.control,name='control'),
+path('help/',web_pages.help_page,name='help'),
 path('notifications/',web_pages.notifications,name='notifications'),
 path('bran/',parity_views.bran_home,name='bran_home'),
 path('view-as/<int:pk>/',parity_views.view_as,name='view_as'),

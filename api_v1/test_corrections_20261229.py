@@ -263,6 +263,14 @@ class AvailablePendingTests(Base):
                       f"/api/v1/production-handovers/{hid}/reject/",
                       {"reason": "Wet bags"})
         self.assertEqual(r.status_code, 200, r.content)
+        # Sarah 2026-12-30: rejected stays Pending with the sender
+        # until Confirm return frees it to Available.
+        row = self.balance("raw1", "clean_store_bags", "wheat")
+        self.assertEqual((row["available"], row["pending"]), (0, 8))
+        r = self.post("raw1",
+                      f"/api/v1/production-handovers/{hid}/confirm-return/",
+                      {"bags": 8})
+        self.assertEqual(r.status_code, 200, r.content)
         row = self.balance("raw1", "clean_store_bags", "wheat")
         self.assertEqual((row["available"], row["pending"]), (8, 0))
 
@@ -325,7 +333,8 @@ class AvailablePendingTests(Base):
         cid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
                       {"confirmed_bags": 4, "entry_type": "partial",
-                       "amount_paid": "4000", "payment_status": "partial",
+                       "amount_paid": "4000", "total_amount": "10000",
+                       "payment_status": "partial",
                        "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()["data"]["status"], "partial")
@@ -865,8 +874,20 @@ class CorrectionTests(Base):
                       f"/api/v1/reverse-acceptance-requests/{req['id']}/decision/",
                       {"decision": "approve"})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(MoneyHandover.objects.get(pk=mid).status,
-                         "returned")
+        # Sarah 2026-12-30: reversed money waits for the sender
+        # (Confirm return / Against the return), frozen Pending.
+        _mh = MoneyHandover.objects.get(pk=mid)
+        self.assertEqual(_mh.status, "review")
+        self.assertEqual(_mh.dispute_stage, "rejected_waiting_sender")
+        # Frozen Pending: not Available to send until the sender
+        # confirms the return.
+        totals = self.custody("sm1")["totals"]
+        self.assertEqual(Decimal(str(totals["cash_to_send"])),
+                         Decimal("0"))
+        r = self.post("sm1",
+                      f"/api/v1/money-handovers/{mid}/confirm-return/",
+                      {"amount": "16200"})
+        self.assertEqual(r.status_code, 200, r.content)
         totals = self.custody("sm1")["totals"]
         self.assertEqual(Decimal(str(totals["cash_to_send"])),
                          Decimal("16200"))

@@ -443,9 +443,12 @@ class WarehousePayment(models.Model):
     warehouse_ref_id = models.IntegerField(null=True, blank=True, db_index=True)
     material = models.CharField(max_length=10, blank=True, default="", db_index=True)
     returned_packs = models.PositiveIntegerField(default=0)
-    unit_price = models.DecimalField(max_digits=14, decimal_places=2,
+    # Snapshot price may be a weighted average across deliveries at
+    # different MD prices, so keep 6dp; packs sold are money/price
+    # exact to 10dp, part packs included (2026-12-30f).
+    unit_price = models.DecimalField(max_digits=16, decimal_places=6,
                                      null=True, blank=True)
-    sold_packs = models.DecimalField(max_digits=14, decimal_places=4,
+    sold_packs = models.DecimalField(max_digits=18, decimal_places=10,
                                      null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -508,7 +511,7 @@ class WarehouseReturn(models.Model):
     status = models.CharField(max_length=20, default="pending", db_index=True,
         choices=[("pending", "Pending"), ("partial", "Part accepted"),
                  ("accepted", "Accepted"), ("rejected", "Rejected")])
-    unit_price = models.DecimalField(max_digits=14, decimal_places=2,
+    unit_price = models.DecimalField(max_digits=16, decimal_places=6,
                                      null=True, blank=True)
     result_id = models.IntegerField(null=True, blank=True, db_index=True)
     recorded_by_id = models.IntegerField(db_index=True)

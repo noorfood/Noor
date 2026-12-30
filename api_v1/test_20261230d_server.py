@@ -231,7 +231,10 @@ class WarehouseResultTests(Base):
                 if a["warehouse_name"] == "Kano Warehouse"][0]
 
     def test_result_sold_returned_partial_pending_then_accepted(self):
-        # GM records: 8 sold, 2 returned, Partial 40,000 of 64,000.
+        # Money-first (2026-12-30f supersedes packs-first): old
+        # payload claims 8 sold, 2 returned, Partial 40,000 at
+        # 8,000/pack, so packs sold from money = 5 exactly and the
+        # other 3 claimed packs stay unpaid with the warehouse.
         r = self.post("gm1", "/api/v1/warehouse-results/", {
             "warehouse_id": self.wid, "material": "maize",
             "packs_sold": 8, "returned_packs": 2,
@@ -239,17 +242,18 @@ class WarehouseResultTests(Base):
             "method": "transfer"})
         self.assertEqual(r.status_code, 201, r.content)
         data = r.json()["data"]
-        self.assertEqual(D(data["packs_sold"]), D("8"))
+        self.assertEqual(D(data["packs_sold"]), D("5"))
         self.assertEqual(data["return_status"], "pending")
         acct = self.account()
         bm = acct["by_material"]["maize"]
         self.assertEqual(bm["received"], 20)
-        self.assertEqual(D(bm["sold_packs"]), D("8"))
+        self.assertEqual(D(bm["sold_packs"]), D("5"))
         self.assertEqual(bm["returned_pending"], 2)
         self.assertEqual(bm["returned_accepted"], 0)
-        self.assertEqual(D(bm["still_hold"]), D("10"))
-        self.assertEqual(D(acct["sold_packs"]), D("8"))
-        self.assertEqual(D(acct["still_hold"]), D("10"))
+        self.assertEqual(D(bm["still_hold"]), D("13"))
+        self.assertEqual(D(bm["remaining_unpaid_packs"]), D("13"))
+        self.assertEqual(D(acct["sold_packs"]), D("5"))
+        self.assertEqual(D(acct["still_hold"]), D("13"))
         self.assertEqual(D(acct["paid"]), D("40000"))
         self.assertEqual(D(acct["owe"]), D("120000"))
         # Finished Goods accepts the return: packs come back once.
@@ -261,7 +265,7 @@ class WarehouseResultTests(Base):
         bm = acct["by_material"]["maize"]
         self.assertEqual(bm["returned_accepted"], 2)
         self.assertEqual(bm["returned_pending"], 0)
-        self.assertEqual(D(bm["still_hold"]), D("10"))
+        self.assertEqual(D(bm["still_hold"]), D("13"))
         self.assertEqual(D(acct["owe"]), D("104000"))
         # Full result for 5 more sold, amount derived 5 x 8,000.
         r = self.post("md1", "/api/v1/warehouse-results/", {
@@ -271,14 +275,14 @@ class WarehouseResultTests(Base):
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual(D(r.json()["data"]["amount_paid"]), D("40000"))
         acct = self.account()
-        self.assertEqual(D(acct["sold_packs"]), D("13"))
-        self.assertEqual(D(acct["still_hold"]), D("5"))
+        self.assertEqual(D(acct["sold_packs"]), D("10"))
+        self.assertEqual(D(acct["still_hold"]), D("8"))
         self.assertEqual(D(acct["paid"]), D("80000"))
         self.assertEqual(D(acct["owe"]), D("64000"))
         # Sold + returned beyond held is refused, nothing recorded.
         r = self.post("gm1", "/api/v1/warehouse-results/", {
             "warehouse_id": self.wid, "material": "maize",
-            "packs_sold": 6, "returned_packs": 0,
+            "packs_sold": 9, "returned_packs": 0,
             "payment_type": "full", "method": "cash"})
         self.assertEqual(r.status_code, 422, r.content)
         # Wrong role cannot record a result.

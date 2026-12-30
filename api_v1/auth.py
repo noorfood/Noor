@@ -119,8 +119,20 @@ def public_user(user):
         cover_role = cover["covering_role"] if cover else None
     except Exception:
         pass
+    try:
+        from .md_phone import md_phone_payload
+        _md = md_phone_payload()
+    except Exception:
+        _md = {"md_phone": None, "md_name": "", "md_phone_set": False,
+               "md_tel": None}
     return {"id": user.pk, "username": getattr(user, "username", ""),
             "full_name": getattr(user, "full_name", "") or getattr(user, "get_full_name", lambda: "")(),
+            "phone": getattr(user, "phone", "") or "",
+            # Call MD (2026-12-30f): every signed-in staff payload
+            # carries the MD number the MD set in Control, or None
+            # when he has not set it yet.
+            "md_phone": _md["md_phone"], "md_name": _md["md_name"],
+            "md_phone_set": _md["md_phone_set"], "md_tel": _md["md_tel"],
             "role": roles[0] if roles else None, "roles": roles,
             "permanent_role": own, "cover_role": cover_role,
             "cover": cover, "cover_context": cover,

@@ -15,11 +15,16 @@ class WarehouseDeliveryTests(TestCase):
         self.gm = make_user('gm', 'manager')
         self.md = make_user('md', 'md')
         self.fg = make_user('fg', 'store_officer', store_type='finished')
-        # 20 accepted maize sacks in the finished store.
-        FinishedGoodsReceipt.objects.create(
-            date=timezone.localdate(), material_type='maize', product_size='10kg',
-            qty_received=20, received_by=self.fg, submitted_by=self.fg,
-            status='accepted')
+        # 20 maize packs in the finished store (canonical custody
+        # stock) and the MD warehouse price set, as the app requires.
+        from bag_stock.models import FinishedStoreStock
+        FinishedStoreStock.objects.create(
+            material='maize', pack_size_kg=10, packs=20)
+        from pricing.models import PriceConfig
+        PriceConfig.objects.create(
+            channel='warehouse', material_type='maize',
+            product_size='10kg', price_per_unit=Decimal('9000'),
+            effective_from=timezone.localdate(), created_by=self.md)
         # The 0013 migration seeds Kano/Sokoto/Abuja; reuse them.
         self.kano, _ = Warehouse.objects.get_or_create(name='Kano Warehouse', defaults={'state': 'Kano State'})
         self.client_fg = Client()
@@ -49,9 +54,14 @@ class WarehouseDeliveryTests(TestCase):
         issuance = delivery.issuance
         self.assertEqual(issuance.channel, 'warehouse')
         self.assertEqual(issuance.status, 'pending')
-        # Stock is untouched until the receiver confirms.
-        from finished_store.views import _fg_balance
+        # MD warehouse price is snapshotted on the delivery.
+        self.assertEqual(delivery.unit_price, Decimal('9000'))
+        self.assertIsNotNone(delivery.price_set_at)
+        # Total is untouched until confirmation; Available drops by
+        # the Pending quantity (no sending the same packs twice).
+        from finished_store.views import _fg_balance, _fg_available
         self.assertEqual(_fg_balance('maize', '10kg'), 20)
+        self.assertEqual(_fg_available('maize'), 15)
 
     def test_confirm_deducts_stock_and_difference_does_not(self):
         # Web/API parity: the General Manager verifies warehouse
@@ -73,7 +83,12 @@ class WarehouseDeliveryTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         delivery.refresh_from_db()
         self.assertEqual(delivery.status, 'accepted')
+        self.assertEqual(delivery.received_quantity, 5)
         self.assertEqual(delivery.issuance.status, 'accepted')
+        # Confirming debited the canonical finished-store stock.
+        from bag_stock.models import FinishedStoreStock
+        self.assertEqual(
+            FinishedStoreStock.objects.get(material='maize').packs, 15)
         self.assertEqual(_fg_balance('maize', '10kg'), 15)
 
         self._delivery_post(delivery_name='Second run')
@@ -89,6 +104,13 @@ class WarehouseDeliveryTests(TestCase):
         resp = self._delivery_post(quantity='25')
         self.assertEqual(WarehouseDelivery.objects.count(), 0)
         self.assertContains(resp, 'Not enough stock')
+
+    def test_delivery_without_warehouse_price_is_refused(self):
+        from pricing.models import PriceConfig
+        PriceConfig.objects.all().delete()
+        resp = self._delivery_post()
+        self.assertEqual(WarehouseDelivery.objects.count(), 0)
+        self.assertContains(resp, 'has not set the warehouse price')
 
     def test_bad_phone_is_refused(self):
         resp = self._delivery_post(supply_to_phone='not-a-phone')

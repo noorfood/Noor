@@ -137,7 +137,7 @@ ENDPOINTS += [
     _custody("POST", "/api/v1/record-corrections/{id}/receiver-stance/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
     _custody("POST", "/api/v1/record-corrections/{id}/receiver-decision/", "Corrections", _ALL, "action", "record-corrections", "api_v1.RecordCorrection"),
 ]
-# GM records expenses and lists his own (MD sees all): widen the list read.
+# (Superseded below: expenses are MD only, GM sees none.)
 for _ep in ENDPOINTS:
     if _ep["method"] == "GET" and _ep["path"] == "/api/v1/expenses/":
         _ep["roles"] = ["md", "gm"]
@@ -149,7 +149,7 @@ for _ep in ENDPOINTS:
     _p, _m = _ep["path"], _ep["method"]
     if _p in ("/api/v1/expenses/{id}/approve/", "/api/v1/expenses/{id}/reject/",
               "/api/v1/expenses/{id}/decision/"):
-        _ep["roles"] = ["md"]  # expense decision is MD only (GM records own)
+        _ep["roles"] = ["md"]  # legacy expense routes: MD only
     if _p in ("/api/v1/commissions/pay/",
               "/api/v1/commissions/statements/{id}/pay/"):
         _ep["roles"] = ["md"]  # commission approve + pay are MD only
@@ -353,8 +353,8 @@ ENDPOINTS += [
              "opening-balances", "api_v1.OpeningBalance"),
 ]
 
-# Stage 3 owner rules (2026-12-26): MD approves expenses, never creates
-# them (GM records his own, sees only his own list). Full factory report
+# (Expense roles here are superseded below: MD only, complete on
+# record, GM sees none.) Full factory report
 # summary is MD+GM only; sales-manager keeps his own report endpoint.
 for _ep in ENDPOINTS:
     if _ep["path"] == "/api/v1/expenses/" and _ep["method"] == "POST":
@@ -530,6 +530,25 @@ ENDPOINTS.append(_flow(
     "POST", "/api/v1/bran/collections/{id}/shortage-decision/",
     "MD", ["md"], "action", "bran-collections", "api_v1.BranCollection"))
 
+# Reject/return dispute (Sarah 2026-12-30): sender Confirm return /
+# Against the return -> MD Send to GM to reconcile -> GM Settle.
+for _res, _model_label in (
+        ("production-handovers", "bag_stock.ProductionTransfer"),
+        ("finished-handovers", "bag_stock.FinishedHandover"),
+        ("sales-handovers", "bag_stock.SalesGoodsHandover"),
+        ("direct-sales-issues", "bag_stock.SalesGoodsHandover"),
+        ("money-handovers", "commerce.MoneyHandover")):
+    ENDPOINTS += [
+        _flow("POST", f"/api/v1/{_res}/{{id}}/against-return/",
+              "Handovers", _ALL, "action", _res, _model_label),
+        _flow("POST", f"/api/v1/{_res}/{{id}}/send-to-gm/",
+              "Handovers", ["md"], "action", _res, _model_label),
+        _flow("POST", f"/api/v1/{_res}/{{id}}/refer-to-gm/",
+              "Handovers", ["md"], "action", _res, _model_label),
+        _flow("POST", f"/api/v1/{_res}/{{id}}/settle/",
+              "Handovers", ["gm"], "action", _res, _model_label),
+    ]
+
 # Sarah corrections 2026-12-29d: batched home payload (dashboard +
 # custody + needs-action + notification counts in one response),
 # explicit who-holds-what (pending + recent history), and evidence
@@ -547,7 +566,7 @@ ENDPOINTS += [
 
 # Sarah changes 2026-12-30: warehouse prices/accounts/payments,
 # financial performance, monthly records. Expenses: only MD records
-# (GM history only) -- override the catalogue create role.
+# them and the GM sees none -- override the catalogue create role.
 for _ep in ENDPOINTS:
     if _ep["method"] == "POST" and _ep["path"] == "/api/v1/expenses/":
         _ep["roles"] = ["md"]
@@ -641,10 +660,27 @@ ENDPOINTS += [
     _flow("POST", "/api/v1/reverse-acceptance-requests/{id}/reject/",
           "MD", ["md"], "action", "reverse-acceptance-requests",
           "api_v1.ReverseAcceptanceRequest"),
+    # Call MD (2026-12-30f): staff read the MD phone; only the MD
+    # sets his own number, from Control (app or website). The
+    # settings write is the same Control save under its old path.
+    _flow("GET", "/api/v1/md-phone/", "Shared", _ALL,
+          "special", "md-phone", None),
+    _flow("POST", "/api/v1/md-phone/", "MD", ["md"],
+          "special", "md-phone", None),
+    _flow("PUT", "/api/v1/md-phone/", "MD", ["md"],
+          "special", "md-phone", None),
+    _flow("PATCH", "/api/v1/md-phone/", "MD", ["md"],
+          "special", "md-phone", None),
+    _flow("POST", "/api/v1/settings/", "MD", ["md"],
+          "special", "settings", None),
+    _flow("PUT", "/api/v1/settings/", "MD", ["md"],
+          "special", "settings", None),
+    _flow("PATCH", "/api/v1/settings/", "MD", ["md"],
+          "special", "settings", None),
 ]
 
-# Sarah 2026-12-30d: GM expenses forbidden completely (replaces GM
-# history-only). Every expense endpoint, reads included, is MD only.
+# GM expenses forbidden completely: every expense endpoint, reads
+# included, is MD only. Expenses are complete on record.
 for _ep in ENDPOINTS:
     if _ep["resource"] == "expenses":
         _ep["roles"] = ["md"]

@@ -1,7 +1,7 @@
 {% extends 'rebuild/base.html' %}{% block title %}Records History{% endblock %}{% block breadcrumb %}Records History{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Records History</h1></div>
-<a class="button button-primary" href="?month={{ month }}&search={{ search }}&format=csv">Export CSV</a></div>
+<a class="button button-primary" href="?month={{ month }}&search={{ search|urlencode }}&format=csv">Export CSV</a></div>
 <form method="get" class="quick-ranges"><label class="quick-ranges-label" for="month">Month</label>
 <input id="month" type="month" name="month" value="{{ month }}">
 <input type="search" name="search" value="{{ search }}" placeholder="Search who, what, receipt…" aria-label="Search records">
@@ -11,6 +11,6 @@
 {% for r in page %}<tr><td>{{ r.date }}</td><td>{{ r.reference }}</td><td>{{ r.who }}</td><td>{{ r.what }}</td><td>{{ r.whom }}</td><td>{{ r.material }}</td><td class="number">{{ r.quantity }}</td><td class="number">{% if r.amount %}₦{{ r.amount }}{% endif %}</td><td><span class="status-pill">{{ r.status }}</span></td></tr>
 {% empty %}<tr><td colspan="9" class="empty-state">No records for this month.</td></tr>{% endfor %}
 </tbody></table></div>
-{% if page.has_other_pages %}<div class="form-actions">{% if page.has_previous %}<a class="button button-secondary" href="?month={{ month }}&search={{ search }}&page={{ page.previous_page_number }}">Previous</a>{% endif %}<span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% if page.has_next %}<a class="button button-secondary" href="?month={{ month }}&search={{ search }}&page={{ page.next_page_number }}">Next</a>{% endif %}</div>{% endif %}
+{% if page.has_other_pages %}<div class="form-actions">{% if page.has_previous %}<a class="button button-secondary" href="?month={{ month }}&search={{ search|urlencode }}&page={{ page.previous_page_number }}">Previous</a>{% endif %}<span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% if page.has_next %}<a class="button button-secondary" href="?month={{ month }}&search={{ search|urlencode }}&page={{ page.next_page_number }}">Next</a>{% endif %}</div>{% endif %}
 </section>
 {% endblock %}

@@ -1,0 +1,20 @@
+{% extends 'rebuild/base.html' %}{% block title %}Help{% endblock %}{% block breadcrumb %}Help{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">HELP</div><h1>Help</h1></div></div>
+<section class="panel">
+<div class="panel-header"><div><span class="panel-kicker">CALL MD</span><h2>Managing Director{% if md_name %} — {{ md_name }}{% endif %}</h2></div></div>
+{% if md_phone_set %}
+<p class="panel-intro">{{ md_phone }}</p>
+<div class="form-actions"><a class="button button-primary" href="{{ md_tel }}">Call MD</a></div>
+{% else %}
+<p class="panel-intro">The Managing Director has not set his phone number yet. He sets it in Control, then Call MD will appear here.</p>
+{% endif %}
+</section>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">GUIDES</span><h2>Using Noor</h2></div></div>
+<div class="record-list">
+<div class="record-row"><div><strong>Handovers</strong><span>Goods and money stay with the sender until the receiver confirms. Confirm only what you really received; part receipts are fine.</span></div></div>
+<div class="record-row"><div><strong>Balances</strong><span>Available is what you can use now. Pending is sent and waiting for the other person to confirm.</span></div></div>
+<div class="record-row"><div><strong>Corrections</strong><span>If a saved record is wrong, request a correction with the correct figure. The MD decides, then you edit and resubmit.</span></div></div>
+<div class="record-row"><div><strong>No activity</strong><span>Press No activity today when there is no work, so the day is not left blank.</span></div></div>
+</div></section>
+{% endblock %}

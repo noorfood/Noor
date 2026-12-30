@@ -676,7 +676,7 @@ class MatrixBase(TestCase):
             "balance_type": "packs", "standard_weight_per_bag_kg": 100,
             "expected_loss_pct": "5", "normal_max_loss_pct": "10",
             "warning_max_loss_pct": "15", "limit_amount": "100000",
-            "credit_limit": "100000", "threshold": "10",
+            "threshold": "10",
             "is_final": True, "final": True,
         }
         path, resource = ep["path"], ep["resource"]

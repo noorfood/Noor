@@ -70,7 +70,9 @@ class MassAssignmentTests(TestCase):
             "status": "approved", "decided_by_id": md.pk,
             "decision_note": "smuggled",
         }, gm)
-        self.assertEqual(obj.status, "pending")
+        # Expenses are Complete on record (stored "approved",
+        # Sarah 2026-12-30f); smuggled decision fields still stripped.
+        self.assertEqual(obj.status, "approved")
         self.assertIsNone(obj.decided_by_id)
         self.assertEqual(obj.decision_note, "")
 

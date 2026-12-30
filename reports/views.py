@@ -345,70 +345,26 @@ def _export_production_xlsx(milling, packaging):
 @role_required('manager', 'md')
 def store_report(request):
     user = get_current_user(request)
+    from procurement.views import _get_raw_store_balance
     from clean_store.views import _get_clean_store_balance
-    from finished_store.views import _fg_balance
-    from procurement.models import RawMaterialReceipt, RawMaterialIssuance
+    from api_v1.balances import stock_by_location
 
-    # --- Dirty Raw Store: bags received from market minus bags issued to cleaning ---
-    materials = ['maize', 'wheat']
-    dirty_raw = {}
-    for mat in materials:
-        received = RawMaterialReceipt.objects.filter(material_type=mat).aggregate(
-            t=Sum('num_bags'))['t'] or 0
-        issued = RawMaterialIssuance.objects.filter(material_type=mat).aggregate(
-            t=Sum('num_bags_issued'))['t'] or 0
-        dirty_raw[mat] = max(0, received - issued)
-
-    # --- Clean Raw Store (post-cleaning, pre-production) ---
+    # Current balances only, from the one custody truth
+    # (stock_by_location / BagPosition) — never old-record sums.
+    dirty_raw = {mat: _get_raw_store_balance(mat)
+                 for mat in ('maize', 'wheat')}
     clean_maize = _get_clean_store_balance('maize')
     clean_wheat = _get_clean_store_balance('wheat')
-
-    # --- Finished Goods: balance per (material, size) ---
-    sizes = [s for s, _ in PRODUCT_SIZE_CHOICES]
-    fg_maize_rows = []
-    fg_wheat_rows = []
-    fg_totals_rows = []
-    for size in sizes:
-        # Query total accepted receipts directly by material_type
-        maize_in = FinishedGoodsReceipt.objects.filter(
-            product_size=size, material_type='maize', status='accepted'
-        ).aggregate(t=Sum('qty_received'))['t'] or 0
-        wheat_in = FinishedGoodsReceipt.objects.filter(
-            product_size=size, material_type='wheat', status='accepted'
-        ).aggregate(t=Sum('qty_received'))['t'] or 0
-        
-        # Query total accepted issuances by material_type
-        maize_out = FinishedGoodsIssuance.objects.filter(
-            product_size=size, material_type='maize', status='accepted'
-        ).aggregate(t=Sum('qty_issued'))['t'] or 0
-        wheat_out = FinishedGoodsIssuance.objects.filter(
-            product_size=size, material_type='wheat', status='accepted'
-        ).aggregate(t=Sum('qty_issued'))['t'] or 0
-        
-        # Calculate net balances (In - Out + Returns normally, but report simplifies to just In - Out)
-        # Adding Returned back in for accuracy
-        maize_ret = FinishedGoodsReturn.objects.filter(
-            product_size=size, material_type='maize', status='accepted'
-        ).aggregate(t=Sum('qty_returned'))['t'] or 0
-        wheat_ret = FinishedGoodsReturn.objects.filter(
-            product_size=size, material_type='wheat', status='accepted'
-        ).aggregate(t=Sum('qty_returned'))['t'] or 0
-
-        total_in = maize_in + wheat_in
-        total_out = maize_out + wheat_out
-        total_ret = maize_ret + wheat_ret
-        net = max(0, total_in - total_out + total_ret)
-        
-        fg_maize_rows.append((size.upper(), maize_in))
-        fg_wheat_rows.append((size.upper(), wheat_in))
-        fg_totals_rows.append((size.upper(), net))
-
-
-    # Zip into a single list of tuples for template iteration: (size, maize_in, wheat_in, net)
-    fg_rows = [
-        (m[0], m[1], w[1], t[1])
-        for m, w, t in zip(fg_maize_rows, fg_wheat_rows, fg_totals_rows)
-    ]
+    finished = {(r['key'], r['material']): r
+                for r in stock_by_location()}
+    fg_rows = []
+    for size in [sz for sz, _ in PRODUCT_SIZE_CHOICES]:
+        maize = finished.get(('finished_store_packs', 'maize'), {})
+        wheat = finished.get(('finished_store_packs', 'wheat'), {})
+        maize_total = maize.get('total', 0) if size == '10kg' else 0
+        wheat_total = wheat.get('total', 0) if size == '10kg' else 0
+        fg_rows.append((size.upper(), maize_total, wheat_total,
+                        maize_total + wheat_total))
 
     return render(request, 'reports/store.html', {
         'current_user': user,
@@ -423,11 +379,12 @@ def store_report(request):
 def sales_report(request):
     """Sales record report.
 
-    All totals are computed in the database (aggregate queries) instead of
-    summing row by row in Python: the old version called a per-row
-    property (and a query) for every sale, which took over a minute to
-    load. Row rendering uses select_related/prefetch_related so the
-    template costs no extra queries either.
+    Totals cover the real sales lanes only: team results (corrected
+    results excluded), the Sales Manager's own reported sales,
+    GM direct sales, and warehouse money recorded on results.
+    Legacy SalesRecord rows are shown below as old records and are
+    NOT added into any total (they double-count the same goods).
+    All totals are database aggregates, never row-by-row sums.
     """
     user = get_current_user(request)
     f_from = request.GET.get('date_from', '')
@@ -446,8 +403,16 @@ def sales_report(request):
     sales = SalesRecord.objects.select_related(
         'sales_person', 'recorded_by').prefetch_related(
         'payments').order_by('-date', '-created_at')
-    promoter_sales = SalesResult.objects.select_related(
+    # Corrected team results are replaced records: never counted.
+    promoter_sales = SalesResult.objects.filter(
+        is_corrected=False).select_related(
         'sales_person', 'recorded_by').order_by('-date', '-created_at')
+    from commerce.models import ReportedSale, ReportedCustomerPayment
+    from api_v1.models import WarehousePayment
+    reported_sales = ReportedSale.objects.select_related(
+        'recorded_by').order_by('-date', '-created_at')
+    warehouse_results = WarehousePayment.objects.order_by(
+        '-date', '-created_at')
     direct_sales_confirmed = DirectSalePayment.objects.filter(
         status__in=['completed', 'confirmed']).select_related(
         'recorded_by').prefetch_related(
@@ -457,17 +422,28 @@ def sales_report(request):
         sales = sales.filter(date__gte=f_from)
         promoter_sales = promoter_sales.filter(date__gte=f_from)
         direct_sales_confirmed = direct_sales_confirmed.filter(date__gte=f_from)
+        reported_sales = reported_sales.filter(date__gte=f_from)
+        warehouse_results = warehouse_results.filter(date__gte=f_from)
     if f_to:
         sales = sales.filter(date__lte=f_to)
         promoter_sales = promoter_sales.filter(date__lte=f_to)
         direct_sales_confirmed = direct_sales_confirmed.filter(date__lte=f_to)
+        reported_sales = reported_sales.filter(date__lte=f_to)
+        warehouse_results = warehouse_results.filter(date__lte=f_to)
     if f_person:
         sales = sales.filter(sales_person__name=f_person)
         promoter_sales = promoter_sales.filter(sales_person__name=f_person)
+        reported_sales = reported_sales.filter(
+            recorded_by__full_name=f_person)
+        # Warehouse results belong to a warehouse, not a sales
+        # person, so a person filter leaves them out.
+        warehouse_results = warehouse_results.none()
     if f_material:
         sales = sales.filter(material_type=f_material)
         promoter_sales = promoter_sales.filter(material_type=f_material)
         direct_sales_confirmed = direct_sales_confirmed.filter(material_type=f_material)
+        reported_sales = reported_sales.filter(material=f_material)
+        warehouse_results = warehouse_results.filter(material=f_material)
 
     zero = Value(Decimal('0'))
 
@@ -561,30 +537,67 @@ def sales_report(request):
                             filter=Q(sale__material_type='wheat')), zero),
     )
 
-    # Compose the same figures the old row-by-row version produced.
-    tv = float(s['value_sum']) + float(p['gross']) + float(d['value'])
-    tc = float(s['commission']) + float(p['comm'])
+    # Sales Manager's own reported sales: value, retained
+    # commission, and customer money actually received.
+    r = reported_sales.aggregate(
+        value=Coalesce(Sum('total'), zero),
+        comm=Coalesce(Sum('commission_amount'), zero),
+        maize_value=Coalesce(Sum('total',
+                                 filter=Q(material='maize')), zero),
+        wheat_value=Coalesce(Sum('total',
+                                 filter=Q(material='wheat')), zero),
+        maize_comm=Coalesce(Sum('commission_amount',
+                                filter=Q(material='maize')), zero),
+        wheat_comm=Coalesce(Sum('commission_amount',
+                                filter=Q(material='wheat')), zero),
+    )
+    rpay = ReportedCustomerPayment.objects.filter(
+        sale__in=reported_sales.values('pk')).aggregate(
+        total=Coalesce(Sum('amount'), zero),
+        maize=Coalesce(Sum('amount',
+                           filter=Q(sale__material='maize')), zero),
+        wheat=Coalesce(Sum('amount',
+                           filter=Q(sale__material='wheat')), zero),
+    )
+    # Warehouse sales count when the result is recorded, at the
+    # money actually recorded (no commission). The rest of the
+    # packs stay at the warehouse, so value == received here and
+    # nothing is invented as outstanding.
+    w = warehouse_results.aggregate(
+        total_amount=Coalesce(Sum('amount'), zero),
+        maize=Coalesce(Sum('amount',
+                           filter=Q(material='maize')), zero),
+        wheat=Coalesce(Sum('amount',
+                           filter=Q(material='wheat')), zero),
+    )
+
+    # Compose the totals from the real lanes only. Legacy
+    # SalesRecord aggregates (s / pay above) are kept for the
+    # labelled old-records section and deliberately excluded.
+    tv = (float(p['gross']) + float(d['value'])
+          + float(r['value']) + float(w['total_amount']))
+    tc = float(p['comm']) + float(r['comm'])
     tn = tv - tc
-    tr = (float(s['legacy']) + float(pay['total'])
-          + float(p['returned'])
+    tr = (float(p['returned'])
           + float(d['cash']) + float(d['transfer'])
-          + float(follow['total']))
+          + float(follow['total'])
+          + float(rpay['total']) + float(w['total_amount']))
     tout = max(0, tn - tr)
 
-    maize_value = (float(s['maize_value']) + float(p['maize_gross'])
-                   + float(d['maize_value']))
-    wheat_value = (float(s['wheat_value']) + float(p['wheat_gross'])
-                   + float(d['wheat_value']))
-    maize_received = (float(s['maize_legacy']) + float(pay['maize'])
-                      + float(p['maize_returned'])
+    maize_value = (float(p['maize_gross']) + float(d['maize_value'])
+                   + float(r['maize_value']) + float(w['maize']))
+    wheat_value = (float(p['wheat_gross']) + float(d['wheat_value'])
+                   + float(r['wheat_value']) + float(w['wheat']))
+    maize_received = (float(p['maize_returned'])
                       + float(d['maize_cash']) + float(d['maize_transfer'])
-                      + float(follow['maize']))
-    wheat_received = (float(s['wheat_legacy']) + float(pay['wheat'])
-                      + float(p['wheat_returned'])
+                      + float(follow['maize'])
+                      + float(rpay['maize']) + float(w['maize']))
+    wheat_received = (float(p['wheat_returned'])
                       + float(d['wheat_cash']) + float(d['wheat_transfer'])
-                      + float(follow['wheat']))
-    maize_comm = float(s['maize_comm']) + float(p['maize_comm'])
-    wheat_comm = float(s['wheat_comm']) + float(p['wheat_comm'])
+                      + float(follow['wheat'])
+                      + float(rpay['wheat']) + float(w['wheat']))
+    maize_comm = float(p['maize_comm']) + float(r['maize_comm'])
+    wheat_comm = float(p['wheat_comm']) + float(r['wheat_comm'])
     maize_outstanding = max(0, (maize_value - maize_comm) - maize_received)
     wheat_outstanding = max(0, (wheat_value - wheat_comm) - wheat_received)
 
@@ -593,7 +606,10 @@ def sales_report(request):
     return render(request, 'reports/sales.html', {
         'current_user': user,
         'sales': sales,
+        'legacy_total_value': float(s['value_sum']),
         'promoter_sales': promoter_sales,
+        'reported_sales': reported_sales,
+        'warehouse_results': warehouse_results,
         'direct_sales': direct_sales_confirmed,
         'total_value': tv,
         'total_commission': tc,
@@ -769,11 +785,11 @@ def company_flow(request):
     raw_maize_out = _filter_date(RawMaterialIssuance.objects.filter(material_type='maize')).aggregate(t=Sum('num_bags_issued'))['t'] or 0
     raw_wheat_out = _filter_date(RawMaterialIssuance.objects.filter(material_type='wheat')).aggregate(t=Sum('num_bags_issued'))['t'] or 0
     
-    # Balance is ALWAYS ALL-TIME
+    # Balance is the current custody balance (BagPosition raw_store);
+    # the in/out figures above are old-record period activity.
+    from procurement.views import _get_raw_store_balance
     def _raw_bal(mat):
-        i = RawMaterialReceipt.objects.filter(material_type=mat).aggregate(t=Sum('num_bags'))['t'] or 0
-        o = RawMaterialIssuance.objects.filter(material_type=mat).aggregate(t=Sum('num_bags_issued'))['t'] or 0
-        return max(0, i - o)
+        return _get_raw_store_balance(mat)
     raw_maize_bal = _raw_bal('maize')
     raw_wheat_bal = _raw_bal('wheat')
 
@@ -805,11 +821,11 @@ def company_flow(request):
     maize_sacks_produced  = _filter_date(PackagingBatch.objects.filter(material_type='maize')).aggregate(t=Sum('qty_10kg'))['t'] or 0
     wheat_sacks_produced  = _filter_date(PackagingBatch.objects.filter(material_type='wheat')).aggregate(t=Sum('qty_10kg'))['t'] or 0
     
-    # Balance is ALWAYS ALL-TIME
+    # Flour balance is the current custody holding (PowderHolding).
     def _powder_bal(mat):
-        p = float(MillingBatch.objects.filter(material_type=mat).aggregate(t=Sum('bulk_powder_kg'))['t'] or 0)
-        u = float(PackagingBatch.objects.filter(material_type=mat).aggregate(t=Sum('powder_used_kg'))['t'] or 0)
-        return max(0.0, p - u)
+        from bag_stock.models import PowderHolding
+        return float(PowderHolding.objects.filter(
+            material=mat).aggregate(t=Sum('kg'))['t'] or 0)
     maize_powder_bal = _powder_bal('maize')
     wheat_powder_bal = _powder_bal('wheat')
 
@@ -826,12 +842,11 @@ def company_flow(request):
         ret_qs = CleanRawReturn.objects.filter(returned_by=u, status__in=['pending', 'accepted'])
         ret = _filter_date(ret_qs).aggregate(t=Sum('num_bags'))['t'] or 0
         
-        # Officer Balance is ALWAYS ALL-TIME
-        acc_full = CleanRawIssuance.objects.filter(issued_to=u, status='accepted').aggregate(t=Sum('num_bags'))['t'] or 0
-        mld_full = MillingBatch.objects.filter(production_officer=u).aggregate(a=Sum('bags_milled_new'), b=Sum('outstanding_bags_milled'))
-        mld_f_total = (mld_full['a'] or 0) + (mld_full['b'] or 0)
-        ret_full = CleanRawReturn.objects.filter(returned_by=u, status__in=['pending', 'accepted']).aggregate(t=Sum('num_bags'))['t'] or 0
-        bal = max(0, acc_full - mld_f_total - ret_full)
+        # Officer balance is the current custody holding
+        # (ProductionHolding clean bags in hand, both materials).
+        from bag_stock.models import ProductionHolding
+        bal = ProductionHolding.objects.filter(officer=u).aggregate(
+            t=Sum('bags'))['t'] or 0
         
         prod_officer_rows.append({'user': u, 'accepted': acc, 'milled': mld_total, 'returned': ret, 'balance': bal})
 
@@ -1013,15 +1028,12 @@ def md_insights(request):
     date_to_obj   = datetime.date.fromisoformat(f_to) if f_to else None
 
     # 1. Total Store Summary Layer (No money shown here)
-    m_in = RawMaterialReceipt.objects.filter(material_type='maize').aggregate(t=Sum('num_bags'))['t'] or 0
-    m_out = RawMaterialIssuance.objects.filter(material_type='maize').aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    dirty_maize = max(0, m_in - m_out)
+    from procurement.views import _get_raw_store_balance
+    dirty_maize = _get_raw_store_balance('maize')
     clean_maize = _get_clean_store_balance('maize')
     fg_maize    = _fg_balance('maize', '10kg')
 
-    w_in = RawMaterialReceipt.objects.filter(material_type='wheat').aggregate(t=Sum('num_bags'))['t'] or 0
-    w_out = RawMaterialIssuance.objects.filter(material_type='wheat').aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    dirty_wheat = max(0, w_in - w_out)
+    dirty_wheat = _get_raw_store_balance('wheat')
     clean_wheat = _get_clean_store_balance('wheat')
     fg_wheat    = _fg_balance('wheat', '10kg')
 
@@ -1385,13 +1397,10 @@ def record_monthly_snapshot(request):
     from procurement.models import RawMaterialReceipt, RawMaterialIssuance
 
     # 1. Store
-    raw_m_in = RawMaterialReceipt.objects.filter(material_type='maize').aggregate(t=Sum('num_bags'))['t'] or 0
-    raw_m_out = RawMaterialIssuance.objects.filter(material_type='maize').aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    dirty_maize = max(0, raw_m_in - raw_m_out)
+    from procurement.views import _get_raw_store_balance
+    dirty_maize = _get_raw_store_balance('maize')
 
-    raw_w_in = RawMaterialReceipt.objects.filter(material_type='wheat').aggregate(t=Sum('num_bags'))['t'] or 0
-    raw_w_out = RawMaterialIssuance.objects.filter(material_type='wheat').aggregate(t=Sum('num_bags_issued'))['t'] or 0
-    dirty_wheat = max(0, raw_w_in - raw_w_out)
+    dirty_wheat = _get_raw_store_balance('wheat')
 
     clean_maize = _get_clean_store_balance('maize')
     clean_wheat = _get_clean_store_balance('wheat')
@@ -1720,12 +1729,12 @@ def weekly_summary(request):
 
 
 def _production_officer_clean_balance(user, material_type):
-    """Clean bags in a production officer's hands (legacy lane):
-    accepted clean-store issuances minus bags milled minus bags returned."""
-    acc = CleanRawIssuance.objects.filter(issued_to=user, status='accepted', material_type=material_type).aggregate(t=Sum('num_bags'))['t'] or 0
-    mld = MillingBatch.objects.filter(production_officer=user, material_type=material_type).aggregate(t=Sum('bags_milled_new'))['t'] or 0
-    ret = CleanRawReturn.objects.filter(returned_by=user, material_type=material_type, status__in=['pending', 'accepted']).aggregate(t=Sum('num_bags'))['t'] or 0
-    return max(0, acc - mld - ret)
+    """Clean bags in a production officer's hands: the custody
+    holding (ProductionHolding), not old-record sums."""
+    from bag_stock.models import ProductionHolding
+    row = ProductionHolding.objects.filter(
+        officer=user, material=material_type).first()
+    return row.bags if row else 0
 
 
 @role_required('md')
@@ -1789,8 +1798,8 @@ def oversight(request):
         in_hand = issued_by[key] - received_by.get(key, 0)
         if in_hand > 0:
             holdings.append({
-                'who': f'Cleaner — {key}', 'what': 'Bags out for cleaning',
-                'detail': f'{in_hand} bags issued, not yet received back',
+                'who': f'Cleaner — {key}', 'what': 'Bags out for cleaning (old records)',
+                'detail': f'{in_hand} bags issued, not yet received back (old records)',
                 'link': 'clean_store:list',
             })
     # Production officers: clean bags, powder, finished packs.
@@ -1841,7 +1850,7 @@ def oversight(request):
     holdings.append({
         'who': 'Bran (raw store)', 'what': 'Bran sacks on hand',
         'detail': (f"Maize {get_bran_balance('maize')} sacks · "
-                   f"Wheat {get_bran_balance('wheat')} sacks (received minus sold)"),
+                   f"Wheat {get_bran_balance('wheat')} sacks on hand"),
         'link': 'reports:bran_sales',
     })
 

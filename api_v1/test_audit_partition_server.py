@@ -211,11 +211,13 @@ class SerializerTests(AuditBase):
         self.assertIn("status_label", out)
 
     def test_expense_viewer_status(self):
+        # Complete on record: nobody waits, even for a row created
+        # with the legacy pending status.
         from pricing.models import OperationalExpense
         exp = OperationalExpense.objects.create(
             date=timezone.localdate(), description="Fuel",
-            amount=Decimal("5000"), recorded_by=self.gm, status="pending")
-        self.assertEqual(serialize(exp, "md", user=self.md)
-                         ["viewer_status"], "waiting")
-        self.assertEqual(serialize(exp, "gm", user=self.gm)
-                         ["viewer_status"], "pending")
+            amount=Decimal("5000"), recorded_by=self.md, status="pending")
+        self.assertEqual(exp.status, "approved")
+        out = serialize(exp, "md", user=self.md)
+        self.assertEqual(out["viewer_status"], "complete")
+        self.assertEqual(out["status_label"], "Complete")

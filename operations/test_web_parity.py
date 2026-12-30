@@ -147,6 +147,7 @@ class WebParityTests(TestCase):
         self.assertEqual(r.status_code, 403)
         r = self.clients['gm'].post(reverse('operations:bran_home'), {
             'action': 'confirm', 'collection_id': c.pk,
+            'total_amount': '6000',
             'amount_paid': '3000', 'payment_status': 'partial',
             'payment_method': 'cash'})
         self.assertEqual(r.status_code, 302)
@@ -163,14 +164,39 @@ class WebParityTests(TestCase):
         self.assertEqual(r.status_code, 403)
         r = self.clients['gm'].get(reverse('pricing:expenses'))
         self.assertEqual(r.status_code, 403)
+        # Large MD expense with no photo: saves, complete at once.
+        r = self.clients['md'].get(reverse('pricing:new_expense'))
+        self.assertContains(r, 'photo is optional')
+        self.assertContains(r, 'Save expense')
+        self.assertNotContains(r, 'approve or reject')
         r = self.clients['md'].post(reverse('pricing:new_expense'), {
-            'date': self.today, 'description': 'MD fuel', 'amount': '5000',
+            'date': self.today, 'description': 'MD fuel', 'amount': '50000',
             'notes': ''})
         self.assertEqual(r.status_code, 302, r.content[:800])
+        exp = OperationalExpense.objects.get(description='MD fuel')
+        self.assertEqual(exp.status, 'approved')
+        self.assertEqual(exp.attachment_id, '')
+        # With a photo attached it is kept, still complete.
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        r = self.clients['md'].post(reverse('pricing:new_expense'), {
+            'date': self.today, 'description': 'MD repairs',
+            'amount': '90000', 'notes': '',
+            'photo': SimpleUploadedFile('receipt.jpg', b'fake-jpeg',
+                                        content_type='image/jpeg')})
+        self.assertEqual(r.status_code, 302, r.content[:800])
+        exp = OperationalExpense.objects.get(description='MD repairs')
+        self.assertEqual(exp.status, 'approved')
+        self.assertTrue(exp.attachment_id)
         r = self.clients['md'].get(reverse('pricing:expenses'))
         self.assertContains(r, 'MD fuel')
         self.assertContains(r, 'MD expense')
+        self.assertContains(r, 'Complete')
         self.assertNotContains(r, 'GM fuel')
+        # Decisions page has no expense queue for anyone.
+        r = self.clients['md'].get(reverse('decisions_home'))
+        self.assertNotContains(r, 'expense_approve')
+        r = self.clients['gm'].get(reverse('decisions_home'))
+        self.assertNotContains(r, 'MD fuel')
 
     def test_view_as_md_only_read_only_audited(self):
         u = self.users

@@ -22,6 +22,7 @@
 {% if current_user.role == 'manager' and c.status == 'pending_gm' %}
 <form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">{% csrf_token %}
 <input type="hidden" name="action" value="confirm"><input type="hidden" name="collection_id" value="{{ c.pk }}">
+<label>Total ₦<input name="total_amount" type="number" min="0" step="0.01" required></label>
 <label>Amount paid ₦<input name="amount_paid" type="number" min="0" step="0.01" required></label>
 <label>Payment<select name="payment_status" required><option value="">Select</option><option value="full">Full</option><option value="partial">Partial</option></select></label>
 <label>Method<select name="payment_method"><option value="cash">Cash</option><option value="transfer">Transfer</option><option value="mixed">Mixed</option></select></label>

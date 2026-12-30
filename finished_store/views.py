@@ -9,12 +9,27 @@ import datetime
 
 
 def _fg_balance(material_type, product_size):
-    from finished_store.models import FinishedGoodsReturn
-    # Only count ACCEPTED receipts toward the balance (pending receipts not yet acknowledged)
-    received = FinishedGoodsReceipt.objects.filter(material_type=material_type, product_size=product_size, status='accepted').aggregate(t=Sum('qty_received'))['t'] or 0
-    issued   = FinishedGoodsIssuance.objects.filter(material_type=material_type, product_size=product_size, status='accepted').aggregate(t=Sum('qty_issued'))['t'] or 0
-    returned = FinishedGoodsReturn.objects.filter(material_type=material_type, product_size=product_size, status='accepted').aggregate(t=Sum('qty_returned'))['t'] or 0
-    return received - issued + returned
+    """Finished packs on hand: the one custody balance
+    (FinishedStoreStock, as stock_by_location/custody show it).
+    The old accepted-receipts-minus-issuances sum is an old-records
+    figure only and must not be shown or gated on as stock."""
+    from decimal import Decimal, InvalidOperation
+    from bag_stock.models import FinishedStoreStock
+    try:
+        size = Decimal(str(product_size).replace('kg', ''))
+    except InvalidOperation:
+        return 0
+    return FinishedStoreStock.objects.filter(
+        material=material_type, pack_size_kg=size).aggregate(
+        t=Sum('packs'))['t'] or 0
+
+
+def _fg_available(material_type):
+    """Finished 10kg packs that can still be sent: on hand minus
+    Pending (sent, waiting for the receiver to accept)."""
+    from api_v1.balances import pending_finished_packs
+    return _fg_balance(material_type, '10kg') - pending_finished_packs(
+        material_type)
 
 
 @role_required('store_officer', 'md')
@@ -140,9 +155,9 @@ def issue_fg(request):
             if not date_val or qty_issued <= 0 or not buyer_name or not approver_id:
                 error = 'All fields required (Date, Quantity, Buyer Name, Approver).'
             else:
-                balance = _fg_balance(material_type, product_size)
+                balance = _fg_available(material_type)
                 if qty_issued > balance:
-                    error = f'Not enough stock. Current {material_type.title()} balance: {balance} packs.'
+                    error = f'Not enough stock. {material_type.title()} Available: {balance} packs.'
                 else:
                     approver = get_object_or_404(User, pk=approver_id)
                     issuance = FinishedGoodsIssuance.objects.create(
@@ -211,9 +226,9 @@ def create_sm_collection(request):
             if not sm_id or qty_sacks <= 0:
                 error = 'Sales Manager and quantity are required.'
             else:
-                balance = _fg_balance(material_type, '10kg')
+                balance = _fg_available(material_type)
                 if qty_sacks > balance:
-                    error = (f'Not enough stock. Current {material_type.title()} balance: '
+                    error = (f'Not enough stock. {material_type.title()} Available: '
                              f'{balance} packs. Requested: {qty_sacks}.')
                 else:
                     sm = get_object_or_404(User, pk=sm_id, role='sales_manager')
@@ -443,10 +458,13 @@ def warehouses(request):
 def record_delivery(request):
     """Finished Goods Officer records a delivery to a warehouse.
 
-    Date is automatic and locked (today). The goods leave the store
-    through a linked FinishedGoodsIssuance (channel 'warehouse'), so
-    stock is deducted exactly like any other issuance — only once the
-    receiver confirms.
+    Date is automatic and locked (today). Same canonical rules as
+    the app/API: the MD warehouse price for the material must be set
+    and is snapshotted on the delivery (later price changes never
+    touch it), quantity is capped at Available finished packs
+    (on hand minus Pending), and confirming debits
+    FinishedStoreStock exactly once. Sending only moves
+    Available -> Pending; the total stays until confirmation.
     """
     from sales.views import valid_phone
     from procurement.models import MATERIAL_CHOICES
@@ -487,9 +505,18 @@ def record_delivery(request):
             elif material_type not in dict(MATERIAL_CHOICES):
                 error = 'Choose maize or wheat.'
             else:
+                from api_v1.changes_20261230 import warehouse_price
+                price = warehouse_price(material_type)
                 balance = _fg_balance(material_type, '10kg')
-                if quantity > balance:
-                    error = f'Not enough stock. Current {material_type.title()} balance: {balance} packs.'
+                available = _fg_available(material_type)
+                if price is None:
+                    error = (f'The MD has not set the warehouse price for '
+                             f'{material_type} yet. Ask the MD to set it '
+                             f'before goods go to a warehouse.')
+                elif quantity > available:
+                    error = (f'Not enough stock. {material_type.title()} '
+                             f'Available: {available} packs '
+                             f'(Total {balance}, the rest is Pending).')
                 else:
                     from django.db import transaction
                     with transaction.atomic():
@@ -521,11 +548,14 @@ def record_delivery(request):
                             recorded_by=user,
                             issuance=issuance,
                             notes=notes,
+                            unit_price=price,
+                            price_set_at=datetime.datetime.now(
+                                datetime.timezone.utc),
                         )
                     log_action(request, user, 'finished_store', 'RECORD_WAREHOUSE_DELIVERY',
                                f'Recorded delivery "{delivery_name}": {quantity} x {material_type} packs to {delivery.display_warehouse_name} for {supply_to}',
                                'WarehouseDelivery', delivery.pk)
-                    messages.success(request, f'Delivery "{delivery_name}" recorded. Pending — waiting for the receiver to confirm. Finished store {material_type} balance is still {balance} packs — stock deducts only when the delivery is confirmed.')
+                    messages.success(request, f'Delivery "{delivery_name}" recorded at the MD warehouse price ₦{price:,.0f} per pack. Pending — waiting for the receiver to confirm. Finished store {material_type}: Total still {balance} packs, Available now {_fg_available(material_type)} — stock deducts only when the delivery is confirmed.')
                     return redirect('finished_store:deliveries_report')
         except Exception as e:
             error = f'Error saving delivery: {e}'
@@ -533,8 +563,8 @@ def record_delivery(request):
         'current_user': user, 'error': error,
         'today': datetime.date.today().isoformat(),
         'material_choices': MATERIAL_CHOICES,
-        'balance_maize': _fg_balance('maize', '10kg'),
-        'balance_wheat': _fg_balance('wheat', '10kg'),
+        'balance_maize': _fg_available('maize'),
+        'balance_wheat': _fg_available('wheat'),
     })
 
 
@@ -583,9 +613,10 @@ def confirm_delivery(request, pk):
     General Manager phones the receiver and records the confirmation
     or the difference reported — the same actor as the API
     warehouse-deliveries verify/reject endpoints. The Managing
-    Director may view read-only. Confirming accepts the linked
-    issuance, which is what deducts the goods from finished-store
-    stock.
+    Director may view read-only. Confirming debits
+    FinishedStoreStock through the same canonical accept the API
+    uses, exactly once; if the stock is no longer there the whole
+    confirmation rolls back and the delivery stays Pending.
     """
     from django.utils import timezone
     user = get_current_user(request)
@@ -595,14 +626,31 @@ def confirm_delivery(request, pk):
         confirmer = request.POST.get('confirmed_by_name', '').strip() or delivery.supply_to
         note = request.POST.get('confirm_note', '').strip()
         if action == 'confirm':
-            delivery.status = 'accepted'
-            delivery.confirmed_by_name = confirmer
-            delivery.confirmed_at = timezone.now()
-            delivery.confirm_note = note
-            delivery.save(update_fields=['status', 'confirmed_by_name', 'confirmed_at', 'confirm_note'])
-            if delivery.issuance:
-                delivery.issuance.status = 'accepted'
-                delivery.issuance.save(update_fields=['status'])
+            from django.db import transaction
+            from api_v1.custody import accept_warehouse_delivery
+            try:
+                with transaction.atomic():
+                    locked = WarehouseDelivery.objects.select_for_update().get(
+                        pk=delivery.pk, status='pending')
+                    # Canonical debit of FinishedStoreStock; raises
+                    # (and rolls back) if the packs are not there.
+                    accept_warehouse_delivery(locked)
+                    locked.status = 'accepted'
+                    locked.received_quantity = locked.quantity
+                    locked.confirmed_by_name = confirmer
+                    locked.confirmed_at = timezone.now()
+                    locked.confirm_note = note
+                    locked.save(update_fields=[
+                        'status', 'received_quantity', 'confirmed_by_name',
+                        'confirmed_at', 'confirm_note'])
+                    if locked.issuance:
+                        locked.issuance.status = 'accepted'
+                        locked.issuance.save(update_fields=['status'])
+                    delivery = locked
+            except Exception as exc:
+                messages.error(request, f'Could not confirm this delivery: {exc} '
+                                        'It stays Pending — check the finished store stock.')
+                return redirect('finished_store:deliveries_report')
             log_action(request, user, 'finished_store', 'CONFIRM_WAREHOUSE_DELIVERY',
                        f'Receiver {confirmer} confirmed delivery "{delivery.delivery_name}" ({delivery.quantity} x {delivery.material_type})',
                        'WarehouseDelivery', delivery.pk)

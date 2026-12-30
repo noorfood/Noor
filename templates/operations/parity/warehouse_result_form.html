@@ -1,24 +1,28 @@
 {% extends 'rebuild/base.html' %}{% block title %}Record warehouse result{% endblock %}{% block breadcrumb %}Record warehouse result{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">WAREHOUSE</div><h1>Record warehouse result</h1></div></div>
-<section class="panel form-panel"><div class="form-heading"><h2>{% if locked %}{{ locked.warehouse_name }} — still hold {{ locked.still_hold }} packs · owed ₦{{ locked.owe }}{% else %}What the warehouse sold, returned and paid{% endif %}</h2></div>
+<section class="panel form-panel"><div class="form-heading"><h2>{% if locked %}{{ locked.warehouse_name }}{% else %}Record result{% endif %}</h2>
+{% if locked %}<p class="field-hint">Maize: {{ locked.by_material.maize.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.maize.owe }} &nbsp;·&nbsp; Wheat: {{ locked.by_material.wheat.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.wheat.owe }}</p>{% endif %}</div>
 <form method="post">{% csrf_token %}
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <div class="form-grid">
 {% if not locked %}<div class="field field-wide"><label for="warehouse_name">Warehouse</label>
 <select id="warehouse_name" name="warehouse_name" required><option value="">Select</option>
-{% for r in rows %}<option value="{{ r.warehouse_name }}">{{ r.warehouse_name }} — still hold {{ r.still_hold }} · owed ₦{{ r.owe }}</option>{% endfor %}</select></div>{% endif %}
+{% for r in rows %}<option value="{{ r.warehouse_name }}"{% if posted.warehouse_name == r.warehouse_name %} selected{% endif %} data-maize-packs="{{ r.by_material.maize.packs_with_warehouse }}" data-maize-owe="{{ r.by_material.maize.owe }}" data-wheat-packs="{{ r.by_material.wheat.packs_with_warehouse }}" data-wheat-owe="{{ r.by_material.wheat.owe }}">{{ r.warehouse_name }}</option>{% endfor %}</select>
+<span class="field-hint" id="packs-with-warehouse"></span></div>{% endif %}
 <div class="field"><label for="material">Product</label>
-<select id="material" name="material" required><option value="">Select</option><option value="maize">Maize</option><option value="wheat">Wheat</option></select></div>
-<div class="field"><label for="packs_sold">Packs sold</label><input id="packs_sold" name="packs_sold" type="number" min="0" step="1" inputmode="numeric"></div>
-<div class="field"><label for="returned_packs">Packs returned</label><input id="returned_packs" name="returned_packs" type="number" min="0" step="1" value="0" inputmode="numeric"><span class="field-hint">Returned packs stay Pending until the Finished Goods Store accepts them.</span></div>
+<select id="material" name="material" required><option value="">Select</option><option value="maize"{% if posted.material == 'maize' %} selected{% endif %}>Maize</option><option value="wheat"{% if posted.material == 'wheat' %} selected{% endif %}>Wheat</option></select></div>
+<div class="field"><label for="amount_paid">Money paid (₦)</label><input id="amount_paid" name="amount_paid" type="number" min="0" step="any" inputmode="decimal" value="{{ posted.amount_paid|default:'' }}"></div>
+<div class="field"><label for="returned_packs">Packs returned <span class="optional">Optional</span></label><input id="returned_packs" name="returned_packs" type="number" min="0" step="1" value="{{ posted.returned_packs|default:'0' }}" inputmode="numeric"></div>
 <div class="field"><label for="payment_type">Payment</label>
-<select id="payment_type" name="payment_type" required><option value="">Select</option><option value="full">Full</option><option value="partial">Partial</option></select></div>
-<div class="field"><label for="amount_paid">Amount paid (₦)</label><input id="amount_paid" name="amount_paid" type="number" min="0" step="any" inputmode="decimal"></div>
+<select id="payment_type" name="payment_type" required><option value="">Select</option><option value="full"{% if posted.payment_type == 'full' %} selected{% endif %}>Full</option><option value="partial"{% if posted.payment_type == 'partial' %} selected{% endif %}>Partial</option></select></div>
 <div class="field"><label for="method">How they paid</label>
-<select id="method" name="method"><option value="">Select</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select></div>
+<select id="method" name="method"><option value="">Select</option><option value="cash"{% if posted.method == 'cash' %} selected{% endif %}>Cash</option><option value="transfer"{% if posted.method == 'transfer' %} selected{% endif %}>Transfer</option></select></div>
 </div>
 <div class="form-actions"><button class="button button-primary" type="submit">Record result</button>
 <a class="button button-secondary" href="{% url 'operations:warehouse_accounts' %}">Cancel</a></div>
 </form></section>
+<script>
+(function(){var sel=document.getElementById('warehouse_name'),out=document.getElementById('packs-with-warehouse');if(!sel||!out)return;function show(){var o=sel.options[sel.selectedIndex];if(!o||!o.value){out.textContent='';return;}out.textContent='Maize: '+o.dataset.maizePacks+' packs with warehouse · owed ₦'+o.dataset.maizeOwe+' · Wheat: '+o.dataset.wheatPacks+' packs with warehouse · owed ₦'+o.dataset.wheatOwe;}sel.addEventListener('change',show);show();})();
+</script>
 {% endblock %}

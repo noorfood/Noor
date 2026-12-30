@@ -38,12 +38,17 @@ class PartialMoneyReceiptTests(TestCase):
             with transaction.atomic(): self.receive('30',key=key)
         self.assertEqual(self.h.receipts.count(),1)
     def test_review_preserved_and_requires_resolution_for_completion(self):
+        # Sarah 2026-12-30: review = reject back to sender; receipts
+        # freeze until sender Confirm return / Against -> MD -> GM.
         self.receive('30');decide_money_handover(handover_id=self.h.pk,actor=self.gm,decision='review',reason='Please verify')
-        with self.assertRaises(ValidationError):self.receive('70')
-        self.receive('20');self.receive('50',note='Remainder received')
-        self.h.refresh_from_db();self.assertEqual(self.h.status,'confirmed')
-        self.assertEqual(self.h.events.get(kind='review').reason,'Please verify')
-        self.assertEqual(sum(self.h.receipts.values_list('amount',flat=True)),Decimal('100'))
+        self.h.refresh_from_db()
+        self.assertEqual(self.h.dispute_stage,'rejected_waiting_sender')
+        with self.assertRaises(ValidationError):self.receive('20')
+        from api_v1.handover_ops import confirm_return_dispute
+        confirm_return_dispute('money-handovers',self.h.pk,{},self.sm,'sales_manager')
+        self.h.refresh_from_db()
+        self.assertEqual(self.h.dispute_stage,'return_confirmed')
+        self.assertEqual(sum(self.h.receipts.values_list('amount',flat=True)),Decimal('30'))
         with self.assertRaises(ValidationError):self.receive('1')
     def test_view_receipt_and_rollback_when_audit_fails(self):
         self.client.post(reverse('login'),{'username':self.gm.username,'password':'fictional-test-password-837!'})

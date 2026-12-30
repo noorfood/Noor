@@ -6,13 +6,13 @@
 <div class="metric-card"><strong class="metric-value">{{ row.received }}</strong><span class="metric-label">Packs received</span></div>
 <div class="metric-card"><strong class="metric-value">{{ row.sold }}</strong><span class="metric-label">Packs sold</span></div>
 <div class="metric-card"><strong class="metric-value">{{ row.returned }}</strong><span class="metric-label">Packs returned{% if row.returned_pending %} · {{ row.returned_pending }} pending Finished Store{% endif %}</span></div>
-<div class="metric-card"><strong class="metric-value">{{ row.still_hold }}</strong><span class="metric-label">Still in their hand</span></div>
+<div class="metric-card"><strong class="metric-value">{{ row.remaining_unpaid_packs }}</strong><span class="metric-label">Unpaid packs still with warehouse</span></div>
 <div class="metric-card"><strong class="metric-value">₦{{ row.paid }}</strong><span class="metric-label">Paid</span></div>
-<div class="metric-card"><strong class="metric-value">₦{{ row.owe }}</strong><span class="metric-label">Owed</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ row.outstanding }}</strong><span class="metric-label">Outstanding</span></div>
 </div>
 <section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">BY MATERIAL</span><h2>Maize and wheat</h2></div></div>
-<div class="table-scroll"><table><thead><tr><th>Material</th><th class="number">Received</th><th class="number">Sold</th><th class="number">Returned</th><th class="number">Still hold</th><th class="number">Paid</th><th class="number">Owed</th></tr></thead><tbody>
-{% for mat, b in row.by_material.items %}<tr><td><span class="material-dot{% if mat == 'wheat' %} wheat{% endif %}"></span>{{ mat|title }}</td><td class="number">{{ b.received }}</td><td class="number">{{ b.sold }}</td><td class="number">{{ b.returned }}</td><td class="number">{{ b.still_hold }}</td><td class="number">₦{{ b.paid }}</td><td class="number">₦{{ b.owe }}</td></tr>{% endfor %}
+<div class="table-scroll"><table><thead><tr><th>Material</th><th class="number">Received</th><th class="number">Sold</th><th class="number">Returned</th><th class="number">Unpaid packs still there</th><th class="number">Paid</th><th class="number">Outstanding</th></tr></thead><tbody>
+{% for mat, b in row.by_material.items %}<tr><td><span class="material-dot{% if mat == 'wheat' %} wheat{% endif %}"></span>{{ mat|title }}</td><td class="number">{{ b.received }}</td><td class="number">{{ b.sold }}</td><td class="number">{{ b.returned }}{% if b.returned_pending %} · {{ b.returned_pending }} pending{% endif %}</td><td class="number">{{ b.remaining_unpaid_packs }}</td><td class="number">₦{{ b.paid }}</td><td class="number">₦{{ b.outstanding }}</td></tr>{% endfor %}
 </tbody></table></div></section>
 <a class="button button-secondary" href="{% url 'operations:warehouse_accounts' %}">Back to warehouse accounts</a>
 {% endblock %}

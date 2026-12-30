@@ -2,6 +2,7 @@
 {% block title %}Direct Insights — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Direct Insights{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MD INSIGHTS</div><h1>Direct insights</h1></div></div>
+<div class="notice">Balances on this page are the current stock and money in hand. Period in/out figures are old-record activity for the chosen dates and are not balances.</div>
 <section class="panel form-panel"><div class="form-heading"><h2>Filter</h2></div>
 <form method="get"><input type="hidden" name="range" value="{{ active_range }}">
 {% include 'partials/date_toggles.html' with active_range=active_range %}

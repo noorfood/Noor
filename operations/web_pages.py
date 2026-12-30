@@ -115,8 +115,14 @@ def warehouse_record_result(request, key=None):
                 return redirect('operations:warehouse_detail', key=key)
             return redirect('operations:warehouse_accounts')
         try:
-            error = json.loads(resp.content).get('error', {}).get(
-                'message', 'Check the fields.')
+            _body = json.loads(resp.content)
+            error = _body.get('message') or _body.get(
+                'error', {}).get('message', 'Check the fields.')
+            _fields = _body.get('fields') or {}
+            _detail = ' '.join(
+                str(v[0]) for v in _fields.values() if v)
+            if _detail and _detail not in error:
+                error = f'{error} {_detail}'
         except Exception:
             error = 'Check the fields.'
     return render(request, 'operations/parity/warehouse_result_form.html',
@@ -150,10 +156,31 @@ def labour(request):
 @role_required('md')
 def control(request):
     """Managing Director Control hub — same entries as the app,
-    factory reset last with its safeguards (type RESET + MD password)."""
+    factory reset last with its safeguards (type RESET + MD password).
+    The MD also sets his own Call MD phone here (2026-12-30f)."""
+    from api_v1.md_phone import clean_phone
     user = get_current_user(request)
     error = None
-    if request.method == 'POST':
+    error_action = request.POST.get('action') if request.method == 'POST' else None
+    if request.method == 'POST' and \
+            request.POST.get('action') == 'md_phone':
+        if request.session.get('impersonate_id'):
+            error = 'Exit view-as first to set your phone number.'
+        else:
+            cleaned, phone_error = clean_phone(
+                request.POST.get('md_phone'))
+            if phone_error:
+                error = phone_error
+            else:
+                user.phone = cleaned
+                user.save(update_fields=['phone'])
+                messages.success(
+                    request,
+                    'Your phone number is saved. Staff can call you '
+                    'from Help.' if cleaned else
+                    'Your phone number is cleared.')
+                return redirect('operations:control')
+    elif request.method == 'POST':
         if request.session.get('impersonate_id'):
             error = 'Factory reset is closed while viewing as staff.'
         elif request.POST.get('confirm') != 'RESET':
@@ -166,7 +193,20 @@ def control(request):
             messages.success(request, 'Factory reset complete.')
             return redirect('dashboard')
     return render(request, 'operations/parity/control.html',
-                  _ctx(request, error=error))
+                  _ctx(request, error=error, error_action=error_action,
+                       md_phone=user.phone or '',
+                       md_phone_set=bool(user.phone)))
+
+
+def help_page(request):
+    """Help with Call MD (2026-12-30f): tel: link when the MD has
+    set his number in Control, a clear not-set note when he has not."""
+    user = get_current_user(request)
+    if not user:
+        return redirect('login')
+    from api_v1.md_phone import md_phone_payload
+    return render(request, 'operations/parity/help.html',
+                  _ctx(request, **md_phone_payload()))
 
 
 def notifications(request):

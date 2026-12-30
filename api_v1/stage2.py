@@ -147,12 +147,13 @@ POSITIVE_FIELDS = (
     "price", "price_per_unit", "unit_price", "price_per_sack",
     "cost_per_bag", "amount", "total", "total_sale_value",
     "approx_weight_kg", "weight_kg", "clean_weight_kg",
-    "target_packs", "reward_amount", "credit_limit", "default_limit",
+    "target_packs", "reward_amount",
 )
 NONNEGATIVE_FIELDS = (
     "qty_returned", "qty_pieces_sold", "qty_pieces_returned",
     "counted_packs", "amount_paid", "paid_now", "balance",
     "amount_received_cash", "amount_received_transfer", "loss_weight_kg",
+    "default_limit",
     "shortage_qty", "amount_received", "money_received",
 )
 # Packs/bags are whole numbers (Sarah item 19); kg/money may decimal.

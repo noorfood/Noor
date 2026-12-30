@@ -3,7 +3,7 @@
 One role-gated page in the existing sunflower/blue rebuild brand covering
 the new functions that need web parity: target-reward payments
 (commission is retained at sale, nothing to approve/pay),
-expense decisions, direct-sale MD confirm/reject, warehouse reject,
+direct-sale MD confirm/reject, warehouse reject,
 stock adjustments, and device sign-out. Session auth matches the rest
 of the website (request.session['user_id'] / ['user_role']).
 """
@@ -59,7 +59,6 @@ def decisions_home(request):
         _handle_post(request, user, role)
         return redirect("decisions_home")
 
-    Expense = apps.get_model("pricing", "OperationalExpense")
     Direct = apps.get_model("sales", "DirectSalePayment")
     Delivery = apps.get_model("finished_store", "WarehouseDelivery")
     Target = apps.get_model("pricing", "SalesTarget")
@@ -74,12 +73,8 @@ def decisions_home(request):
         "current_user": user,
         "role": role,
         "target_rewards_pending": rewards,
-        # MD decides expenses/direct sales; GM sees his own records.
-        # GM verifies warehouse deliveries; MD keeps oversight.
-        # Expenses are MD-only: the GM sees none anywhere.
-        "expenses_pending": (Expense.objects.filter(status="pending")
-                             .order_by("-date")[:50]
-                             if role == "md" else Expense.objects.none()),
+        # Expenses are complete when the MD records them: they are
+        # never a decision queue, and the GM sees none anywhere.
         # Direct sales complete on save: never a decision queue.
         "direct_pending": Direct.objects.none(),
         "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],
@@ -129,26 +124,9 @@ def _handle_post(request, user, role):
         else:
             messages.error(request, "That reward is not payable yet.")
     elif action in ("expense_approve", "expense_reject"):
-        if role != "md":
-            messages.error(request, "Only the Managing Director decides expenses.")
-            return
-        Expense = apps.get_model("pricing", "OperationalExpense")
-        obj = Expense.objects.filter(pk=pk, status="pending").first()
-        if obj:
-            obj.status = "approved" if action == "expense_approve" else "rejected"
-            obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
-            obj.decision_note = note; obj.save()
-            sender = _user_by_id(obj.recorded_by_id)
-            _notify("expense_decided", actor=user, sender=sender,
-                    receiver=sender,
-                    extra_users=(sender,) if sender else (),
-                    reference=f"api:expenses:{obj.pk}",
-                    dedupe_suffix=f"decision:{obj.status}",
-                    payload={"resource": "expenses", "record_id": obj.pk,
-                             "decision": obj.status})
-            messages.success(request, f"Expense {obj.status}.")
-        else:
-            messages.error(request, "That expense is not waiting.")
+        messages.info(request, "Expenses are complete when the Managing "
+                               "Director records them. There is nothing "
+                               "to decide.")
     elif action in ("direct_confirm", "direct_reject"):
         messages.info(request, "Direct sales are completed when the General Manager "
                                "saves them. There is nothing to decide.")

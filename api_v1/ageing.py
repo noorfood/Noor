@@ -12,7 +12,7 @@ the notification core (``api_v1.notifications.notify_event``) to remind:
 * older than ``escalation_hours`` (default 96h): ``ageing_escalation``
   (critical) to the receiver plus the MD only. Escalation replaces the
   plain reminder for that item (never both at once).
-  Reviewer queues (expense/direct/correction = MD, bran/warehouse = GM,
+  Reviewer queues (correction = MD, bran/warehouse = GM,
   flagged milling = its warning/critical tier) age only to
   that reviewer tier.
 
@@ -65,8 +65,7 @@ SOURCES = [
     ("warehouse_delivery", "finished_store", "WarehouseDelivery",
      ("pending", "not_verified"), GM,
      "warehouse-deliveries", GM, "status"),
-    ("expense", "pricing", "OperationalExpense", ("pending",), MD,
-     "expenses", MD, "status"),
+    # Expenses are complete on record: never ageing/waiting.
     ("bran_collection", "api_v1", "BranCollection", ("pending_gm",), GM,
      "bran-collections", GM, "status"),
     ("correction", "api_v1", "RecordCorrection", ("pending",), MD,

@@ -12,11 +12,13 @@ import datetime
 
 
 def _get_clean_store_balance(material_type):
-    """Clean raw store balance = receipts - issuances + returns (per material type)."""
-    receipts = CleanRawReceipt.objects.filter(material_type=material_type).aggregate(total=db_models.Sum('num_bags'))['total'] or 0
-    issued = CleanRawIssuance.objects.filter(material_type=material_type).exclude(status='rejected').aggregate(total=db_models.Sum('num_bags'))['total'] or 0
-    returned = CleanRawReturn.objects.filter(material_type=material_type, status='accepted').aggregate(total=db_models.Sum('num_bags'))['total'] or 0
-    return receipts - issued + returned
+    """Clean bags on hand: the one custody balance (BagPosition
+    clean_store, as stock_by_location shows it; its Pending part is
+    bags sent to production awaiting acceptance)."""
+    from bag_stock.models import BagPosition
+    row = BagPosition.objects.filter(
+        material=material_type, location='clean_store').first()
+    return row.bags if row else 0
 
 
 @role_required('store_officer', 'manager', 'md')

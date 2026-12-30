@@ -277,7 +277,10 @@ def company_flow(params=None):
             BranReceipt, "qty_sacks", start, end, "material_type")),
         "sold_bags": _mat_out(_by_mat(
             BranSale, "qty_sacks", start, end, "material_type")),
-        "revenue": _s(_sum(BranSale, "total_amount", start, end)),
+        # Revenue = money received, same as FP/sales basis.
+        "revenue": _s(_sum(BranSale, "amount_cash", start, end)
+                      + _sum(BranSale, "amount_transfer", start, end)),
+        "revenue_basis": "money_received",
     }
     records = []
     if Raw is not None:
@@ -450,13 +453,21 @@ def sales_report(params=None):
                 "commission": ("0" if key == "warehouse" else None),
             })
         channels.append({
-            "key": "bran", "label": "Bran sales", "packs": _s(_sum(
-                BranSale, "qty_sacks", start, end)),
+            "key": "bran", "label": "Bran sales",
+            # Bags, not packs: packs stays 0 so channel packs sum
+            # to total packs; bags carry the bran quantity.
+            "bags": _s(_sum(BranSale, "qty_sacks", start, end)),
+            "packs": "0",
+            "unit": "bags",
             "revenue": fp["bran_revenue"], "by_material": {
-                m: {"packs": _s(_sum(BranSale, "qty_sacks", start, end,
-                                     material_type=m)),
-                    "revenue": _s(_sum(BranSale, "total_amount",
-                                       start, end, material_type=m))}
+                m: {"bags": _s(_sum(BranSale, "qty_sacks", start, end,
+                                    material_type=m)),
+                    "packs": "0",
+                    "revenue": _s(
+                        _sum(BranSale, "amount_cash", start, end,
+                             material_type=m)
+                        + _sum(BranSale, "amount_transfer", start,
+                               end, material_type=m))}
                 for m in MATERIALS},
             "commission": None})
     # Sales by day: Monday..Sunday aggregates (Sarah item F/33),
@@ -477,7 +488,8 @@ def sales_report(params=None):
         add_rows(Reported, "date", "material", "total")
         add_rows(Team, "date", "material_type", "gross_value",
                  is_corrected=False)
-        add_rows(Direct, "date", "material_type", "total_sale_value")
+        add_rows(Direct, "date", "material_type", "total_sale_value",
+                 status__in=("completed", "confirmed"))
         # Warehouse revenue = money recorded on results.
         WP = _m("api_v1.WarehousePayment")
         add_rows(WP, "date", "material", "amount")
@@ -513,7 +525,9 @@ def sales_report(params=None):
                        if paid is not None else None,
                        "commission": _s(o.commission_amount)}))
     if Direct is not None:
-        for o in _qs(Direct, start, end).order_by("-date", "-id")[:25]:
+        for o in _qs(Direct, start, end,
+                     status__in=("completed", "confirmed")
+                     ).order_by("-date", "-id")[:25]:
             records.append(_row(
                 names, id=o.pk, reference=f"DSL-{o.pk}",
                 title=o.buyer_name or "Customer not named",
@@ -541,6 +555,13 @@ def sales_report(params=None):
             "channels": channels,
             "by_material": (fp["by_material"] if fp else {}),
             "total_revenue": fp["revenue"]["total"] if fp else None,
+            "total_packs": (_s(sum(
+                (_dec(c["packs"]) or D0) for c in channels))
+                if channels else None),
+            "basis": ("Direct completed/confirmed + Sales "
+                      "Managers/team not corrected + warehouse "
+                      "results; revenue also includes bran money "
+                      "received (bran bags separate, not packs)."),
             "commission_total": fp["commission"] if fp else None,
             "bonus_total": fp["bonus"] if fp else None,
             "money_collected": fp["money_collected"] if fp else None,
@@ -629,6 +650,8 @@ def money_trail(params=None, role=None):
             "warehouse_outstanding": _s(sum(
                 (_dec(a.get("outstanding")) or D0)
                 for a in wh)),
+            "warehouse_outstanding_scope": (
+                "month_end" if month else "all_time_now"),
             "records": records, "expenses": expenses}
 
 

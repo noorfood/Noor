@@ -12,14 +12,6 @@
 {% empty %}<tr><td colspan="6" class="empty-state">No target reward waiting.</td></tr>{% endfor %}
 </tbody></table></div></section>
 
-<section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">EXPENSES</div><h2>Waiting decision</h2></div></div>
-<div class="table-scroll"><table><thead><tr><th>Date</th><th>Description</th><th class="number">Amount (₦)</th><th>Action</th></tr></thead><tbody>
-{% for e in expenses_pending %}<tr><td>{{ e.date }}</td><td>{{ e.description }}</td><td class="number">₦{{ e.amount|floatformat:0 }}</td>
-<td><form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ e.pk }}"><button class="button button-primary" name="action" value="expense_approve">Approve</button> <button class="button button-secondary" name="action" value="expense_reject">Reject</button></form></td></tr>
-{% empty %}<tr><td colspan="4" class="empty-state">Nothing waiting.</td></tr>{% endfor %}
-</tbody></table></div></section>
-
-
 <section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">WAREHOUSE</div><h2>Deliveries waiting verification</h2></div></div>
 <div class="table-scroll"><table><thead><tr><th>Date</th><th>Delivery</th><th>Supply to</th><th class="number">Qty</th><th>Action</th></tr></thead><tbody>
 {% for d in warehouse_pending %}<tr><td>{{ d.date }}</td><td>{{ d.delivery_name }}</td><td>{{ d.supply_to }}</td><td class="number">{{ d.quantity }}</td>

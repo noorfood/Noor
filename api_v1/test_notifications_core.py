@@ -39,7 +39,7 @@ REQUIRED_EVENTS = [
     "target_progress", "target_reached", "commission_statement_ready",
     "commission_payable", "credit_warning", "credit_blocked",
     "credit_override_requested", "customer_overdue",
-    "expense_approval_needed", "expense_decided", "daily_cash_reminder",
+    "expense_recorded", "daily_cash_reminder",
     "discrepancy", "config_changed", "staff_changed", "merge_suggestion",
     "backup_due", "backup_result", "security_alert", "ageing_reminder",
     "ageing_escalation", "test_push",
@@ -89,7 +89,7 @@ class MatrixTests(TestCase):
                          ["sender", "gm"])
         for event in ("correction_requested",
                       "money_disputed", "credit_override_requested",
-                      "damaged_decision_needed", "expense_approval_needed",
+                      "damaged_decision_needed",
                       "merge_suggestion",
                       "security_alert"):
             self.assertIn("md", MATRIX[event]["recipients"], event)

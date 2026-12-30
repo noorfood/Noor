@@ -6,7 +6,7 @@ the event and the people involved (``actor``/``sender``/``receiver``); the
 
 * Recipient intent: the *receiver* is told something is waiting for them;
   the *sender* is told the outcome. The MD is told about review / dispute /
-  correction / damaged decisions, credit overrides, expense approvals,
+  correction / damaged decisions, credit overrides,
   config, staff and merge changes, backup, security, confirmed money and
   other major events. The GM is told about money waiting, warehouse
   verification, cleaning count differences, discrepancies and the daily
@@ -26,7 +26,7 @@ the event and the people involved (``actor``/``sender``/``receiver``); the
   second row and sends no second push. Repeatable events (reminders,
   test push) must pass a distinct ``dedupe_suffix`` per occurrence.
 * Inactive (suspended/dismissed) and missing users are skipped silently.
-* Reviewer-decision events (expense approval, correction requested,
+* Reviewer-decision events (correction requested,
   needs-review, credit override/blocked, merge, warehouse/bran
   confirmation, damaged/discrepancy/cleaning-count decisions) go ONLY to
   the actual reviewer (MD, or GM where the matrix says GM). The sender
@@ -107,13 +107,29 @@ MATRIX = {
         ["sender", "gm"], True, "handover", "Handover disputed",
         "A handover is disputed and needs a decision.", "handover_detail"),
     "handover_returned": _e(
-        ["sender"], True, "handover", "Handover returned",
-        "Your handover was returned. Confirm the goods you received back.",
+        ["sender"], True, "handover", "Handover rejected",
+        "Your handover was rejected. Confirm the return, or go "
+        "against the return.",
         "handover_detail"),
     "money_returned": _e(
-        ["sender"], True, "money", "Money returned",
-        "Money you sent was returned. Confirm what you received back.",
+        ["sender"], True, "money", "Money rejected",
+        "Money you sent was rejected. Confirm the return, or go "
+        "against the return.",
         "money_detail"),
+    # Reject/return dispute (Sarah 2026-12-30): only the next actor.
+    "return_disputed_md": _e(
+        ["md"], True, "review", "Against the return",
+        "A sender is against a return. Send it to the GM to "
+        "reconcile.",
+        "handover_detail"),
+    "return_dispute_referred_gm": _e(
+        ["gm"], True, "review", "Reconcile disputed return",
+        "Reconcile this disputed return offline, then Settle it.",
+        "handover_detail"),
+    "return_dispute_settled": _e(
+        ["sender", "receiver"], True, "handover", "Return settled",
+        "The General Manager settled the disputed return.",
+        "handover_detail"),
     # -- Review / corrections: MD decides, requester hears the outcome -----
     "needs_review": _e(
         ["gm"], True, "review", "Item needs review",
@@ -251,12 +267,8 @@ MATRIX = {
         ["receiver"], False, "customer",
         "Customer overdue", "A customer payment is overdue.", "customers"),
     # -- Expenses / cash / discrepancy ---------------------------------------
-    "expense_approval_needed": _e(
-        ["md"], True, "expense", "Expense approval needed",
-        "An expense is waiting for approval.", "expenses"),
-    "expense_decided": _e(
-        ["sender"], False, "expense", "Expense decided",
-        "An expense request was decided.", "expenses"),
+    # No expense approval/decided events: MD expenses are complete
+    # on record, so nobody is asked to decide one.
     "expense_recorded": _e(
         ["md"], False, "expense", "Expense recorded",
         "An expense was recorded.", "expenses"),
@@ -312,6 +324,9 @@ SUPPRESSED_EVENTS = frozenset({
     "direct_sale_recorded", "target_progress", "config_changed",
     "commission_statement_ready", "commission_payable", "credit_warning",
     "bran_event", "direct_sale_waiting_md", "direct_sale_decided",
+    # Legacy expense approval kinds: expenses are complete on
+    # record, so stale rows never show or count.
+    "expense_approval_needed", "expense_decided",
 })
 
 #: Events where a reviewer (MD, or GM where the matrix says GM) must act
@@ -323,7 +338,7 @@ SUPPRESSED_EVENTS = frozenset({
 #: outcome), decided/accepted/confirmed outcomes, waiting handovers
 #: (receiver must act), ageing (responsible person must act).
 REVIEWER_DECISION_EVENTS = frozenset({
-    "expense_approval_needed", "needs_review",
+    "needs_review",
     "credit_override_requested", "credit_blocked", "merge_suggestion",
     "warehouse_waiting_verification", "bran_confirm_needed",
     "damaged_decision_needed", "discrepancy",
@@ -340,7 +355,7 @@ _REVIEWER_ROLES = ("md", "manager")
 #: the notification no longer needs action, whatever its read state.
 WAITING_KINDS = frozenset({
     "money_waiting", "handover_waiting", "correction_requested",
-    "expense_approval_needed", "warehouse_waiting_verification",
+    "warehouse_waiting_verification",
     "bran_confirm_needed", "needs_review", "direct_sale_waiting_md",
     "credit_override_requested", "credit_blocked",
     "damaged_decision_needed", "discrepancy", "merge_suggestion",
@@ -348,11 +363,13 @@ WAITING_KINDS = frozenset({
     "returns_waiting", "ageing_reminder", "ageing_escalation",
     "shortage_waiting_md", "correction_decided",
     "procurement_waiting_price",
+    # Reject/return dispute stages: sender, then MD, then GM.
+    "handover_returned", "money_returned", "return_disputed_md",
+    "return_dispute_referred_gm",
 })
 # resource -> (model, undecided statuses). Anything else = decided.
 _UNDECIDED = {
     "money-handovers": ("commerce.MoneyHandover", {"pending", "review"}),
-    "expenses": ("pricing.OperationalExpense", {"pending"}),
     "corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
     "record-corrections": ("api_v1.RecordCorrection", {"pending", "approved"}),
     "record_correction": ("api_v1.RecordCorrection", {"pending", "approved"}),
@@ -450,6 +467,31 @@ def notification_needs_action(notification):
     if notification.kind == "cleaning_count_difference":
         return status in ("in_progress", "needs_review", "pending",
                           "received")
+    # Reject/return dispute: needs action only for the stage actor
+    # (sender -> MD -> GM); the receiver's old waiting notification
+    # and earlier stage notifications stop needing action at once.
+    try:
+        from django.apps import apps as _apps3
+        _spec3 = _UNDECIDED.get(resource)
+        if _spec3 and rid is not None:
+            _obj3 = _apps3.get_model(_spec3[0]).objects.filter(
+                pk=rid).first()
+            _stage3 = str(getattr(_obj3, "dispute_stage", "") or "")
+            if _stage3:
+                if _stage3 == "rejected_waiting_sender":
+                    _sender3 = getattr(_obj3, "sent_by_id", None) or \
+                        getattr(_obj3, "sender_id", None)
+                    return notification.user_id == _sender3 and \
+                        notification.kind in (
+                            "handover_returned", "money_returned")
+                if _stage3 == "against_waiting_md":
+                    return notification.kind == "return_disputed_md"
+                if _stage3 == "with_gm_reconcile":
+                    return notification.kind == \
+                        "return_dispute_referred_gm"
+                return False  # settled / return confirmed: decided
+    except Exception:
+        pass
     if resource == "money-handovers" and status in ("pending", "review"):
         # Part-confirmed money: the receiver has acted on this send;
         # the shortfall stays owing on the sender and needs action
@@ -547,7 +589,6 @@ ALLOWED_EXTRA_ROLES = {
     "shortage_waiting_md": {"md"},
     "bran_event": {"gm", "md"},
     "warehouse_waiting_verification": {"gm"},
-    "expense_approval_needed": {"md"},
     "procurement_waiting_price": {"md"},
     "correction_requested": {"md"},
     "security_alert": {"md"},
@@ -567,6 +608,8 @@ ALLOWED_EXTRA_ROLES = {
     "damaged_decision_needed": {"gm", "md"},
     "merge_suggestion": {"md"},
     "stock_warning": {"gm"},
+    "return_disputed_md": {"md"},
+    "return_dispute_referred_gm": {"gm"},
 }
 #: Actor is the person who just did it: never self-notify, except system
 #: reminders where "actor" carries the responsible person, and test push.
@@ -723,12 +766,12 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
     active devices, with the generic matrix title/body. ``title``/``body``
     override the in-app text only.
     """
+    if event in SUPPRESSED_EVENTS:
+        return []  # FYI/team event: visible in app + reports, not notified
     try:
         entry = MATRIX[event]
     except (KeyError, TypeError):
         raise ValueError(f"unknown notification event: {event!r}") from None
-    if event in SUPPRESSED_EVENTS:
-        return []  # FYI/team event: visible in app + reports, not notified
     if event == "security_alert":
         _action = str((payload or {}).get("action") or "")
         if _action not in ("reset_request", "login_lockout"):

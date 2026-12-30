@@ -412,6 +412,9 @@ def _bonus_for_period(start, end, gross_sales_revenue):
 
 
 def _gross_sales_revenue(start, end, sm_id=None):
+    """Gross pack-sales revenue on the one basis: reported + team
+    not corrected, plus (factory-wide only) direct completed/
+    confirmed + warehouse results. Bran is not pack sales."""
     Reported = _m("commerce.ReportedSale")
     Team = _m("sales.SalesResult")
     total = D0
@@ -426,6 +429,18 @@ def _gross_sales_revenue(start, end, sm_id=None):
         if sm_id:
             qs = qs.filter(recorded_by_id=sm_id)
         total += qs.aggregate(t=Sum("gross_value"))["t"] or D0
+    if not sm_id:
+        Direct = _m("sales.DirectSalePayment")
+        if Direct is not None:
+            total += Direct.objects.filter(
+                date__gte=start, date__lte=end,
+                status__in=("completed", "confirmed")).aggregate(
+                t=Sum("total_sale_value"))["t"] or D0
+        Payment = _m("api_v1.WarehousePayment")
+        if Payment is not None:
+            total += Payment.objects.filter(
+                date__gte=start, date__lte=end).aggregate(
+                t=Sum("amount"))["t"] or D0
     return total
 
 
@@ -455,7 +470,8 @@ def _fp_period(start, end, key):
         return list(model.objects.filter(
             date__gte=start, date__lte=end, **flt).order_by("date", "id"))
 
-    direct_rows = rows(Direct)
+    direct_rows = [r for r in rows(Direct)
+                   if r.status in ("completed", "confirmed")]
     reported_rows = rows(Reported)
     team_rows = rows(Team, is_corrected=False)
     wh_rows = rows(Payment)
@@ -614,17 +630,57 @@ def _fp_period(start, end, key):
                 "warehouse_results": [r.pk for r in w_rows],
             },
         }
+    # Follow-up money collected in the period (cash basis for
+    # collected; owed below is reduced by all follow-ups on the
+    # period's sales, whenever paid).
+    DirectFollow = _m("sales.DirectSaleFollowUpPayment")
+    direct_follow_period = D0
+    if DirectFollow is not None:
+        direct_follow_period = DirectFollow.objects.filter(
+            date__gte=start, date__lte=end,
+            sale__status__in=("completed", "confirmed")).aggregate(
+            t=Sum("amount"))["t"] or D0
+        collected_by["direct"] += direct_follow_period
+        # Owed direct: stored balance already reflects follow-ups.
+        owed_by["direct"] = sum(
+            (max(D0, Decimal(r.balance or 0)) for r in direct_rows), D0)
+    CustFollow = _m("commerce.ReportedCustomerPayment")
+    reported_follow_period = D0
+    if CustFollow is not None:
+        reported_follow_period = CustFollow.objects.filter(
+            date__gte=start, date__lte=end).aggregate(
+            t=Sum("amount"))["t"] or D0
+        collected_by["sales_managers"] += reported_follow_period
+        if reported_rows:
+            _follow_by_sale = {
+                row["sale_id"]: row["t"] or D0
+                for row in CustFollow.objects.filter(
+                    sale_id__in=[r.pk for r in reported_rows]
+                ).values("sale_id").annotate(t=Sum("amount"))}
+            # Recompute reported part of SM owed with follow-ups;
+            # team part was added alongside, so rebuild both.
+            owed_by["sales_managers"] = sum(
+                (max(D0, Decimal(r.expected_company_amount or 0)
+                     - Decimal(r.amount_paid or 0)
+                     - Decimal(_follow_by_sale.get(r.pk, D0)))
+                 for r in reported_rows), D0) + sum(
+                (max(D0, Decimal(r.net_due_to_company or 0)
+                     - Decimal(r.amount_returned or 0))
+                 for r in team_rows), D0)
     # Legacy warehouse payments with no material: revenue + collected
     # count in totals, never double-counted in a material.
     legacy_wh = [r for r in wh_rows if (r.material or "") not in ("maize", "wheat")]
     legacy_wh_rev = sum((Decimal(r.amount or 0) for r in legacy_wh), D0)
     revenue_total += legacy_wh_rev
     collected_by["warehouse"] += legacy_wh_rev
-    # Warehouse still owed (all-time account) allocated as owed.
+    # Warehouse still owed: outstanding at period end (all
+    # deliveries/payments/returns up to period end), labelled as
+    # such -- it is not only this period's warehouse sales.
     try:
         from .contract_b import warehouse_account_rows
         owed_by["warehouse"] = sum(
-            (dec(a["owe"], D0) for a in warehouse_account_rows()), D0)
+            (dec(a["owe"], D0)
+             for a in warehouse_account_rows(as_of=end)), D0)
     except Exception:
         pass
     bran_received = sum(
@@ -641,8 +697,10 @@ def _fp_period(start, end, key):
     expenses_excluded = D0
     expense_refs = []
     if Expense is not None:
+        # Complete on record; legacy pending rows count too, only a
+        # legacy rejected row is left out.
         for e in Expense.objects.filter(
-                date__gte=start, date__lte=end, status="approved"):
+                date__gte=start, date__lte=end).exclude(status="rejected"):
             if _is_cost_category(e):
                 expenses_excluded += e.amount
             else:
@@ -699,6 +757,17 @@ def _fp_period(start, end, key):
         "money_still_owed": money_s(still_owed),
         "collected_by_source": {k: money_s(v) for k, v in collected_by.items()},
         "owed_by_source": {k: money_s(v) for k, v in owed_by.items()},
+        "followup_collected": {
+            "direct": money_s(direct_follow_period),
+            "reported": money_s(reported_follow_period)},
+        "collected_basis": ("Money received in the period, "
+                            "including direct/reported follow-up "
+                            "payments dated in the period."),
+        "owed_basis": ("Direct/reported/team/bran: still owed on "
+                       "this period's sales. Warehouse: "
+                       "outstanding at period end on all "
+                       "deliveries up to period end."),
+        "warehouse_owed_scope": "outstanding_at_period_end",
         "rates": cost_rates(end),
         "missing_rates": missing,
         "missing_cost_prompt": (
@@ -720,8 +789,10 @@ def _fp_period(start, end, key):
                   "per equivalent bag sold, empty sack per pack sold. "
                   "Warehouse revenue is money recorded on results; "
                   "packs sold = money / price. Bran revenue is money "
-                  "received. No staff cost. Goods sent out are not "
-                  "sales."),
+                  "received. Direct sales count only when "
+                  "completed/confirmed; team only when not "
+                  "corrected. No staff cost. Goods sent out are "
+                  "not sales."),
     }
 
 def financial_performance(month=None):

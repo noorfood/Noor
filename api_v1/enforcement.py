@@ -37,9 +37,11 @@ disputed / partial / confirmed / review) it must map canonical ->
 model word itself.
 
 Money/quantity rules mirror the real schema: DecimalField(14, 2) amounts
-(commerce/sales/masterdata), MasterRecord.credit_limit +
-ControlConfig.default_credit_limit (None = no limit configured),
-ControlConfig.cash_proof_threshold=100000 and receipt_threshold=10000.
+(commerce/sales/masterdata), the default credit limit from Limits
+(None = no limit configured; there is no per-customer limit and no
+cash-proof gate, Sarah final 2026-12-30). Expenses carry no
+receipt-photo gate either: the MD records them himself, they are
+complete on record, and a photo is optional evidence only.
 """
 from decimal import Decimal, InvalidOperation
 
@@ -52,16 +54,10 @@ __all__ = [
     "check_credit_limit",
     "validate_money_amount",
     "check_version",
-    "cash_proof_required",
-    "expense_receipt_required",
     "audit_override",
     "TERMINAL_STATUSES",
-    "CASH_PROOF_THRESHOLD",
-    "EXPENSE_RECEIPT_THRESHOLD",
 ]
 
-CASH_PROOF_THRESHOLD = Decimal("100000")
-EXPENSE_RECEIPT_THRESHOLD = Decimal("10000")
 # DecimalField(max_digits=14, decimal_places=2) ceiling used across
 # commerce / sales / masterdata money fields.
 MAX_MONEY = Decimal("999999999999.99")
@@ -395,29 +391,26 @@ def check_stock_reservation(available, requested, already_reserved=0):
 
 
 # --------------------------------------------------------------------------
-# Credit limit
+# Credit limit (default limit only; no customer-own limit)
 # --------------------------------------------------------------------------
 
 def check_credit_limit(outstanding, new_credit_amount, limit,
                        override=False, actor_role=None):
-    """Check new credit against a customer's limit.
+    """Check new credit against the default credit limit from Limits.
 
     Projected total is ``outstanding + new_credit_amount``; landing
-    exactly on the limit is allowed. ``limit=None`` means no limit is
-    configured (MasterRecord.credit_limit and
-    ControlConfig.default_credit_limit both null): allowed, flagged with
-    ``limit_configured=False`` so the coordinator can surface it.
+    exactly on the limit is allowed. ``limit=None`` means no default
+    limit is configured: allowed, flagged ``limit_configured=False``.
+    There is no per-customer limit (Sarah final 2026-12-30).
 
     Over the limit: allowed only with ``override=True`` *and*
     ``actor_role='md'``. An override attempt by anyone else -> 403
     ``credit_override_forbidden``; no override -> 422
     ``credit_limit_exceeded`` (the MD must override explicitly).
 
-    Returns a dict: allowed, override (True only when an MD override was
-    actually needed and used — pass it to ``audit_override`` for
-    logging), over_limit, limit_configured, outstanding,
-    new_credit_amount, limit, projected_total, excess, headroom
-    (Decimals; limit/headroom are None when no limit is configured).
+    Returns a dict: allowed, override, over_limit, limit_configured,
+    outstanding, new_credit_amount, limit, projected_total, excess,
+    headroom (Decimals; limit/headroom None when not configured).
     A negative outstanding (customer in credit) counts as zero owed.
     """
     owed = _decimal(outstanding, "outstanding")
@@ -429,14 +422,12 @@ def check_credit_limit(outstanding, new_credit_amount, limit,
     owed = max(owed, Decimal("0"))
     projected = owed + new_credit
     role = str(actor_role or "").strip().lower()
-
     if limit is None:
         return {"allowed": True, "override": False, "over_limit": False,
                 "limit_configured": False, "outstanding": owed,
                 "new_credit_amount": new_credit, "limit": None,
                 "projected_total": projected, "excess": Decimal("0"),
                 "headroom": None}
-
     cap = _decimal(limit, "credit_limit")
     if cap < 0:
         raise ApiError(422, "invalid_amount", "Credit limit cannot be negative.",
@@ -491,39 +482,6 @@ def validate_money_amount(amount, field="amount"):
                        _field_error(field, "Too large.", **{field + "_value": value}))
     return value.quantize(_CENT)
 
-
-def _proof_required(amount, attachment_id, threshold, code, message):
-    value = validate_money_amount(amount)
-    cap = _decimal(threshold, "threshold")
-    if value > cap and not _norm_id(attachment_id):
-        raise ApiError(422, code, message,
-                       _field_error("attachment_id", "Proof is required for this amount.",
-                                    amount=value, threshold=cap))
-    return True
-
-
-def cash_proof_required(amount, attachment_id, threshold=None):
-    """Cash strictly above the threshold (default 100000, ControlConfig
-    .cash_proof_threshold) needs a proof attachment. Exactly at the
-    threshold does not. Raises 422 ``cash_proof_required``; returns True
-    when satisfied. The amount itself is money-validated first."""
-    return _proof_required(
-        amount, attachment_id,
-        CASH_PROOF_THRESHOLD if threshold is None else threshold,
-        "cash_proof_required",
-        "Cash above the limit needs a proof attachment.")
-
-
-def expense_receipt_required(amount, attachment_id, threshold=None):
-    """Expenses strictly above the threshold (default 10000, ControlConfig
-    .receipt_threshold) need a receipt attachment. Exactly at the
-    threshold does not. Raises 422 ``expense_receipt_required``; returns
-    True when satisfied. The amount itself is money-validated first."""
-    return _proof_required(
-        amount, attachment_id,
-        EXPENSE_RECEIPT_THRESHOLD if threshold is None else threshold,
-        "expense_receipt_required",
-        "Expenses above the limit need a receipt attachment.")
 
 
 # --------------------------------------------------------------------------

@@ -122,14 +122,17 @@ class Pass3AggregatesTests(TestCase):
         self.assertEqual(totals["company_packs"], "27.00")
         self.assertEqual(totals["company_maize"], "19.00")
         self.assertEqual(totals["company_wheat"], "8.00")
-        # 2026-12-29c: owed_total = with_sales_managers +
-        # with_customers; customer-only total kept separate.
+        # 2026-12-30g: owed_total = owed_to_company_total =
+        # with_sales_managers + direct_owing; customer owed is a
+        # separate subset, never added again.
         self.assertEqual(totals["customer_owed_total"], "15000.00")
         from decimal import Decimal as _D
         self.assertEqual(
             _D(totals["with_sales_managers"])
-            + _D(totals["with_customers"]),
+            + _D(totals["direct_owing"]),
             _D(totals["owed_total"]))
+        self.assertEqual(totals["owed_total"],
+                         totals["owed_to_company_total"])
         self.assertEqual(totals["owed_customers"], 2)
         self.assertEqual(totals["sales_week_packs"], "4.00")
         self.assertEqual(totals["sales_week_amount"], "35000.00")
@@ -207,7 +210,9 @@ class Pass3AggregatesTests(TestCase):
             [(r["name"], r["amount"]) for r in out["top_sellers"]],
             [("Sm1", "18000.00"), ("Team Seller", "9000.00"),
              ("Gm1", "8000.00")])
-        self.assertEqual(out["owed_total"], "15000.00")
+        self.assertEqual(out["customer_owed_total"], "15000.00")
+        self.assertEqual(out["owed_total"],
+                         out["owed_to_company_total"])
         self.assertEqual(out["owed_customers"], 2)
         self.assertEqual(out["owed"]["count"], 2)
         for row in charts["sales_by_day"] + out["top_sellers"]:

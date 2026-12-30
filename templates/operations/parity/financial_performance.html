@@ -7,7 +7,7 @@
 <option value="last"{% if month == 'last' %} selected{% endif %}>Last month</option>
 <option value="all"{% if month == 'all' %} selected{% endif %}>All time</option>
 {% if month != 'current' and month != 'last' and month != 'all' %}<option value="{{ month }}" selected>{{ month }}</option>{% endif %}
-</select><input type="month" name="month_pick" aria-label="Pick a month" onchange="if(this.value){location.search='?month='+this.value}"></form></div>
+</select><input type="month" name="month_pick" value="{% if '-' in month %}{{ month }}{% endif %}" aria-label="Pick a month" onchange="if(this.value){location.search='?month='+this.value}"></form></div>
 {% if data.missing_rates %}<div class="notice" role="alert">Set the missing cost in Control → Costs: {{ data.missing_rates|join:", " }}. Figures that need it show as not set, never a fake zero.</div>{% endif %}
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.total_revenue %}₦{{ data.cards.total_revenue }}{% else %}Not set{% endif %}</strong><span class="metric-label">Total Revenue</span></div>

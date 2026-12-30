@@ -77,7 +77,7 @@ class AppPathAliasTests(Base):
                        "customer_phone": "0800", "bags": 5})
         cid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
-                      {"amount_paid": "5000", "payment_status": "full",
+                      {"amount_paid": "5000", "total_amount": "5000", "payment_status": "full",
                        "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         r = self.post("gm1",
@@ -273,7 +273,7 @@ class ShortageTeamStockTests(Base):
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
                       {"confirmed_bags": 7, "entry_type": "full",
                        "shortage_confirmed": True, "reason": "Lost",
-                       "amount_paid": "7000", "payment_status": "full",
+                       "amount_paid": "7000", "total_amount": "7000", "payment_status": "full",
                        "payment_method": "cash"})
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]

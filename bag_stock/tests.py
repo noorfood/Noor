@@ -269,13 +269,20 @@ class FinishedGoodsWorkflowTests(TestCase):
         # Resolution note optional (owner 2026-12-26).
         services.resolve_finished(handover_id=obj.pk,actor=self.md,note='Counts checked')
         obj.refresh_from_db();self.assertEqual(obj.status,'resolved');self.assertEqual(obj.resolution_note,'Counts checked');self.assertEqual(self.prod_stock()+self.store_stock(),20)
-    def test_all_returned_needs_management_review(self):
+    def test_rejected_sender_confirms_return(self):
+        # Sarah 2026-12-30: reject -> sender Confirm return closes;
+        # no management review needed.
         obj=self.send()
         with self.assertRaises(ValidationError):services.flag_finished(handover_id=obj.pk,actor=self.store,reason='')
         services.flag_finished(handover_id=obj.pk,actor=self.store,reason='Count differs')
-        self.ret(obj,7);obj.refresh_from_db();self.assertEqual(obj.status,'disputed');self.assertEqual(self.prod_stock(),20)
-        services.resolve_finished(handover_id=obj.pk,actor=self.md,note='Returned and checked')
-        obj.refresh_from_db();self.assertEqual(obj.status,'returned');self.assertEqual(self.store_stock(),0)
+        obj.refresh_from_db();self.assertEqual(obj.status,'disputed')
+        self.assertEqual(obj.dispute_stage,'rejected_waiting_sender')
+        self.assertEqual(self.prod_stock(),20)
+        from api_v1.handover_ops import confirm_return_dispute
+        confirm_return_dispute('finished-handovers',obj.pk,{'packs':7},self.prod,'production')
+        obj.refresh_from_db();self.assertEqual(obj.status,'returned_confirmed')
+        self.assertEqual(obj.dispute_stage,'return_confirmed')
+        self.assertEqual(self.store_stock(),0)
     def test_roles_size_and_quantity_limits(self):
         from .models import FinishedHandover
         for kwargs in ({'packs':21},{'packs':0},{'size':'5'},{'sender':self.other},{'recipient':self.raw},{'date_':self.today-timedelta(days=1)}):
@@ -296,11 +303,13 @@ class FinishedGoodsWorkflowTests(TestCase):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():self.receive(obj,2,key=key2)
         self.assertEqual(self.store_stock(),2);self.assertEqual(FinishedPartialReceipt.objects.count(),1)
-        services.flag_finished(handover_id=obj.pk,actor=self.store,reason='Count differs')
-        key3=uuid.uuid4();self.ret(obj,2,key=key3)
+        # Legacy shortage-disputed record: partial returns still
+        # duplicate-protected.
+        self.receive(obj,2,is_final=True,reason='Count differs')
+        key3=uuid.uuid4();self.ret(obj,1,key=key3)
         with self.assertRaises(IntegrityError):
-            with transaction.atomic():self.ret(obj,2,key=key3)
-        self.assertEqual(self.prod_stock(),18);self.assertEqual(FinishedPartialReturn.objects.count(),1)
+            with transaction.atomic():self.ret(obj,1,key=key3)
+        self.assertEqual(self.prod_stock(),16);self.assertEqual(FinishedPartialReturn.objects.count(),1)
     def test_http_views_and_permissions(self):
         from .models import FinishedHandover
         self.session(self.prod)
@@ -310,18 +319,17 @@ class FinishedGoodsWorkflowTests(TestCase):
         detail=reverse('operations:finished_detail',args=[obj.pk])
         self.session(self.store2);self.assertEqual(self.client.get(detail).status_code,404)
         self.session(self.raw);self.assertEqual(self.client.get(reverse('operations:finished_home')).status_code,403)
-        self.session(self.store);page=self.client.get(detail);self.assertContains(page,'Record receipt');self.assertContains(page,'Request review')
+        self.session(self.store);page=self.client.get(detail);self.assertContains(page,'Record receipt');self.assertContains(page,'Reject handover')
         data={'action':'receive','receipt-request_key':str(uuid.uuid4()),'receipt-packs':'4','receipt-receipt_type':'partial','receipt-reason':''}
         self.assertEqual(self.client.post(detail,data).status_code,302)
-        invalid=self.client.post(detail,{'action':'flag','review-reason':''});self.assertContains(invalid,'Enter a reason for review')
+        invalid=self.client.post(detail,{'action':'flag','review-reason':''});self.assertContains(invalid,'Enter a reason for rejecting')
         self.assertEqual(self.client.post(detail,{'action':'flag','review-reason':'Count differs'}).status_code,302)
-        self.session(self.prod);self.assertContains(self.client.get(detail),'Confirm goods returned')
-        self.assertEqual(self.client.post(detail,{'action':'return','return-request_key':str(uuid.uuid4()),'return-packs':'3'}).status_code,302)
+        self.session(self.prod);page=self.client.get(detail)
+        self.assertContains(page,'Confirm return');self.assertContains(page,'Against the return')
+        self.assertEqual(self.client.post(detail,{'action':'dispute_confirm','quantity':'3'}).status_code,302)
         self.session(self.md);self.assertEqual(self.client.get(reverse('operations:finished_send')).status_code,403)
-        self.assertContains(self.client.get(detail),'Close review')
-        self.assertEqual(self.client.post(detail,{'action':'resolve','resolve-note':'Checked'}).status_code,302)
-        obj.refresh_from_db();self.assertEqual(obj.status,'resolved');self.assertEqual(self.prod_stock(),16);self.assertEqual(self.store_stock(),4)
-        page=self.client.get(detail);self.assertContains(page,'4 packs received');self.assertContains(page,'3 packs returned');self.assertContains(page,'Checked')
+        obj.refresh_from_db();self.assertEqual(obj.status,'returned_confirmed');self.assertEqual(self.prod_stock(),16);self.assertEqual(self.store_stock(),4)
+        page=self.client.get(detail);self.assertContains(page,'4 packs received');self.assertContains(page,'Count differs')
     def test_audit_transaction_rollback_if_record_fails(self):
         from .models import FinishedHandover,FinishedStockEvent
         self.session(self.prod)
@@ -340,7 +348,7 @@ class FinishedGoodsWorkflowTests(TestCase):
     def test_receipt_and_return_history_object_protection(self):
         obj=self.send()
         receipt=self.receive(obj,3)
-        services.flag_finished(handover_id=obj.pk,actor=self.store,reason='Check count')
+        self.receive(obj,1,is_final=True,reason='Check count')
         returned=self.ret(obj,2)
         for entry in (receipt,returned):
             with self.assertRaises(ValueError):entry.save()
@@ -361,7 +369,8 @@ class FinishedGoodsWorkflowTests(TestCase):
         self.assertEqual(FinishedReviewNote.objects.first().note,'Count being checked')
         self.assertEqual((self.prod_stock(),self.store_stock()),before);self.assertEqual(FinishedStockEvent.objects.count(),old_events)
         obj.refresh_from_db();self.assertEqual((obj.status,obj.received_packs,obj.returned_packs),('disputed',0,0))
-        self.ret(obj,7);services.resolve_finished(handover_id=obj.pk,actor=self.md,note='All returned')
+        from api_v1.handover_ops import confirm_return_dispute
+        confirm_return_dispute('finished-handovers',obj.pk,{'packs':7},self.prod,'production')
         with self.assertRaises(ValidationError):services.add_finished_review_note(handover_id=obj.pk,actor=self.md,key=uuid.uuid4(),note='Closed')
     def test_review_note_duplicate_and_history_protection(self):
         from .models import FinishedReviewNote
@@ -449,17 +458,21 @@ class FinishedGoodsWorkflowTests(TestCase):
         with self.assertRaises(ValueError):event.save()
         with self.assertRaises(ValueError):event.delete()
         self.assertEqual(SalesGoodsEvent.objects.count(),2);self.assertEqual(SalesGoodsHandover.objects.count(),1)
-    def test_sales_manager_dispute_requires_physical_return(self):
+    def test_sales_manager_reject_sender_confirms_return(self):
         from .models import SalesManagerStock
         sm=User.objects.create(username='sm_review',full_name='Sales Review',role='sales_manager',status='active')
         inbound=self.send();self.receive(inbound,7,True)
         obj=services.send_sales_goods(actor=self.store,key=uuid.uuid4(),date=self.today,material='maize',pack_size_kg='10',packs=4,recipient=sm)
         with self.assertRaises(ValidationError):services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=False,reason='')
         services.decide_sales_goods(handover_id=obj.pk,actor=sm,accept=False,reason='Count needs checking')
-        self.assertEqual(self.store_stock(),7);self.assertFalse(SalesManagerStock.objects.exists())  # disputed: stays in store
+        self.assertEqual(self.store_stock(),7);self.assertFalse(SalesManagerStock.objects.exists())  # rejected: Pending with store
         with self.assertRaises(ValidationError):services.return_sales_goods(handover_id=obj.pk,actor=self.store2)
-        services.return_sales_goods(handover_id=obj.pk,actor=self.store)
-        obj.refresh_from_db();self.assertEqual(obj.status,'returned');self.assertEqual(self.store_stock(),7)
+        from api_v1.handover_ops import confirm_return_dispute
+        from api_v1 import enforcement as _E
+        with self.assertRaises(_E.ApiError):
+            confirm_return_dispute('sales-handovers',obj.pk,{'packs':4},self.store2,'finished_store')
+        confirm_return_dispute('sales-handovers',obj.pk,{'packs':4},self.store,'finished_store')
+        obj.refresh_from_db();self.assertEqual(obj.status,'returned_confirmed');self.assertEqual(self.store_stock(),7)
         with self.assertRaises(ValidationError):services.return_sales_goods(handover_id=obj.pk,actor=self.store)
     def test_sales_goods_http_and_permissions(self):
         from .models import SalesGoodsHandover

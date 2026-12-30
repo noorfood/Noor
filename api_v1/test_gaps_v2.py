@@ -99,7 +99,7 @@ class GapTests(TestCase):
         r = self.get("raw1", "/api/v1/staff/directory/")
         self.assertEqual(r.status_code, 200, r.content)
         row = r.json()["data"][0]
-        self.assertEqual(set(row), {"id", "name", "full_name", "role", "store_type", "store"})
+        self.assertEqual(set(row), {"id", "name", "full_name", "role", "store_type", "store", "phone", "md_phone"})
         r = self.get("sm1", "/api/v1/staff/directory/?role=production")
         self.assertEqual([x["id"] for x in r.json()["data"]], [self.prod.pk])
         self.post("md1", "/api/v1/prices/", {"channel": "sales_manager",
@@ -138,6 +138,8 @@ class GapTests(TestCase):
         self.assertIn("finished_store", stock["balances"])
         aged = self.get("md1", "/api/v1/oversight/aged/").json()["data"]
         self.assertGreaterEqual(aged["figures"]["total_waiting"], 3)
+        self.assertIn("aged_days", aged["figures"])
+        self.assertIn("aged_total", aged["figures"])
         money = self.get("md1", "/api/v1/money/summary/").json()["data"]
         self.assertIn("money_handovers", money["figures"])
         # no profit/margin anywhere in figures
@@ -291,8 +293,8 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["data"]["status"], "completed")
         r = self.post("md1", f"/api/v1/direct-sales/{dsid}/reject/", {})
         self.assertEqual(r.json()["data"]["status"], "completed")
-        # Expense (Sarah 2026-12-30): MD records, approved on record,
-        # no self-approval queue; GM cannot record or decide.
+        # Expense: MD records, complete on record, no approval
+        # queue; GM cannot record, read or decide.
         self.assertEqual(self.post(
             "gm1", "/api/v1/expenses/",
             {"description": "Fuel", "amount": "5000"}).status_code, 403)
@@ -310,12 +312,21 @@ class GapTests(TestCase):
         r = self.post("sm1", f"/api/v1/sales-handovers/{sid}/dispute/",
                       {"reason": "short", "password": PW})
         self.assertEqual(r.status_code, 200, r.content)
-        r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/resolve/",
+        # Sarah dispute flow: sender Against -> MD sends to GM ->
+        # GM Settle with outcome + note.
+        r = self.post("fin1", f"/api/v1/sales-handovers/{sid}/against-return/",
+                      {"note": "packs were sent"})
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.post("md1", f"/api/v1/sales-handovers/{sid}/send-to-gm/", {})
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/settle/",
                       {"note": "counted together"})
         self.assertEqual(r.status_code, 422, r.content)  # outcome required
-        r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/resolve/",
-                      {"outcome": "received", "note": "counted together"})
-        self.assertEqual(r.json()["data"]["status"], "received")
+        r = self.post("gm1", f"/api/v1/sales-handovers/{sid}/settle/",
+                      {"outcome": "receiver_keeps",
+                       "note": "counted together"})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["data"]["dispute_stage"], "settled")
 
     def test_money_handover_confirm_on_full_receipt(self):
         self.seed_stage2()
@@ -395,7 +406,7 @@ class GapTests(TestCase):
             self.assertEqual(self.post("md1", "/api/v1/exports/",
                                        {"report": report}).status_code, 201, report)
 
-    # G14 preferences, updates, master data, must_change, credit limit
+    # G14 preferences, updates, master data, must_change, default credit limit
     def test_g14_misc(self):
         self.seed_stage2()
         r = self.client.put("/api/v1/notifications/preferences/",
@@ -405,10 +416,12 @@ class GapTests(TestCase):
         self.assertFalse(r.json()["data"]["preferences"]["sales"])
         r = self.get("sm1", "/api/v1/notifications/preferences/")
         self.assertFalse(r.json()["data"]["preferences"]["sales"])
-        # customer create/update + per-customer credit limit enforcement
+        # customer create/update; a customer's own limit no longer
+        # exists (Sarah final 2026-12-30): stripped, never enforced.
         r = self.post("sm1", "/api/v1/customers/",
                       {"name": "Credit Buyer", "phone": "0801", "credit_limit": "5000"})
         cid = r.json()["data"]["id"]
+        self.assertNotIn("credit_limit", r.json()["data"])
         r = self.client.patch(f"/api/v1/customers/{cid}/",
                               data=json.dumps({"location": "Birnin Kebbi"}),
                               content_type="application/json", **self.hdr("sm1"))
@@ -417,8 +430,9 @@ class GapTests(TestCase):
                       {"material": "maize", "pack_size_kg": "10", "packs": 2,
                        "unit_price": "5000", "total": "10000", "buyer": "Credit Buyer",
                        "customer_id": cid, "credit_amount": "6000"})
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(r.json()["code"], "credit_limit_exceeded")
+        # Above the customer's old own limit (5000) but no default
+        # limit is set here, so the credit sale succeeds.
+        self.assertEqual(r.status_code, 201, r.content)
         # master-data create/update (products/pack-sizes MD only;
         # operational names owning role, owner 2026-12-26)
         # Machines removed (owner 2026-12-27): 410, nothing created.
@@ -460,7 +474,8 @@ class GapTests(TestCase):
                    "unit_price": "5000", "total": "5000", "buyer": "Credit Buyer"})
         bal = self.get("sm1", "/api/v1/customers/balances/").json()["data"]
         row = [c for c in bal["balances"] if c["name"] == "Credit Buyer"][0]
-        self.assertEqual(row["outstanding_balance"], "5000.00")
+        # 10000 (sale above, now allowed) + 5000 = 15000 owed.
+        self.assertEqual(row["outstanding_balance"], "15000.00")
         # must_change_password cleared on change
         self.sm.must_change_password = True; self.sm.save()
         r = self.post("sm1", "/api/v1/auth/password/change/",
@@ -493,17 +508,23 @@ class GapTests(TestCase):
             r = self.post("md1", path, body)
             self.assertEqual(r.status_code, 410, (path, r.content))
             self.assertEqual(r.json()["code"], "commission_retained_at_sale")
-        # Expense decision alias still decides legacy pending rows
-        # recorded before the MD-only rule.
+        # Expense decision alias is a no-op: expenses are complete
+        # on record, so approve/reject change nothing.
         from pricing.models import OperationalExpense
         eid = OperationalExpense.objects.create(
             description="Fuel", amount="1000", date="2026-12-01",
-            recorded_by=self.gm, status="pending").pk
+            recorded_by=self.md, status="pending").pk
         self.assertEqual(self.post("md1", f"/api/v1/expenses/{eid}/decision/",
                                    {"decision": "maybe"}).status_code, 422)
-        r = self.post("md1", f"/api/v1/expenses/{eid}/decision/",
-                      {"decision": "approve", "note": "ok"})
-        self.assertEqual(r.json()["data"]["status"], "approved")
+        for decision in ("approve", "reject"):
+            r = self.post("md1", f"/api/v1/expenses/{eid}/decision/",
+                          {"decision": decision, "note": "ok"})
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual(r.json()["data"]["status"], "approved")
+            self.assertFalse(r.json()["data"]["decision_required"])
+        self.assertEqual(self.post(
+            "gm1", f"/api/v1/expenses/{eid}/decision/",
+            {"decision": "approve"}).status_code, 403)
         # staff edit via POST + delete via DELETE (zero records only)
         r = self.post("md1", f"/api/v1/staff/{self.prod.pk}/",
                       {"full_name": "Prod Renamed", "username": "prod1",

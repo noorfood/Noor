@@ -23,6 +23,26 @@ def _notify(event,**kw):
         _log.exception("notification failed: %s",event)
         return None
 
+def _dispute_reject(resource, obj, actor, reason):
+    # Sarah 2026-12-30: website reject = same flow as the app.
+    from api_v1.handover_ops import reject_handover
+    from api_v1 import enforcement as _E
+    from api_v1.auth import role_of as _role_of
+    try:
+        return reject_handover(resource, obj.pk, {'reason': reason},
+                               actor, _role_of(actor))
+    except _E.ApiError as e:
+        raise ValidationError(e.message)
+
+def _guard_dispute(obj):
+    if getattr(obj, 'dispute_stage', '') in (
+            'rejected_waiting_sender', 'against_waiting_md',
+            'with_gm_reconcile'):
+        raise ValidationError(
+            'This handover was rejected and is waiting: Confirm '
+            'return, Against the return, then GM Settle. It cannot '
+            'be changed until it closes.')
+
 def count(value,allow_zero=False):
     if isinstance(value,bool): raise ValidationError('Enter a whole number of bags.')
     try:
@@ -127,8 +147,12 @@ def send_to_production(*,key,date,material,bags,weight_kg,sender,recipient):
 def decide_transfer(*,transfer_id,actor,accept,reason=''):
     transfer=ProductionTransfer.objects.select_for_update().get(pk=transfer_id)
     if actor.pk!=transfer.recipient_id or actor.status!='active' or actor.role!='production_officer': raise ValidationError('Only the assigned production officer can confirm this handover.')
-    if transfer.status!='pending': raise ValidationError('This handover has already been reviewed.')
-    if not accept and not reason.strip(): raise ValidationError('Enter a reason for returning the handover.')
+    if transfer.status not in ('pending','partial'): raise ValidationError('This handover has already been reviewed.')
+    _guard_dispute(transfer)
+    if not accept:
+        if not reason.strip(): raise ValidationError('Enter a reason for rejecting the handover.')
+        return _dispute_reject('production-handovers', transfer, actor, reason)
+    if accept and transfer.status!='pending': raise ValidationError('Part of this handover was already received. Accept the rest in the app.')
     if accept:
         User.objects.select_for_update().get(pk=actor.pk)
         # Sender stock must cover the handover; no phantom credit.
@@ -136,12 +160,10 @@ def decide_transfer(*,transfer_id,actor,accept,reason=''):
         holding,_=ProductionHolding.objects.get_or_create(officer=actor,material=transfer.material)
         holding.bags+=transfer.bags
         holding.save(update_fields=['bags'])
-    # Reject: bags never left the sender, nothing moves back.
-    transfer.status='accepted' if accept else 'rejected';transfer.decision_by=actor;transfer.decided_at=timezone.now();transfer.rejection_reason='' if accept else reason.strip()
+    transfer.status='accepted';transfer.decision_by=actor;transfer.decided_at=timezone.now();transfer.rejection_reason=''
     transfer.save(update_fields=['status','decision_by','decided_at','rejection_reason'])
-    _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
+    _notify('handover_accepted',actor=actor,
             sender=transfer.sent_by,receiver=actor,
-            extra_roles=() if accept else ('md',),
             reference=f'bag_stock:production_transfer:{transfer.pk}',dedupe_suffix=transfer.status,
             payload={'material':transfer.material,'bags':transfer.bags,'reason':transfer.rejection_reason})
     return transfer
@@ -241,6 +263,7 @@ def receive_finished(*,handover_id,actor,key,packs,is_final,reason=''):
     obj=FinishedHandover.objects.select_for_update().get(pk=handover_id)
     actor=_finished_receiver(obj,actor)
     if obj.status not in ('pending','partial','disputed'): raise ValidationError('This handover is closed.')
+    _guard_dispute(obj)
     if not isinstance(is_final,bool): raise ValidationError('Select partial or final receipt.')
     packs=count(packs);remaining=_remaining(obj)
     if packs>remaining: raise ValidationError('Packs received cannot exceed the unaccounted amount.')
@@ -271,16 +294,13 @@ def receive_finished(*,handover_id,actor,key,packs,is_final,reason=''):
 
 @transaction.atomic
 def flag_finished(*,handover_id,actor,reason):
+    # Sarah 2026-12-30: flagging a problem is rejecting with a
+    # reason; the record goes back to the sender (Confirm return /
+    # Against the return).
     obj=FinishedHandover.objects.select_for_update().get(pk=handover_id)
     actor=_finished_receiver(obj,actor)
-    if obj.status not in ('pending','partial'): raise ValidationError('This handover cannot be flagged again.')
-    if not reason.strip(): raise ValidationError('Enter a reason for review.')
-    obj.status='disputed';obj.reason=reason.strip();obj.decision_by=actor;obj.decided_at=timezone.now()
-    obj.save(update_fields=['status','reason','decision_by','decided_at'])
-    _notify('needs_review',actor=actor,sender=obj.sent_by,receiver=actor,
-            reference=f'bag_stock:finished_handover:{obj.pk}',dedupe_suffix='flagged',
-            payload={'material':obj.material,'packs':obj.packs,'reason':obj.reason})
-    return obj
+    if not reason.strip(): raise ValidationError('Enter a reason for rejecting.')
+    return _dispute_reject('finished-handovers', obj, actor, reason)
 
 @transaction.atomic
 def return_finished(*,handover_id,actor,key,packs):
@@ -288,6 +308,7 @@ def return_finished(*,handover_id,actor,key,packs):
     actor=User.objects.select_for_update().get(pk=actor.pk)
     if actor.pk!=obj.sent_by_id or actor.status!='active' or actor.role!='production_officer': raise ValidationError('Only the sender can confirm the returned goods.')
     if obj.status!='disputed': raise ValidationError('This handover is not under review.')
+    _guard_dispute(obj)
     packs=count(packs)
     if packs>_remaining(obj): raise ValidationError('Packs returned cannot exceed the unaccounted amount.')
     returned=FinishedPartialReturn.objects.create(request_key=key,handover=obj,packs=packs,recorded_by=actor)
@@ -306,6 +327,7 @@ def resolve_finished(*,handover_id,actor,note=''):
     actor=User.objects.get(pk=actor.pk)
     if actor.status!='active' or actor.role not in ('manager','md'): raise ValidationError('Only management can close this review.')
     if obj.status!='disputed': raise ValidationError('This handover is not under review.')
+    _guard_dispute(obj)
     if _remaining(obj)!=0: raise ValidationError('All packs must be accounted for before closing the review.')
     note=note or ''
     obj.status='accepted' if obj.returned_packs==0 else ('returned' if obj.received_packs==0 else 'resolved')
@@ -373,24 +395,27 @@ def decide_sales_goods(*,handover_id,actor,accept,reason=''):
     obj=SalesGoodsHandover.objects.select_for_update().get(pk=handover_id)
     actor=User.objects.get(pk=actor.pk)
     if actor.status!='active' or actor.role!='sales_manager' or actor.pk!=obj.recipient_id:raise ValidationError('Only the assigned sales manager can review this handover.')
-    if obj.status!='pending':raise ValidationError('This handover has already been reviewed.')
+    if obj.status not in ('pending','partial'):raise ValidationError('This handover has already been reviewed.')
+    _guard_dispute(obj)
     if not isinstance(accept,bool):raise ValidationError('Select a decision.')
     if not isinstance(reason,str) or len(reason.strip())>300:raise ValidationError('Enter a valid review reason.')
-    if not accept and not reason.strip():raise ValidationError('Enter a reason for review.')
-    if accept:
-        store_stock=FinishedStoreStock.objects.select_for_update().filter(material=obj.material,pack_size_kg=obj.pack_size_kg).first()
-        if store_stock is None or store_stock.packs<obj.packs:raise ValidationError('The finished store does not hold enough recorded packs for this handover. It has not been recorded; ask the MD to check the opening balance.')
-        store_stock.packs-=obj.packs;store_stock.save(update_fields=['packs'])
-        SalesManagerStock.objects.get_or_create(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
-        holding=SalesManagerStock.objects.select_for_update().get(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
-        holding.packs+=obj.packs;holding.save(update_fields=['packs'])
-        SalesGoodsEvent.objects.create(handover=obj,kind='received',recorded_by=actor)
-        obj.status='received'
-    else:obj.status='disputed'
-    obj.reason='' if accept else reason.strip();obj.decided_by=actor;obj.decided_at=timezone.now()
-    obj.save(update_fields=['status','reason','decided_by','decided_at'])
-    _notify('handover_accepted' if accept else 'handover_disputed',actor=actor,
-            sender=obj.sent_by,receiver=actor,extra_roles=() if accept else ('md',),
+    if not accept:
+        if not reason.strip():raise ValidationError('Enter a reason for rejecting.')
+        return _dispute_reject('sales-handovers', obj, actor, reason)
+    _remaining_packs=obj.packs-(obj.received_packs or 0)-(obj.shortage_qty or 0)
+    store_stock=FinishedStoreStock.objects.select_for_update().filter(material=obj.material,pack_size_kg=obj.pack_size_kg).first()
+    if store_stock is None or store_stock.packs<_remaining_packs:raise ValidationError('The finished store does not hold enough recorded packs for this handover. It has not been recorded; ask the MD to check the opening balance.')
+    store_stock.packs-=_remaining_packs;store_stock.save(update_fields=['packs'])
+    SalesManagerStock.objects.get_or_create(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
+    holding=SalesManagerStock.objects.select_for_update().get(officer=actor,material=obj.material,pack_size_kg=obj.pack_size_kg)
+    holding.packs+=_remaining_packs;holding.save(update_fields=['packs'])
+    SalesGoodsEvent.objects.get_or_create(handover=obj,kind='received',defaults={'recorded_by':actor})
+    obj.received_packs=(obj.received_packs or 0)+_remaining_packs
+    obj.status='received'
+    obj.reason='';obj.decided_by=actor;obj.decided_at=timezone.now()
+    obj.save(update_fields=['status','reason','decided_by','decided_at','received_packs'])
+    _notify('handover_accepted',actor=actor,
+            sender=obj.sent_by,receiver=actor,
             reference=f'bag_stock:sales_goods_handover:{obj.pk}',dedupe_suffix=obj.status,
             payload={'material':obj.material,'packs':obj.packs,'reason':obj.reason})
     return obj
@@ -401,6 +426,7 @@ def return_sales_goods(*,handover_id,actor):
     actor=User.objects.get(pk=actor.pk)
     if actor.status!='active' or actor.pk!=obj.sent_by_id or actor.role!='store_officer' or actor.store_type!='finished':raise ValidationError('Only the sender can confirm the return.')
     if obj.status!='disputed':raise ValidationError('This handover is not awaiting return.')
+    _guard_dispute(obj)
     # Returned packs never left the store (deducted only on accept).
     SalesGoodsEvent.objects.create(handover=obj,kind='returned',recorded_by=actor)
     obj.status='returned';obj.returned_by=actor;obj.returned_at=timezone.now()
