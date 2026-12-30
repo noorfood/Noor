@@ -1,9 +1,19 @@
 from django.urls import path
 from . import views
 from . import parity_views
+from . import web_pages
 app_name = 'operations'
 urlpatterns = [
 path('balance/',parity_views.balance_history,name='balance_history'),
+path('financial-performance/',web_pages.financial_performance,name='financial_performance'),
+path('records-history/',web_pages.records_history,name='records_history'),
+path('warehouse-accounts/',web_pages.warehouse_accounts,name='warehouse_accounts'),
+path('warehouse-accounts/<str:key>/',web_pages.warehouse_detail,name='warehouse_detail'),
+path('warehouse-accounts/<str:key>/record-result/',web_pages.warehouse_record_result,name='warehouse_record_result_locked'),
+path('warehouse-result/',web_pages.warehouse_record_result,name='warehouse_record_result'),
+path('labour/',web_pages.labour,name='labour'),
+path('control/',web_pages.control,name='control'),
+path('notifications/',web_pages.notifications,name='notifications'),
 path('bran/',parity_views.bran_home,name='bran_home'),
 path('view-as/<int:pk>/',parity_views.view_as,name='view_as'),
 path('corrections/',parity_views.corrections_home,name='corrections'),

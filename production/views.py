@@ -225,6 +225,7 @@ def issue_to_store(request):
             messages.error(request, f'Error: {str(e)}')
             
     return render(request, 'production/issue_packaging.html', {
+        'current_user': user,
         'material_type': material_type,
         'hand_maize': hand_maize,
         'hand_wheat': hand_wheat,

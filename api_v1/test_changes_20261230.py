@@ -190,8 +190,10 @@ class ExpenseTests(Base):
             "paid_to": "Station"})
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual(r.json()["data"]["status"], "approved")
-        # GM history shows it.
+        # 2026-12-30d: GM expenses forbidden completely, reads too.
         r = self.get("gm1", "/api/v1/expenses/")
+        self.assertEqual(r.status_code, 403)
+        r = self.get("md1", "/api/v1/expenses/")
         self.assertEqual(r.status_code, 200)
         rows = r.json()["data"]
         self.assertTrue(any(x["description"] == "Fuel" for x in rows))
@@ -203,7 +205,8 @@ class CostsProfitTests(Base):
             "packaging_cost_per_pack": "100",
             "nylon_cost_per_piece": "10",
             "labour_cost_per_bag": "500",
-            "cleaner_cost_per_bag": "200"})
+            "cleaner_cost_per_bag": "200",
+            "bill_cost_per_bag": "0"})
         self.assertEqual(r.status_code, 200, r.content)
         rates = r.json()["data"]
         self.assertEqual(D(rates["labour_cost_per_bag"]), D("500"))
@@ -285,6 +288,12 @@ class CostsProfitTests(Base):
         PackagingCostConfig.objects.create(
             cost_per_sack=Decimal("100"), nylon_cost_per_piece=Decimal("1"),
             effective_from="2026-01-01", created_by=self.md)
+        # Bill (electricity) explicitly zero for this example.
+        from .models import LabourRate
+        LabourRate.objects.create(
+            labour_per_bag=Decimal("0"), cleaner_per_bag=Decimal("0"),
+            bill_per_bag=Decimal("0"), effective_at=timezone.now(),
+            created_by_id=self.md.pk)
         RawMaterialReceipt.objects.create(
             date=TODAY, material_type="maize", num_bags=100,
             cost_per_bag=Decimal("70000"),

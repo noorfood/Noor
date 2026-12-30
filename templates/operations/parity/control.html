@@ -1,0 +1,24 @@
+{% extends 'rebuild/base.html' %}{% block title %}Control{% endblock %}{% block breadcrumb %}Control{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Control</h1></div></div>
+<section class="panel"><div class="panel-header"><div><span class="panel-kicker">MANAGE</span><h2>Prices, costs, people and records</h2></div></div>
+<div class="quick-links">
+<a href="{% url 'pricing:list' %}"><span>Prices — Sales Manager, company and warehouse prices</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'pricing:packaging_costs' %}"><span>Costs — empty sack, labour, cleaner and bill</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'operations:labour' %}"><span>Labour — rates, total, paid and remaining</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'operations:warehouse_accounts' %}"><span>Warehouse accounts</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'accounts:staff_list' %}"><span>Staff and roles</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'operations:financial_performance' %}"><span>Financial Performance</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'operations:records_history' %}"><span>Records History — export CSV</span><span aria-hidden="true">→</span></a>
+<a href="{% url 'audit:log' %}"><span>Audit log</span><span aria-hidden="true">→</span></a>
+</div></section>
+<section class="panel form-panel"><div class="form-heading"><h2>Factory reset</h2></div>
+<form method="post">{% csrf_token %}
+<p class="panel-intro">This wipes every record and starts the factory fresh. Only the Managing Director account remains. Type <strong>RESET</strong> and enter your password.</p>
+{% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
+<div class="form-grid">
+<div class="field"><label for="confirm">Type RESET</label><input id="confirm" name="confirm" type="text" autocomplete="off" required></div>
+<div class="field"><label for="password">Your password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Factory reset</button></div></form></section>
+{% endblock %}

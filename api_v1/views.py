@@ -296,12 +296,24 @@ def _notify_create(ep, data, user, role, obj):
         _notify("warehouse_waiting_verification", actor=user, sender=user,
                 receiver=None, extra_roles=("gm",), reference=ref,
                 dedupe_suffix="waiting", payload=payload)
+    elif res == "raw-receipts":
+        # Procurement incoming alerts the MD, who sets the price per
+        # bag for that procurement in Decisions (2026-12-30d).
+        _notify("procurement_waiting_price", actor=user, sender=user,
+                receiver=None, extra_roles=("md",), reference=ref,
+                dedupe_suffix="waiting_price",
+                payload={**payload, "material": getattr(obj, "material_type", ""),
+                         "bags": getattr(obj, "num_bags", None),
+                         "supplier": getattr(obj, "supplier", ""),
+                         "status": "pending",
+                         "status_label": "Waiting for MD to set price",
+                         "action": "set_price"})
     elif res == "expenses":
         # Only MD records expenses (2026-12-30), approved on record:
         # GM is informed (history), nobody approves the MD.
         amount = _amount_of(data, obj)
         _notify("expense_recorded", actor=user, sender=user,
-                receiver=None, extra_roles=("gm",), reference=ref,
+                receiver=user, extra_roles=("md",), reference=ref,
                 dedupe_suffix="recorded",
                 payload={**payload, "amount": str(amount)})
     elif res == "corrections":
@@ -609,10 +621,31 @@ def filtered_qs(request, model):
     qs = model.objects.all()
     fields = {f.name for f in model._meta.concrete_fields}
     if "status" in fields and request.GET.get("status"):
-        _statuses = [s.strip() for s in request.GET["status"].split(",")
-                     if s.strip()]
-        qs = qs.filter(status__in=_statuses) if len(_statuses) > 1 \
-            else qs.filter(status=_statuses[0])
+        # App filter labels arrive as "Pending" / "Waiting for your
+        # decision" / "Part received" etc. Normalise to the stored
+        # status words, or the pending list comes back empty while
+        # the count says 9 waiting (Sarah 2026-12-30d).
+        _alias = {"waiting": "pending",
+                  "waiting_for_your_decision": "pending",
+                  "needs_action": "pending",
+                  "needs_your_action": "pending",
+                  "part_received": "partial",
+                  "part_accepted": "partial",
+                  "partly_received": "partial",
+                  "needs_review": "disputed",
+                  "accepted": "received"}
+        _choices = {c[0] for c in
+                    model._meta.get_field("status").choices or []}
+        _statuses = []
+        for s in request.GET["status"].split(","):
+            s = s.strip().lower().replace(" ", "_").replace("-", "_")
+            if not s or s in ("all", "any"):
+                continue
+            if s not in _choices and s in _alias:
+                s = _alias[s]
+            _statuses.append(s)
+        if _statuses:
+            qs = qs.filter(status__in=_statuses)
     if "cost_status" in fields and request.GET.get("cost"):
         if request.GET["cost"] == "pending":
             qs = qs.exclude(cost_status="approved")
@@ -626,8 +659,16 @@ def filtered_qs(request, model):
         from .changes_20261230 import parse_month as _pm
         _b = _pm(request.GET["month"])
         if _b:
-            qs = qs.filter(**{f"{date_field}__gte": _b[0],
-                              f"{date_field}__lte": _b[1]})
+            _f = model._meta.get_field(date_field)
+            if _f.get_internal_type() == "DateTimeField":
+                # __lte=<last day> is midnight at its start and drops
+                # the whole last day; use < first of next month.
+                from datetime import timedelta as _td
+                qs = qs.filter(**{f"{date_field}__gte": _b[0],
+                                  f"{date_field}__lt": _b[1] + _td(days=1)})
+            else:
+                qs = qs.filter(**{f"{date_field}__gte": _b[0],
+                                  f"{date_field}__lte": _b[1]})
     # An unparseable from/to is ignored like other bad query params;
     # passing it to the ORM raised ValidationError (500 on targets/).
     from django.utils.dateparse import parse_date, parse_datetime
@@ -1059,9 +1100,28 @@ def enforce_action(ep, data, user, role, pid, action):
         if hasattr(obj, "received_packs"):
             obj.received_packs = int(already) + int(float(recv))
     if action == "cost" and hasattr(obj, "cost_per_bag"):
+        from decimal import Decimal as _Dec
         from django.utils import timezone as _tz
-        for f in ("cost_per_bag","total_cost","cost_status"):
-            if f in data: setattr(obj, f, data[f])
+        _price = data.get("cost_per_bag", data.get("price_per_bag"))
+        if _price in (None, ""):
+            raise E.ApiError(422, "validation_failed",
+                             "Enter the price per bag for this "
+                             "procurement.",
+                             {"cost_per_bag": ["Enter the price per bag."]})
+        try:
+            _price_d = _Dec(str(_price))
+        except Exception:
+            _price_d = None
+        if _price_d is None or _price_d <= 0:
+            raise E.ApiError(422, "validation_failed",
+                             "Enter a price per bag above zero.",
+                             {"cost_per_bag": ["Enter a price above zero."]})
+        obj.cost_per_bag = _price_d
+        # Total is always price x bags for THIS procurement; a
+        # client total is never trusted over the MD price.
+        obj.total_cost = (_price_d * _Dec(obj.num_bags or 0)).quantize(
+            _Dec("0.01"))
+        obj.cost_status = "approved"
         if hasattr(obj, "cost_approved_by_id"): obj.cost_approved_by_id = user.pk
         if hasattr(obj, "cost_approved_at"): obj.cost_approved_at = _tz.now()
         obj.save()
@@ -1341,8 +1401,9 @@ def aggregate(request, ep, user, role, params):
             data["count"] = _who_payload["pending_count"]
             return ok(data)
         elif ep["resource"] == "dashboards":
-            data["figures"] = _AG.dashboard_figures(role, user)
             _month = request.GET.get("month")
+            data["figures"] = _AG.dashboard_figures(
+                role, user, month=_month)
             if _month:
                 from .changes_20261230 import (parse_month as _pm2,
                                                month_summary as _ms,
@@ -1727,6 +1788,7 @@ def dispatch(request, ep, **params):
                 "commissions",
                 "cost-rates", "targets", "thresholds",
                 "financial-performance", "warehouse-accounts",
+                "expenses",
                 "warehouse-payments") or \
                 ep["path"].startswith("/api/v1/custody/staff/")
             oversight = method == "GET" and (
@@ -2799,6 +2861,9 @@ def _changes_20261230(request, ep, user, role, params, data):
                         "labour_cost_per_sack", "labour_cost")
         cleaner_v = _val("cleaner_per_bag", "cleaner_cost_per_bag",
                          "cleaning_cost_per_bag", "cleaning_per_bag")
+        bill_v = _val("bill_cost_per_bag", "bill_per_bag",
+                      "electricity_cost_per_bag", "electricity_per_bag",
+                      "bill_cost", "electricity_cost")
         # Legacy per-material cleaner spellings collapse to the single
         # rate only when they agree; different values are refused.
         per_mat = [v for v in (_val("cleaning_maize_per_bag",
@@ -2827,9 +2892,13 @@ def _changes_20261230(request, ep, user, role, params, data):
         fields = {}
         for label, v in (("empty_sack_cost_per_pack", pack_v),
                          ("labour_per_bag", labour_v),
+                         ("bill_per_bag", bill_v),
                          ("cleaner_per_bag", cleaner_v)):
             if v is not None and v < 0:
                 fields[label] = ["Enter zero or more."]
+        if pack_v is not None and pack_v == 0:
+            fields["empty_sack_cost_per_pack"] = [
+                "Enter an empty sack cost above zero."]
         for mat, v in raw_v.items():
             if v is None or v < 0:
                 fields[f"raw_{mat}_cost_per_bag"] = ["Enter zero or more."]
@@ -2843,12 +2912,13 @@ def _changes_20261230(request, ep, user, role, params, data):
                 nylon_cost_per_piece=nylon_v if nylon_v is not None else
                 C.dec(cur["nylon_cost_per_piece"], _Dec("0")),
                 effective_from=eff, created_by=user)
-        if labour_v is not None or cleaner_v is not None:
-            from .contract_b import current_labour_rate
+        if labour_v is not None or cleaner_v is not None or bill_v is not None:
+            from .contract_b import current_bill_rate, current_labour_rate
             cur_labour, cur_cleaner = current_labour_rate()
             apps.get_model("api_v1.LabourRate").objects.create(
                 labour_per_bag=labour_v if labour_v is not None else (cur_labour or _Dec("0")),
                 cleaner_per_bag=cleaner_v if cleaner_v is not None else (cur_cleaner or _Dec("0")),
+                bill_per_bag=bill_v if bill_v is not None else current_bill_rate(),
                 effective_at=timezone.now(), created_by_id=user.pk,
                 created_by_name=getattr(user, "full_name", "") or "")
             if labour_v is not None:
@@ -2860,6 +2930,9 @@ def _changes_20261230(request, ep, user, role, params, data):
                     apps.get_model("pricing.CleaningCostConfig").objects.create(
                         material_type=mat, cleaning_cost_per_bag=cleaner_v,
                         effective_from=eff, created_by=user)
+        if pack_v is not None and pack_v == 0:
+            fields["empty_sack_cost_per_pack"] = [
+                "Enter an empty sack cost above zero."]
         for mat, v in raw_v.items():
             apps.get_model("api_v1.RawMaterialCost").objects.create(
                 material=mat, cost_per_bag=v, effective_from=eff,
@@ -2870,6 +2943,11 @@ def _changes_20261230(request, ep, user, role, params, data):
 
 
 def handle(request, ep, user, role, params):
+    # GM expenses forbidden completely (Sarah 2026-12-30d, replaces
+    # GM history-only): every expense endpoint is MD only, reads too.
+    if ep["resource"] == "expenses" and role != "md":
+        return err(403, "forbidden_role",
+                   "Expenses are for the Managing Director only.")
     kind, method, data = ep["kind"], ep["method"], body_of(request)
     if isinstance(data, dict):
         for _k in ("pin", "signature", "challenge_id", "signature_method",

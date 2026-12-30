@@ -349,7 +349,7 @@ class ApiWiringTests(WiringBase):
             "date": self.today.isoformat(),
             "receipt_attachment_id": "att-1"})
         self.assertIn(r.status_code, (200, 201), r.content)
-        self.assertIn("expense_recorded", kinds_for(self.gm))
+        self.assertNotIn("expense_recorded", kinds_for(self.gm))  # 2026-12-30d
         self.assertNotIn("expense_approval_needed", kinds_for(self.md))
 
     def test_target_via_api_config_and_sm_progress(self):

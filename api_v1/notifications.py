@@ -258,8 +258,13 @@ MATRIX = {
         ["sender"], False, "expense", "Expense decided",
         "An expense request was decided.", "expenses"),
     "expense_recorded": _e(
-        ["gm"], False, "expense", "Expense recorded",
-        "The Managing Director recorded an expense.", "expenses"),
+        ["md"], False, "expense", "Expense recorded",
+        "An expense was recorded.", "expenses"),
+    # Procurement incoming: MD sets price per bag in Decisions.
+    "procurement_waiting_price": _e(
+        ["md"], True, "review", "Procurement waiting for price",
+        "New raw material arrived. Set the price per bag for this "
+        "procurement in Decisions.", "decisions"),
     "daily_cash_reminder": _e(
         ["gm"], False, "cash", "Daily cash reminder",
         "Please complete the daily cash record.", "daily_cash"),
@@ -323,6 +328,7 @@ REVIEWER_DECISION_EVENTS = frozenset({
     "warehouse_waiting_verification", "bran_confirm_needed",
     "damaged_decision_needed", "discrepancy",
     "cleaning_count_difference", "shortage_waiting_md",
+    "procurement_waiting_price",
 })
 #: accounts.User.role values that may review/decide the events above.
 _REVIEWER_ROLES = ("md", "manager")
@@ -341,6 +347,7 @@ WAITING_KINDS = frozenset({
     "cleaning_count_difference", "cleaning_return_waiting",
     "returns_waiting", "ageing_reminder", "ageing_escalation",
     "shortage_waiting_md", "correction_decided",
+    "procurement_waiting_price",
 })
 # resource -> (model, undecided statuses). Anything else = decided.
 _UNDECIDED = {
@@ -371,6 +378,8 @@ _UNDECIDED = {
                      {"pending_count", "pending_md_review",
                       "recount_requested"}),
     "roles-cover": ("api_v1.RoleAssignment", {"current"}),
+    "raw-receipts": ("procurement.RawMaterialReceipt",
+                     {"pending", "waiting", ""}),
 }
 
 def _record_ref(notification):
@@ -406,6 +415,7 @@ def notification_record_status(notification):
     if obj is None:
         return None  # unknown target: never hide blindly
     return str(getattr(obj, "status", "") or
+               getattr(obj, "cost_status", "") or
                getattr(obj, "review_status", "") or "")
 
 def notification_needs_action(notification):
@@ -538,6 +548,7 @@ ALLOWED_EXTRA_ROLES = {
     "bran_event": {"gm", "md"},
     "warehouse_waiting_verification": {"gm"},
     "expense_approval_needed": {"md"},
+    "procurement_waiting_price": {"md"},
     "correction_requested": {"md"},
     "security_alert": {"md"},
     "ageing_reminder": {"gm", "md", "raw_store", "production",

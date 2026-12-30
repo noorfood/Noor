@@ -55,7 +55,7 @@ class WebParityTests(TestCase):
                                    qty_sacks=20, received_by=u['raw'])
 
         r = self.clients['prod'].get(reverse('operations:home'))
-        self.assertContains(r, 'In your custody')
+        self.assertContains(r, 'In your hands')
         self.assertContains(r, 'Clean Maize')
         self.assertContains(r, 'Flour Maize')
         self.assertContains(r, 'Packs Wheat')
@@ -72,7 +72,7 @@ class WebParityTests(TestCase):
         r = self.clients['sales'].get(reverse('operations:sales_goods_home'))
         self.assertContains(r, 'Packs Maize')
         r = self.clients['md'].get('/reports/dashboard/')
-        self.assertContains(r, 'In your custody')
+        self.assertContains(r, 'In your hands')
 
     def test_balance_history_total_and_tally(self):
         u = self.users
@@ -153,20 +153,24 @@ class WebParityTests(TestCase):
         c.refresh_from_db()
         self.assertEqual(c.status, 'confirmed')
         self.assertTrue(BrandSale.objects.exists())
-        # GM expenses: create + list own only; MD sees all
+        # Expenses are MD-only (Sarah 2026-12-30): GM sees nothing.
         OperationalExpense.objects.create(
             date=self.today, description='MD expense', amount=Decimal('100'),
             recorded_by=u['md'])
         r = self.clients['gm'].post(reverse('pricing:new_expense'), {
             'date': self.today, 'description': 'GM fuel', 'amount': '5000',
             'notes': ''})
-        self.assertEqual(r.status_code, 302, r.content[:800])
+        self.assertEqual(r.status_code, 403)
         r = self.clients['gm'].get(reverse('pricing:expenses'))
-        self.assertContains(r, 'GM fuel')
-        self.assertNotContains(r, 'MD expense')
+        self.assertEqual(r.status_code, 403)
+        r = self.clients['md'].post(reverse('pricing:new_expense'), {
+            'date': self.today, 'description': 'MD fuel', 'amount': '5000',
+            'notes': ''})
+        self.assertEqual(r.status_code, 302, r.content[:800])
         r = self.clients['md'].get(reverse('pricing:expenses'))
-        self.assertContains(r, 'GM fuel')
+        self.assertContains(r, 'MD fuel')
         self.assertContains(r, 'MD expense')
+        self.assertNotContains(r, 'GM fuel')
 
     def test_view_as_md_only_read_only_audited(self):
         u = self.users

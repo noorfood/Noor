@@ -269,10 +269,9 @@ def _money_summary_impl(role=None, user=None):
                          "outstanding_balance": _s(_sum(Direct, "balance")),
                          "completed_count": _count(Direct),
                          "partial_count": _count(Direct, balance__gt=0)},
-        "expenses": ({"approved_total": _s(_sum(Expense, "amount", status="approved", recorded_by_id=user.pk)),
-                      "pending_total": _s(_sum(Expense, "amount", status="pending", recorded_by_id=user.pk)),
-                      "pending_count": _count(Expense, status="pending", recorded_by_id=user.pk)}
-                     if role == "gm" and user is not None else
+        # GM expenses forbidden completely (2026-12-30d): no expense
+        # figures in the GM money summary either.
+        "expenses": (None if role == "gm" else
                      {"approved_total": _s(_sum(Expense, "amount", status="approved")),
                       "pending_total": _s(_sum(Expense, "amount", status="pending")),
                       "pending_count": _count(Expense, status="pending")}),
@@ -928,12 +927,13 @@ def _balance_captions(role, user):
                      "receipts, not a separate cash-in-hand count)."}
 
 
-def dashboard_figures(role, user):
-    return _memo(("agg", "dashboard_figures", (role, getattr(user,'pk',None))),
-                 lambda: _dashboard_figures_impl(role, user))
+def dashboard_figures(role, user, month=None):
+    return _memo(("agg", "dashboard_figures",
+                  (role, getattr(user,'pk',None), month)),
+                 lambda: _dashboard_figures_impl(role, user, month))
 
 
-def _dashboard_figures_impl(role, user):
+def _dashboard_figures_impl(role, user, month=None):
     today = timezone.localdate()
     stock = stock_balances(role, user); money = money_summary(role, user)
     aged = aged_handovers(role, user)
@@ -1041,8 +1041,10 @@ def _dashboard_figures_impl(role, user):
     # Month-scoped dashboard figures: current month starts fresh;
     # balances/Pending/owed carry forward (custody rows above).
     try:
-        from .changes_20261230 import current_month
-        _mstart = today.replace(day=1)
+        from .changes_20261230 import current_month, parse_month
+        _bounds = parse_month(month) if month else None
+        _mstart = _bounds[0] if _bounds else today.replace(day=1)
+        _mend = _bounds[1] if _bounds else today
         _rep = _m("commerce.ReportedSale")
         _dir = _m("sales.DirectSalePayment")
         _team = _m("sales.SalesResult")
@@ -1050,7 +1052,7 @@ def _dashboard_figures_impl(role, user):
         def _agg2(model, f1, f2, **flt):
             if model is None:
                 return Decimal("0"), Decimal("0")
-            qs = model.objects.filter(date__gte=_mstart, date__lte=today, **flt)
+            qs = model.objects.filter(date__gte=_mstart, date__lte=_mend, **flt)
             if role not in ("md", "gm"):
                 qs = qs.filter(recorded_by_id=user.pk)
             row = qs.aggregate(a=Sum(f1), b=Sum(f2))
@@ -1069,7 +1071,7 @@ def _dashboard_figures_impl(role, user):
         }
         _mpacks = sum((_dec(c["packs"]) for c in _channels.values()), Decimal("0"))
         _mamount = sum((_dec(c["amount"]) for c in _channels.values()), Decimal("0"))
-        figures["month"] = current_month(today)
+        figures["month"] = _bounds[2] if _bounds else current_month(today)
         figures["month_sales"] = {"packs": _s(_mpacks),
                                   "amount": _s(_mamount),
                                   "by_channel": _channels}
@@ -1285,7 +1287,7 @@ def report_figures(path, user, role, params=None):
         return company_flow(params)
     if path.endswith("/reports/money-trail/"):
         from .premium_reports import money_trail
-        return money_trail(params)
+        return money_trail(params, role=role)
     if path.endswith("/reports/sales/"):
         from .premium_reports import sales_report
         return {**sales_report(params),
@@ -1331,9 +1333,15 @@ def report_figures(path, user, role, params=None):
                 "reported_sales_total": _s(_sum(Reported, "total", date__gte=month_start, date__lte=_end)),
                 "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=month_start, date__lte=_end)),
                 "packs_produced": _s(_sum(Packaging, "packs", date__gte=month_start, date__lte=_end)),
-                "expenses_approved": _s(_sum(_m("pricing.OperationalExpense"), "amount",
-                                              status="approved", date__gte=month_start, date__lte=_end)),
-                "summary": month_summary(_mk),
+                # GM expenses forbidden completely (2026-12-30d).
+                "expenses_approved": (None if role == "gm" else
+                    _s(_sum(_m("pricing.OperationalExpense"), "amount",
+                            status="approved", date__gte=month_start,
+                            date__lte=_end))),
+                "summary": (month_summary(_mk) if role != "gm" else {
+                    "month": _mk,
+                    "revenue_total": month_summary(_mk)["revenue_total"],
+                    "revenue": month_summary(_mk)["revenue"]}),
                 **period_handovers(month_start, _end, user=user, role=role),
                 "factory": factory_activity(month_start, _end,
                                             user=user, role=role)}
@@ -1642,6 +1650,8 @@ def _report_records(start, end, user, role):
          extra) = spec
         if role == "production" and key.startswith("bran"):
             continue
+        if role == "gm" and key == "expenses":
+            continue  # GM expenses forbidden completely (2026-12-30d)
         model = _m(label)
         if model is None:
             continue
@@ -1826,7 +1836,10 @@ def _summary_cards(factory, role, user):
              "positions": factory["stock_positions"],
              "by_material": _stock_by_material(),
              "filter": {"category": "stock"}}
-    return [purchases, production, sales, expenses, stock]
+    cards = [purchases, production, sales, expenses, stock]
+    if role == "gm":
+        cards = [c for c in cards if c["key"] != "expenses"]
+    return cards
 
 
 def _report_extras(start, end, user, role):
@@ -2319,7 +2332,8 @@ def factory_activity(start=None, end=None, user=None, role=None):
     aged/waiting items are current snapshots, included every period."""
     cache = {}
     sections = {spec[0]: _section(spec, start, end, user, role, cache)
-                for spec in _SECTION_SPECS}
+                for spec in _SECTION_SPECS
+                if not (role == "gm" and spec[0] == "expenses")}
     if role == "production":
         for _k in ("bran_receipts", "bran_collections", "bran_sales"):
             sections.pop(_k, None)
@@ -2647,6 +2661,37 @@ def decisions_queue(role=None, user=None):
                          "stock_adjustments_pending",
                          "raw_receipts_to_price", "disputed_handovers",
                          "target_rewards_pending"))
+    # Rows the MD can act on (2026-12-30d): each unpriced
+    # procurement, with the endpoint that sets its price per bag.
+    _Raw = _m("procurement.RawMaterialReceipt")
+    _rows = []
+    if _Raw is not None:
+        for o in _Raw.objects.select_related("received_by").filter(
+                cost_status__in=("pending", "waiting", "")
+                ).order_by("date", "id")[:200]:
+            _rows.append({
+                "id": o.pk, "record_id": o.pk,
+                "resource": "raw-receipts",
+                "kind": "procurement_price",
+                "label": "Set price per bag",
+                "title": f"{(o.material_type or '').title()} "
+                         f"procurement - {o.num_bags} bags",
+                "material": o.material_type, "bags": o.num_bags,
+                "quantity": o.num_bags, "unit": "bags",
+                "supplier": o.supplier,
+                "received_by_id": o.received_by_id,
+                "received_by_name": (getattr(o.received_by, "full_name", "") or ""),
+                "date": o.date.isoformat() if o.date else None,
+                "status": "pending",
+                "status_label": "Waiting for MD to set price",
+                "reference": getattr(o, "reference_no", "") or f"RAW-{o.pk}",
+                "action": "set_price",
+                "action_path": f"/api/v1/raw-receipts/{o.pk}/cost/",
+                "fields": ["cost_per_bag"],
+            })
+    out["procurement_to_price"] = _rows
+    out["items"] = _rows
+    out["rows"] = _rows
     return out
 
 

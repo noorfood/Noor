@@ -388,10 +388,13 @@ class PackagingCostConfig(models.Model):
         return f"Global Packaging Cost | ₦{self.cost_per_sack} | From {self.effective_from}"
 
     def save(self, *args, **kwargs):
+        # Zero is a real MD setting (no sack/nylon cost); only a
+        # negative cost is refused (2026-12-30d: setting the empty
+        # sack cost alone must not fail for want of a nylon cost).
         if self.cost_per_sack is None or _Decimal(str(self.cost_per_sack)) <= 0:
             raise ValidationError('Enter a packaging cost greater than zero.')
-        if self.nylon_cost_per_piece is None or _Decimal(str(self.nylon_cost_per_piece)) <= 0:
-            raise ValidationError('Enter a nylon cost greater than zero.')
+        if self.nylon_cost_per_piece is None or _Decimal(str(self.nylon_cost_per_piece)) < 0:
+            raise ValidationError('Enter a nylon cost of zero or more.')
         super().save(*args, **kwargs)
 
     @classmethod
@@ -417,8 +420,8 @@ class CleaningCostConfig(models.Model):
         return f"Cleaning Cost | {self.material_type} | ₦{self.cleaning_cost_per_bag} | From {self.effective_from}"
 
     def save(self, *args, **kwargs):
-        if self.cleaning_cost_per_bag is None or _Decimal(str(self.cleaning_cost_per_bag)) <= 0:
-            raise ValidationError('Enter a cleaning cost greater than zero.')
+        if self.cleaning_cost_per_bag is None or _Decimal(str(self.cleaning_cost_per_bag)) < 0:
+            raise ValidationError('Enter a cleaning cost of zero or more.')
         super().save(*args, **kwargs)
 
     @classmethod
@@ -448,8 +451,8 @@ class LabourCostConfig(models.Model):
         return f"Labour Cost | ₦{self.labour_cost_per_sack} | From {self.effective_from}"
 
     def save(self, *args, **kwargs):
-        if self.labour_cost_per_sack is None or _Decimal(str(self.labour_cost_per_sack)) <= 0:
-            raise ValidationError('Enter a labour cost greater than zero.')
+        if self.labour_cost_per_sack is None or _Decimal(str(self.labour_cost_per_sack)) < 0:
+            raise ValidationError('Enter a labour cost of zero or more.')
         super().save(*args, **kwargs)
 
     @classmethod

@@ -1,0 +1,19 @@
+{% extends 'rebuild/base.html' %}{% block title %}Notifications{% endblock %}{% block breadcrumb %}Notifications{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">{{ unread_count }} NEW · {{ needs_count }} NEED ACTION</div><h1>Notifications</h1></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="read_all"><button class="button button-secondary" type="submit">Read all</button></form></div>
+<div class="operation-actions" role="tablist" aria-label="Read or unread">
+<a class="button {% if tab == 'unread' %}button-primary{% else %}button-secondary{% endif %}" href="?tab=unread&show={{ show }}">Unread{% if unread_count %} ({{ unread_count }}){% endif %}</a>
+<a class="button {% if tab == 'read' %}button-primary{% else %}button-secondary{% endif %}" href="?tab=read&show={{ show }}">Read</a>
+<form method="get" class="quick-ranges"><input type="hidden" name="tab" value="{{ tab }}">
+<label class="quick-ranges-label" for="show">Show</label>
+<select id="show" name="show" onchange="this.form.submit()">
+<option value="all"{% if show == 'all' %} selected{% endif %}>All</option>
+<option value="needs"{% if show == 'needs' %} selected{% endif %}>Needs action</option>
+</select></form></div>
+<section class="panel list-panel"><div class="record-list">
+{% for n in items %}<div class="record-row"><div><strong>{{ n.title }}</strong><span>{{ n.body }} · {{ n.created_at|date:"d M Y, H:i" }}{% if n.needs_action %} · Waiting for your decision{% endif %}</span></div>
+{% if not n.is_read %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="read"><input type="hidden" name="id" value="{{ n.pk }}"><button class="button button-secondary btn-sm" type="submit">Mark read</button></form>{% else %}<span class="status-pill">Read</span>{% endif %}</div>
+{% empty %}<div class="simple-empty">{% if tab == 'unread' %}No unread notifications. New alerts will appear here.{% else %}No read notifications yet.{% endif %}</div>{% endfor %}
+</div></section>
+{% endblock %}

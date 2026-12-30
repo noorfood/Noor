@@ -266,9 +266,11 @@ def cost_rates(on=None):
     on = on or timezone.localdate()
     Packaging = _m("pricing.PackagingCostConfig")
     pack = Packaging.get_active_config(on) if Packaging else None
-    from .contract_b import current_labour_rate
+    from .contract_b import current_bill_rate, current_labour_rate
     labour, cleaner = current_labour_rate(on)
+    bill = current_bill_rate(on)
     raw = {m: money_s(_raw_cost_per_bag(m, on)) for m in ("maize", "wheat")}
+    raw_source = {m: _raw_cost_source(m, on) for m in ("maize", "wheat")}
     sack = money_s(pack.cost_per_sack) if pack else None
     return {
         "packaging_cost_per_pack": sack,
@@ -281,13 +283,19 @@ def cost_rates(on=None):
         "cleaning_cost_per_bag": money_s(cleaner),
         "labour_cost_per_bag": money_s(labour),
         "labour_per_bag": money_s(labour),
+        "bill_cost_per_bag": money_s(bill),
+        "bill_per_bag": money_s(bill),
+        "electricity_cost_per_bag": money_s(bill),
+        "electricity_per_bag": money_s(bill),
         "raw_material_cost_per_bag": raw,
         "raw_cost_per_bag": raw,
+        "raw_cost_source": raw_source,
         "effective_on": on.isoformat(),
     }
 
 
 _COST_CATEGORY_WORDS = ("labour", "labor", "cleaning", "cleaner",
+                        "electricity", "electric bill", "bill cost",
                         "staff cost", "staff wages", "salaries", "salary",
                         "packaging", "nylon", "sacks", "empty sack")
 
@@ -300,25 +308,59 @@ def _is_cost_category(expense):
 PACKS_PER_BAG = Decimal("8.3")  # 1 raw bag = 83kg flour = 8.3 x 10kg
 
 
+def _weighted_procurement_cost(material, as_of):
+    """Weighted actual price per bag from MD-priced procurements of
+    this material received on/before `as_of`: sum of each
+    procurement total / sum of bags. Only the MD can set a
+    procurement price, so a priced receipt is an actual price.
+    Later procurements never change an earlier sale date, and a
+    closed month keeps its stored snapshot (2026-12-30d)."""
+    Raw = _m("procurement.RawMaterialReceipt")
+    if Raw is None:
+        return None
+    total_cost = D0
+    total_bags = D0
+    for r in Raw.objects.filter(material_type=material,
+                                date__lte=as_of,
+                                cost_per_bag__isnull=False):
+        bags = Decimal(r.num_bags or 0)
+        if bags <= 0:
+            continue
+        total_bags += bags
+        total_cost += (Decimal(r.total_cost) if r.total_cost is not None
+                       else Decimal(r.cost_per_bag) * bags)
+    if total_bags > 0:
+        return (total_cost / total_bags).quantize(Decimal("0.01"))
+    return None
+
+
+def _raw_cost_source(material, as_of):
+    if _weighted_procurement_cost(material, as_of) is not None:
+        return "weighted_procurement"
+    Config = _m("api_v1.RawMaterialCost")
+    if Config is not None and Config.objects.filter(
+            material=material, effective_from__lte=as_of).exists():
+        return "control_fallback"
+    return None
+
+
 def _raw_cost_per_bag(material, as_of):
-    """MD raw cost per bag for material as of a date: Control cost
-    first, else weighted average of priced receipts. None if unset."""
+    """Raw cost per bag for Financial Performance (2026-12-30d):
+    weighted actual procurement prices first (each procurement is
+    priced by the MD in Decisions; prices differ per procurement).
+    The single Control raw cost is ONLY a fallback for when no
+    procurement of this material has been priced yet, so profit is
+    not blank before the first priced delivery. None if neither."""
+    weighted = _weighted_procurement_cost(material, as_of)
+    if weighted is not None:
+        return weighted
     Config = _m("api_v1.RawMaterialCost")
     if Config is not None:
         row = Config.objects.filter(
             material=material, effective_from__lte=as_of).first()
         if row is not None:
             return row.cost_per_bag
-    Raw = _m("procurement.RawMaterialReceipt")
-    if Raw is None:
-        return None
-    qs = Raw.objects.filter(material_type=material, date__lte=as_of,
-                            cost_per_bag__isnull=False)
-    agg = qs.aggregate(cost=Sum("total_cost"), bags=Sum("num_bags"))
-    if agg["bags"] and agg["cost"] is not None:
-        return (agg["cost"] / agg["bags"]).quantize(Decimal("0.01"))
-    row = qs.order_by("-date", "-id").first()
-    return row.cost_per_bag if row else None
+    return None
 
 
 def _bonus_for_period(start, end, gross_sales_revenue):
@@ -405,7 +447,7 @@ def _fp_period(start, end, key):
     Expense = _m("pricing.OperationalExpense")
     Payment = _m("api_v1.WarehousePayment")
     Packaging = _m("pricing.PackagingCostConfig")
-    from .contract_b import current_labour_rate
+    from .contract_b import current_bill_rate, current_labour_rate
 
     def rows(model, **flt):
         if model is None:
@@ -484,7 +526,8 @@ def _fp_period(start, end, key):
             collected_by["warehouse"] += Decimal(r.amount or 0)
         # Snapshot costing per sale date.
         parts = {"raw_material": D0, "labour": D0, "cleaner": D0,
-                 "cleaning": D0, "empty_sacks": D0, "packaging": D0}
+                 "cleaning": D0, "bill": D0, "electricity": D0,
+                 "empty_sacks": D0, "packaging": D0}
         known = True
         if packs_sold > 0:
             for on, packs in events[mat]:
@@ -493,12 +536,14 @@ def _fp_period(start, end, key):
                 bags = packs / PACKS_PER_BAG
                 raw_rate = _raw_cost_per_bag(mat, on)
                 labour_rate, cleaner_rate = current_labour_rate(on)
+                bill_rate = current_bill_rate(on)
                 pack_cfg = Packaging.get_active_config(on) if Packaging else None
                 sack_rate = pack_cfg.cost_per_sack if pack_cfg else None
                 for label, rate_value in (
                         (f"raw material cost per bag ({mat})", raw_rate),
                         ("labour cost per bag", labour_rate),
                         ("cleaner cost per bag", cleaner_rate),
+                        ("bill cost per bag (electricity)", bill_rate),
                         ("empty sack cost per pack", sack_rate)):
                     if rate_value is None:
                         missing.append(label)
@@ -510,6 +555,9 @@ def _fp_period(start, end, key):
                 if cleaner_rate is not None:
                     parts["cleaner"] += bags * cleaner_rate
                     parts["cleaning"] += bags * cleaner_rate
+                if bill_rate is not None:
+                    parts["bill"] += bags * bill_rate
+                    parts["electricity"] += bags * bill_rate
                 if sack_rate is not None:
                     parts["empty_sacks"] += packs * sack_rate
                     parts["packaging"] += packs * sack_rate
@@ -519,7 +567,8 @@ def _fp_period(start, end, key):
             production_known = False
         else:
             mat_production = (parts["raw_material"] + parts["labour"]
-                              + parts["cleaner"] + parts["empty_sacks"]
+                              + parts["cleaner"] + parts["bill"]
+                              + parts["empty_sacks"]
                               ).quantize(Decimal("0.01"))
             production_total += mat_production
         rates_now = cost_rates(end)
@@ -551,6 +600,10 @@ def _fp_period(start, end, key):
                 "labour_per_bag": rates_now["labour_per_bag"],
                 "cleaner_per_bag": rates_now["cleaner_per_bag"],
                 "cleaning_per_bag": rates_now["cleaner_per_bag"],
+                "bill_per_bag": rates_now["bill_per_bag"],
+                "bill_cost_per_bag": rates_now["bill_cost_per_bag"],
+                "electricity_per_bag": rates_now["electricity_per_bag"],
+                "raw_cost_source": rates_now["raw_cost_source"][mat],
                 "empty_sack_per_pack": rates_now["empty_sack_cost_per_pack"],
                 "packaging_per_pack": rates_now["empty_sack_cost_per_pack"],
             },
@@ -662,6 +715,9 @@ def _fp_period(start, end, key):
         },
         "basis": ("1 raw bag = 83 kg flour = 8.3 packs of 10 kg. "
                   "Bags used = packs sold / 8.3 per material. "
+                  "Raw cost is the weighted actual procurement "
+                  "price; bill (electricity), labour and cleaner are "
+                  "per equivalent bag sold, empty sack per pack sold. "
                   "Warehouse revenue is money recorded on results; "
                   "packs sold = money / price. Bran revenue is money "
                   "received. No staff cost. Goods sent out are not "

@@ -63,30 +63,37 @@ class MdReadAccessTests(TestCase):
         self.assertEqual(BrandSale.objects.count(), 0)
 
     def test_md_cannot_create_direct_sale_or_expense_on_web(self):
-        # Website/API parity: direct sales and expenses are created
-        # by the General Manager; the Managing Director reads and
-        # approves only.
+        # Direct sales are created by the General Manager; the MD
+        # reads only. Expenses are the opposite since 2026-12-30:
+        # only the MD records them, the GM sees nothing.
         from pricing.models import OperationalExpense
         from sales.models import DirectSalePayment
         client_gm = Client()
         login(client_gm, 'gm')
-        for url_name in ('sales:record_direct_sale', 'pricing:new_expense'):
-            resp = self.client_md.get(reverse(url_name))
-            self.assertEqual(resp.status_code, 200, url_name)
-            self.assertContains(resp, 'viewing as Managing Director')
-            self.assertContains(resp, 'General Manager')
-            resp = self.client_md.post(reverse(url_name), {
-                'material_type': 'maize', 'product_size': '10kg',
-                'buyer_name': 'Buyer', 'customer_phone': '08031234567',
-                'customer_location': 'Kano', 'payment_type': 'full',
-                'qty_sold': '1', 'amount_received_cash': '5000',
-                'amount_received_transfer': '0',
-                'date': '2026-11-06', 'description': 'Fuel',
-                'amount': '5000', 'notes': ''})
-            self.assertEqual(resp.status_code, 403, url_name)
-            self.assertEqual(client_gm.get(reverse(url_name)).status_code, 200)
+        url_name = 'sales:record_direct_sale'
+        resp = self.client_md.get(reverse(url_name))
+        self.assertEqual(resp.status_code, 200, url_name)
+        self.assertContains(resp, 'viewing as Managing Director')
+        self.assertContains(resp, 'General Manager')
+        resp = self.client_md.post(reverse(url_name), {
+            'material_type': 'maize', 'product_size': '10kg',
+            'buyer_name': 'Buyer', 'customer_phone': '08031234567',
+            'customer_location': 'Kano', 'payment_type': 'full',
+            'qty_sold': '1', 'amount_received_cash': '5000',
+            'amount_received_transfer': '0',
+            'date': '2026-11-06', 'description': 'Fuel',
+            'amount': '5000', 'notes': ''})
+        self.assertEqual(resp.status_code, 403, url_name)
+        self.assertEqual(client_gm.get(reverse(url_name)).status_code, 200)
         self.assertEqual(DirectSalePayment.objects.count(), 0)
-        self.assertEqual(OperationalExpense.objects.count(), 0)
+        # Expenses: MD records, GM is refused completely.
+        self.assertEqual(
+            client_gm.get(reverse('pricing:new_expense')).status_code, 403)
+        resp = self.client_md.post(reverse('pricing:new_expense'), {
+            'date': '2026-11-06', 'description': 'Fuel',
+            'amount': '5000', 'notes': ''})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(OperationalExpense.objects.count(), 1)
 
     def test_md_still_cannot_open_sm_recording_forms(self):
         # The SM's own recording forms would key their figures on

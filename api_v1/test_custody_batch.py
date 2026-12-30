@@ -193,8 +193,10 @@ class CustodyBatchTests(TestCase):
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual(r.json()["data"]["status"], "approved")
         gid = r.json()["data"]["id"]
-        gm_list = [x["id"] for x in self.get("gm1", "/api/v1/expenses/").json()["data"]]
-        self.assertEqual(gm_list, [gid])
+        # 2026-12-30d: GM cannot even read expenses.
+        self.assertEqual(self.get("gm1", "/api/v1/expenses/").status_code, 403)
+        self.assertEqual(
+            self.get("gm1", f"/api/v1/expenses/{gid}/").status_code, 403)
         md_list = [x["id"] for x in self.get("md1", "/api/v1/expenses/").json()["data"]]
         self.assertEqual(md_list, [gid])
 

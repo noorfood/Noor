@@ -1,0 +1,33 @@
+{% extends 'rebuild/base.html' %}{% block title %}Financial Performance{% endblock %}{% block breadcrumb %}Financial Performance{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Financial Performance</h1></div>
+<form method="get" class="quick-ranges"><label class="quick-ranges-label" for="month">Period</label>
+<select id="month" name="month" onchange="this.form.submit()">
+<option value="current"{% if month == 'current' %} selected{% endif %}>Current month</option>
+<option value="last"{% if month == 'last' %} selected{% endif %}>Last month</option>
+<option value="all"{% if month == 'all' %} selected{% endif %}>All time</option>
+{% if month != 'current' and month != 'last' and month != 'all' %}<option value="{{ month }}" selected>{{ month }}</option>{% endif %}
+</select><input type="month" name="month_pick" aria-label="Pick a month" onchange="if(this.value){location.search='?month='+this.value}"></form></div>
+{% if data.missing_rates %}<div class="notice" role="alert">Set the missing cost in Control → Costs: {{ data.missing_rates|join:", " }}. Figures that need it show as not set, never a fake zero.</div>{% endif %}
+<div class="metric-grid">
+<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.total_revenue %}₦{{ data.cards.total_revenue }}{% else %}Not set{% endif %}</strong><span class="metric-label">Total Revenue</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon icon-blue">▦</span></div><strong class="metric-value">{% if data.cards.production_costs %}₦{{ data.cards.production_costs }}{% else %}Not set{% endif %}</strong><span class="metric-label">Production Costs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.expenses %}₦{{ data.cards.expenses }}{% else %}Not set{% endif %}</strong><span class="metric-label">Expenses (including commission and bonus)</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon icon-blue">↗</span></div><strong class="metric-value">{% if data.cards.net_profit %}₦{{ data.cards.net_profit }}{% else %}Not set{% endif %}</strong><span class="metric-label">{{ data.cards.net_label }}</span></div>
+</div>
+{% if data.revenue %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">REVENUE</span><h2>Where the money came from</h2></div></div>
+<div class="record-list">
+<div class="record-row"><div><strong>Direct sales</strong></div><span class="record-value">₦{{ data.revenue.direct }}</span></div>
+<div class="record-row"><div><strong>Sales Managers</strong></div><span class="record-value">₦{{ data.revenue.sales_managers }}</span></div>
+<div class="record-row"><div><strong>Warehouses</strong><span>Money recorded on results</span></div><span class="record-value">₦{{ data.revenue.warehouse }}</span></div>
+<div class="record-row"><div><strong>Bran</strong><span>Money actually received</span></div><span class="record-value">₦{{ data.revenue.bran }}</span></div>
+<div class="record-row"><div><strong>Money collected</strong></div><span class="record-value">₦{{ data.money_collected }}</span></div>
+<div class="record-row"><div><strong>Money still owed</strong></div><span class="record-value">₦{{ data.money_still_owed }}</span></div>
+<div class="record-row"><div><strong>Gross profit</strong></div><span class="record-value">{% if data.gross_profit %}₦{{ data.gross_profit }}{% else %}Not set{% endif %}</span></div>
+</div></section>{% endif %}
+{% if data.months %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">ALL TIME</span><h2>Month by month</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Month</th><th class="number">Revenue</th><th class="number">Production costs</th><th class="number">Expenses</th><th class="number">Net</th></tr></thead><tbody>
+{% for m in data.months %}<tr><td><a class="text-link" href="?month={{ m.month }}">{{ m.month }}</a></td><td class="number">₦{{ m.cards.total_revenue }}</td><td class="number">{% if m.cards.production_costs %}₦{{ m.cards.production_costs }}{% else %}Not set{% endif %}</td><td class="number">₦{{ m.cards.expenses }}</td><td class="number">{% if m.cards.net_profit %}₦{{ m.cards.net_profit }}{% else %}Not set{% endif %}</td></tr>{% empty %}<tr><td colspan="5" class="empty-state">No recorded sales yet.</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+<p class="count-caution">{{ data.basis }}</p>
+{% endblock %}

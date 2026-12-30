@@ -551,7 +551,7 @@ def sales_report(params=None):
 
 
 # ------------------------------------------------------------ money trail
-def money_trail(params=None):
+def money_trail(params=None, role=None):
     """Where company money is: collected, handed over, confirmed,
     still owing — by route, with named handover records."""
     name, start, end, month = period_bounds(params)
@@ -609,7 +609,7 @@ def money_trail(params=None):
                        "route": o.route,
                        "expected": _s(o.expected_amount)}))
     expenses = []
-    if Expense is not None:
+    if Expense is not None and role != "gm":  # GM: no expenses at all
         for o in _qs(Expense, start, end).order_by("-date", "-id")[:20]:
             expenses.append(_row(
                 names, id=o.pk, reference=f"EXP-{o.pk}",
@@ -624,7 +624,8 @@ def money_trail(params=None):
             "money_collected": fp["money_collected"] if fp else None,
             "money_still_owed": fp["money_still_owed"] if fp else None,
             "commission_total": fp["commission"] if fp else None,
-            "expenses_total": fp["expenses"] if fp else None,
+            "expenses_total": (fp["expenses"] if fp and role != "gm"
+                               else None),
             "warehouse_outstanding": _s(sum(
                 (_dec(a.get("outstanding")) or D0)
                 for a in wh)),

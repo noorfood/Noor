@@ -1,7 +1,8 @@
-{% extends 'rebuild/base.html' %}{% block title %}Home{% endblock %}{% block nav_home %}active{% endblock %}
+{% extends 'rebuild/base.html' %}{% load static %}{% block title %}Home{% endblock %}{% block nav_home %}active{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">{{ today|date:'l, j F Y' }}</div><h1>Home</h1></div></div>
-<p>Hello {{ current_user.full_name }}. Here is what needs your attention today.</p>
+<section class="hero"><div class="hero-top"><img class="brand-logo" src="{% static 'img/noor-logo.png' %}" alt="Noor-Am logo"><div><div class="hero-greet">{% now "H" as hour %}{% if hour|add:0 < 12 %}Good morning{% elif hour|add:0 < 17 %}Good afternoon{% else %}Good evening{% endif %}</div><h1 class="hero-name">{{ current_user.full_name }}</h1></div></div>
+<p class="hero-sub">{{ today|date:'l, j F Y' }} · {{ current_user.role_label }} — here is what needs your attention today.</p>
+<div class="chain" aria-hidden="true"><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Raw</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Clean</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Mill</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Pack</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Store</span></div><div class="chain-step is-active"><span class="chain-dot"></span><span class="chain-label">Sales</span></div></div></section>
 {% include 'operations/custody_cards.html' %}
 <section aria-labelledby="attention-title"><div class="section-heading"><h2 id="attention-title">Needs attention</h2><span>Current</span></div>
 <div class="metric-grid">

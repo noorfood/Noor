@@ -52,7 +52,8 @@ def decisions_home(request):
         return redirect("login")
     role = _role(user)
     if role not in ("md", "gm"):
-        return render(request, "rebuild/access_denied.html", status=403)
+        return render(request, "rebuild/access_denied.html",
+                      {"current_user": user}, status=403)
 
     if request.method == "POST":
         _handle_post(request, user, role)
@@ -70,15 +71,15 @@ def decisions_home(request):
         if t.progress["target_hit"]:
             rewards.append(t)
     context = {
+        "current_user": user,
         "role": role,
         "target_rewards_pending": rewards,
         # MD decides expenses/direct sales; GM sees his own records.
         # GM verifies warehouse deliveries; MD keeps oversight.
+        # Expenses are MD-only: the GM sees none anywhere.
         "expenses_pending": (Expense.objects.filter(status="pending")
-                             if role == "md" else
-                             Expense.objects.filter(status="pending",
-                                                    recorded_by_id=user.pk)
-                             ).order_by("-date")[:50],
+                             .order_by("-date")[:50]
+                             if role == "md" else Expense.objects.none()),
         # Direct sales complete on save: never a decision queue.
         "direct_pending": Direct.objects.none(),
         "warehouse_pending": Delivery.objects.filter(status="pending").order_by("-date")[:50],

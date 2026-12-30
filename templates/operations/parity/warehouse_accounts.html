@@ -1,0 +1,15 @@
+{% extends 'rebuild/base.html' %}{% block title %}Warehouse accounts{% endblock %}{% block breadcrumb %}Warehouse accounts{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">WAREHOUSES</div><h1>Warehouse accounts</h1></div>
+{% if current_user.role == 'md' %}<a class="button button-primary" href="{% url 'finished_store:warehouses' %}">Add warehouse</a>{% endif %}</div>
+<div class="metric-grid">
+<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">₦{{ total_owe|floatformat:0 }}</strong><span class="metric-label">Total owed by warehouses</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon icon-blue">▣</span></div><strong class="metric-value">{{ rows|length }}</strong><span class="metric-label">Warehouses</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">₦{{ prices.maize }} · ₦{{ prices.wheat }}</strong><span class="metric-label">Warehouse price per 10 kg pack — maize · wheat. No commission.</span></div>
+</div>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">ACCOUNTS</span><h2>Warehouses</h2></div></div>
+<div class="record-list">
+{% for r in rows %}<a class="record-row record-link" href="{% url 'operations:warehouse_detail' r.warehouse_key %}"><div><strong>{{ r.warehouse_name }}</strong><span>Received {{ r.received }} · Sold {{ r.sold }} · Returned {{ r.returned }} · Still hold {{ r.still_hold }} packs</span></div><span class="record-value"><strong>₦{{ r.owe }}</strong><span>owed · paid ₦{{ r.paid }}</span></span></a>
+{% empty %}<div class="simple-empty">No warehouses yet. The Managing Director adds warehouses here.</div>{% endfor %}
+</div></section>
+{% endblock %}

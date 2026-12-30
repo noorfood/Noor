@@ -16,7 +16,7 @@
 <div class="field"><label for="id_buyer">Buyer name</label><input type="text" id="id_buyer" name="buyer_name" required></div>
 <div class="field"><label for="id_approver">Approver</label><select id="id_approver" name="approver_id" required>
 {% for officer in approvers %}
-<option value="{{ officer.id }}">{{ officer.full_name }} · {{ officer.get_role_display }}</option>
+<option value="{{ officer.id }}">{{ officer.full_name }} · {{ officer.role_label }}</option>
 {% endfor %}
 </select></div>
 <div class="field field-wide"><label for="id_notes">Notes <span class="optional">Optional</span></label><textarea id="id_notes" name="notes" rows="3"></textarea></div>

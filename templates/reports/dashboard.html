@@ -56,7 +56,7 @@
 <thead><tr><th>Name</th><th>Role</th>{% if current_user.role == 'md' %}<th>Action</th>{% endif %}</tr></thead>
 <tbody>
 {% for s in staff_roster %}
-<tr><td><strong>{{ s.full_name }}</strong></td><td>{{ s.get_role_display }}</td>{% if current_user.role == 'md' %}<td><a class="button button-secondary" href="{% url 'accounts:md_impersonate' s.pk %}">View as staff</a></td>{% endif %}</tr>
+<tr><td><strong>{{ s.full_name }}</strong></td><td>{{ s.role_label }}</td>{% if current_user.role == 'md' %}<td><a class="button button-secondary" href="{% url 'accounts:md_impersonate' s.pk %}">View as staff</a></td>{% endif %}</tr>
 {% empty %}
 <tr><td colspan="{% if current_user.role == 'md' %}3{% else %}2{% endif %}" class="empty-state">No staff recorded.</td></tr>
 {% endfor %}

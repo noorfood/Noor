@@ -53,12 +53,13 @@ class Stage3Tests(TestCase):
         self.assertIn(r.status_code, (200, 201), r.content)
         self.assertEqual(r.json()["data"]["status"], "approved")
         rows = Notification.objects.filter(kind="expense_recorded")
-        self.assertEqual([x.user_id for x in rows], [self.gm.pk])
+        # 2026-12-30d: GM is not notified about expenses at all.
+        self.assertNotIn(self.gm.pk, [x.user_id for x in rows])
         self.assertFalse(Notification.objects.filter(
             kind="expense_approval_needed").exists())
-        # GM history shows the MD-recorded expense.
+        # 2026-12-30d: GM expenses forbidden completely.
         r = self.call("gm1", "GET", "/api/v1/expenses/")
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.status_code, 403, r.content)
 
     def test_full_factory_report_md_gm_only(self):
         for path in ("/api/v1/reports/?period=daily",

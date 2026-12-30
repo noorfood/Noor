@@ -1668,6 +1668,42 @@ def _custody_payload_impl(target, role_override=None):
             dec(b["quantity"] or 0, Decimal("0")) for b in balances
             if b["key"].startswith("expected_goods_"))),
     }
+    # Balance totals (Sarah 2026-12-30d): bags total is maize +
+    # wheat, and Available + Pending = Total, from the same balance
+    # rows the screens show. Bran bags stay separate.
+    def _split(unit, exclude_bran=True):
+        rows = [b for b in balances if b["unit"] == unit
+                and not b["key"].startswith("team_packs_")
+                and not (role == "gm" and b["key"] == "packs_in_hand")
+                and not (exclude_bran and b["key"] == "bran_bags")]
+        avail = sum((dec(b.get("available") or 0) for b in rows), Decimal("0"))
+        pend = sum((dec(b.get("pending") or 0) for b in rows), Decimal("0"))
+        by_mat = {}
+        for m in MATERIALS:
+            ma = sum((dec(b.get("available") or 0) for b in rows
+                      if b["material"] == m), Decimal("0"))
+            mp = sum((dec(b.get("pending") or 0) for b in rows
+                      if b["material"] == m), Decimal("0"))
+            by_mat[m] = {"available": num(ma), "pending": num(mp),
+                         "total": num(ma + mp)}
+        return {"available": num(avail), "pending": num(pend),
+                "total": num(avail + pend), "by_material": by_mat}
+    _bags_split = _split("bags")
+    _packs_split = _split("packs", exclude_bran=False)
+    totals.update({
+        "bags": _bags_split,
+        "bags_available": _bags_split["available"],
+        "bags_pending": _bags_split["pending"],
+        "bags_total": _bags_split["total"],
+        "bags_available_by_material": {
+            m: _bags_split["by_material"][m]["available"] for m in MATERIALS},
+        "bags_pending_by_material": {
+            m: _bags_split["by_material"][m]["pending"] for m in MATERIALS},
+        "packs": _packs_split,
+        "packs_available": _packs_split["available"],
+        "packs_pending_total": _packs_split["pending"],
+        "packs_total_all": _packs_split["total"],
+    })
     # Additive aliases the app screens read (same figures, one truth).
     from .balances import (bran_balances as _bb, gm_money_pools,
                            money_pending as _mp, stock_by_location)

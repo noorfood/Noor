@@ -1,0 +1,29 @@
+{% extends 'rebuild/base.html' %}{% block title %}Labour{% endblock %}{% block breadcrumb %}Labour{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Labour</h1></div></div>
+<div class="metric-grid">
+<div class="metric-card"><strong class="metric-value">₦{{ data.total }}</strong><span class="metric-label">Labour money added up · {{ data.bags_milled }} bags milled</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ data.paid }}</strong><span class="metric-label">Paid to labourers</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ data.remaining }}</strong><span class="metric-label">Remaining</span></div>
+</div>
+{% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
+<section class="panel form-panel"><div class="form-heading"><h2>Labour rates</h2></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="rates">
+<p class="panel-intro">One labour cost and one cleaner cost, both per raw bag, plus the bill (electricity) cost per bag. There is no separate staff cost. New rates never change old records.</p>
+<div class="form-grid">
+<div class="field"><label for="labour_per_bag">Labour cost per bag (₦)</label><input id="labour_per_bag" name="labour_per_bag" type="number" min="0" step="any" value="{{ data.labour_per_bag|default:'' }}">{% if not data.labour_per_bag %}<span class="field-hint">Not set yet</span>{% endif %}</div>
+<div class="field"><label for="cleaner_per_bag">Cleaner cost per bag (₦)</label><input id="cleaner_per_bag" name="cleaner_per_bag" type="number" min="0" step="any" value="{{ data.cleaner_per_bag|default:'' }}">{% if not data.cleaner_per_bag %}<span class="field-hint">Not set yet</span>{% endif %}</div>
+<div class="field"><label for="bill_per_bag">Bill cost per bag (₦)</label><input id="bill_per_bag" name="bill_per_bag" type="number" min="0" step="any" value="{{ data.bill_per_bag|default:'' }}">{% if not data.bill_per_bag %}<span class="field-hint">Not set yet — electricity the machine uses per bag</span>{% endif %}</div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Save labour rates</button></div></form></section>
+<section class="panel form-panel"><div class="form-heading"><h2>Record labour payment</h2></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="payment">
+<div class="form-grid">
+<div class="field"><label for="amount">Amount paid (₦)</label><input id="amount" name="amount" type="number" min="0" step="any" required></div>
+<div class="field"><label for="method">How paid</label><select id="method" name="method" required><option value="">Select</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select></div>
+<div class="field field-wide"><label for="note">Note <span class="optional">optional</span></label><input id="note" name="note" type="text"></div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Record payment</button></div></form></section>
+{% if data.payments %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Labour payments</h2></div></div>
+<div class="record-list">{% for p in data.payments %}<div class="record-row"><div><strong>₦{{ p.amount }}</strong><span>{{ p.date }} · {{ p.method }}{% if p.note %} · {{ p.note }}{% endif %}</span></div><span class="status-pill is-green">Paid</span></div>{% endfor %}</div></section>{% endif %}
+{% endblock %}

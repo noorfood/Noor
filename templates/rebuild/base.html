@@ -1,13 +1,14 @@
 {% load static %}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Overview{% endblock %} · Noor Foods</title><meta name="theme-color" content="#164783">
-<link rel="stylesheet" href="{% static 'css/rebuild.css' %}"></head>
+<title>{% block title %}Overview{% endblock %} · Noor Foods</title><meta name="theme-color" content="#0B1F42">
+<link rel="icon" type="image/png" href="{% static 'img/favicon.png' %}">
+<link rel="stylesheet" href="{% static 'css/rebuild.css' %}?v=20261230e"></head>
 <body class="app-shell">
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="mobile-header"><a class="brand brand-mobile" href="{% url 'dashboard' %}"><span class="brand-mark" aria-hidden="true">N</span><span>Noor <b>Foods</b></span></a><button class="menu-button" type="button" aria-expanded="false" aria-controls="sidebar" id="menu-toggle"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span class="sr-only">Open navigation</span></button></header>
+<header class="mobile-header"><a class="brand brand-mobile" href="{% url 'dashboard' %}"><img class="brand-logo" src="{% static 'img/noor-logo.png' %}" alt="Noor-Am logo"><span class="brand-text"><span class="brand-name">Noor-Am Foods</span><small>Accountability</small></span></a><button class="menu-button" type="button" aria-expanded="false" aria-controls="sidebar" id="menu-toggle"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span class="sr-only">Open navigation</span></button></header>
 <div class="backdrop" id="backdrop" hidden></div>
 <aside class="sidebar" id="sidebar" aria-label="Main navigation">
-  <a href="{% url 'dashboard' %}" class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-text">Noor <b>Foods</b><small>Operations</small></span></a>
+  <a href="{% url 'dashboard' %}" class="brand"><img class="brand-logo" src="{% static 'img/noor-logo.png' %}" alt="Noor-Am logo"><span class="brand-text"><span class="brand-name">Noor-Am Foods</span><small>Accountability</small></span></a>
   <button type="button" class="close-menu" id="close-menu" aria-label="Close navigation">×</button>
   <nav class="navigation">
     {% if request.session.user_role == 'manager' or request.session.user_role == 'md' %}
@@ -16,7 +17,10 @@
     <a class="nav-item {% block nav_direct_sales %}{% endblock %}" href="{% url 'sales:list_direct_sales' %}"><span class="nav-icon" aria-hidden="true">₦</span> Direct Sales</a>
     <a class="nav-item {% block nav_decisions %}{% endblock %}" href="{% url 'decisions_home' %}"><span class="nav-icon" aria-hidden="true">✓</span> Decisions</a>
     <a class="nav-item" href="{% url 'operations:bran_home' %}"><span class="nav-icon" aria-hidden="true">▤</span> Bran</a>
-    <a class="nav-item" href="{% url 'pricing:expenses' %}"><span class="nav-icon" aria-hidden="true">₦</span> Expenses</a>
+    {% if request.session.user_role == 'md' %}<a class="nav-item" href="{% url 'pricing:expenses' %}"><span class="nav-icon" aria-hidden="true">₦</span> Expenses</a>{% endif %}
+    <a class="nav-item" href="{% url 'operations:notifications' %}"><span class="nav-icon" aria-hidden="true">◉</span> Notifications</a>
+    {% if request.session.user_role == 'md' or request.session.user_role == 'manager' %}<a class="nav-item" href="{% url 'operations:warehouse_accounts' %}"><span class="nav-icon" aria-hidden="true">▣</span> Warehouse accounts</a><a class="nav-item" href="{% url 'operations:warehouse_record_result' %}"><span class="nav-icon" aria-hidden="true">✓</span> Record warehouse result</a>{% endif %}
+    {% if request.session.user_role == 'md' %}<a class="nav-item" href="{% url 'operations:financial_performance' %}"><span class="nav-icon" aria-hidden="true">↗</span> Financial Performance</a><a class="nav-item" href="{% url 'operations:records_history' %}"><span class="nav-icon" aria-hidden="true">▤</span> Records History</a><a class="nav-item" href="{% url 'operations:labour' %}"><span class="nav-icon" aria-hidden="true">₦</span> Labour</a><a class="nav-item" href="{% url 'operations:control' %}"><span class="nav-icon" aria-hidden="true">⚙</span> Control</a>{% endif %}
     <a class="nav-item" href="{% url 'operations:corrections' %}"><span class="nav-icon" aria-hidden="true">✎</span> Corrections</a>
     {% if request.session.user_role == 'manager' or request.session.user_role == 'md' %}
     <a class="nav-item {% block nav_procurement %}{% endblock %}" href="{% url 'procurement:dashboard' %}"><span class="nav-icon" aria-hidden="true">▤</span> Procurement</a>
@@ -39,6 +43,7 @@
     {% if request.session.user_role == 'sales_manager' %}<a class="nav-item {% block nav_sm_report %}{% endblock %}" href="{% url 'sales:sm_report' %}"><span class="nav-icon" aria-hidden="true">▤</span> My report</a>{% endif %}
     <a class="nav-item" href="{% url 'dashboard' %}"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span> Overview</a>
     {% if request.session.store_type == 'raw' %}<a class="nav-item" href="{% url 'operations:bran_home' %}"><span class="nav-icon" aria-hidden="true">▤</span> Bran collections</a>{% endif %}
+    <a class="nav-item" href="{% url 'operations:notifications' %}"><span class="nav-icon" aria-hidden="true">◉</span> Notifications</a>
     <a class="nav-item" href="{% url 'operations:corrections' %}"><span class="nav-icon" aria-hidden="true">✎</span> Corrections</a>
     {% if request.session.store_type == 'raw' %}
     <a class="nav-item {% block nav_receive %}{% endblock %}" href="{% url 'procurement:receive' %}"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v16m-5-5 5 5 5-5"/></svg></span> Receive raw materials</a>
@@ -57,10 +62,10 @@
     {% endif %}
     {% endif %}
   </nav>
-  <form method="post" action="{% url 'reports:no_activity' %}" class="sign-out-form">{% csrf_token %}<button type="submit" class="sign-out" title="Record that you had no work to record today">No activity today</button></form>
-  <div class="sidebar-bottom"><div class="avatar">{{ request.session.user_name|default:'N'|slice:':1'|upper }}</div><div class="account-name"><strong>{{ request.session.user_name }}</strong><span>{{ current_user.get_role_display }}</span></div><form method="post" action="{% url 'logout' %}" class="sign-out-form">{% csrf_token %}<button type="submit" class="sign-out">Sign out</button></form></div>
+  <div class="sidebar-actions"><form method="post" action="{% url 'reports:no_activity' %}" class="sign-out-form">{% csrf_token %}<button type="submit" class="no-activity" title="Record that you had no work to record today">No activity today</button></form></div>
+  <div class="sidebar-bottom"><div class="avatar">{{ request.session.user_name|default:'N'|slice:':1'|upper }}</div><div class="account-name"><strong>{{ request.session.user_name }}</strong><span>{{ current_user.role_label }}</span></div><form method="post" action="{% url 'logout' %}" class="sign-out-form">{% csrf_token %}<button type="submit" class="sign-out">Sign out</button></form></div>
 </aside>
-<div class="workspace"><header class="desktop-header"><span>NOOR FOODS <span class="header-separator">/</span> {% block breadcrumb %}Overview{% endblock %}</span><span>{{ current_user.full_name }}</span></header>
+<div class="workspace"><header class="desktop-header"><span class="header-crumb">Noor-Am Foods <span class="header-separator">/</span> {% block breadcrumb %}Overview{% endblock %}</span><div class="header-person"><div class="header-greeting"><span class="greet">{% now "H" as hour %}{% if hour|add:0 < 12 %}Good morning{% elif hour|add:0 < 17 %}Good afternoon{% else %}Good evening{% endif %}</span><span class="who">{{ current_user.full_name }}</span></div><div class="avatar" aria-hidden="true">{{ request.session.user_name|default:'N'|slice:':1'|upper }}</div></div></header>
 <main class="content-wrap" id="main">
 {% if request.session.impersonate_id %}<div class="notice">Viewing as {{ request.session.user_name }}. <a href="{% url 'accounts:md_stop_impersonating' %}">Exit view</a></div>{% endif %}
 {% for message in messages %}<div class="notice notice-success" role="status">{{ message }}</div>{% endfor %}

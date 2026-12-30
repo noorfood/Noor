@@ -77,6 +77,15 @@ class User(models.Model):
     def has_legacy_password_hash(self):
         return bool(re.fullmatch(r"[0-9a-f]{64}", self.password_hash or ""))
 
+    @property
+    def role_label(self):
+        # Exact permanent role names, same as the app everywhere.
+        if self.role == 'store_officer':
+            return ('Finished Goods Store Officer'
+                    if self.store_type == 'finished'
+                    else 'Procurement Officer')
+        return self.get_role_display()
+
     def get_role_display_short(self):
         return dict(self.ROLE_CHOICES).get(self.role, self.role)
 

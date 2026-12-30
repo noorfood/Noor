@@ -200,7 +200,9 @@ def warehouse_account_rows(month=None):
                 "_mat": {m: {"received": 0, "sent": 0, "pending_delivery": 0,
                              "value": D0, "unpriced": 0, "paid": D0,
                              "returned_accepted": 0, "returned_pending": 0,
-                             "returned_value": D0, "price": None,
+                             "returned_value": D0, "sold_recorded": D0,
+                             "has_sold_recorded": False,
+                             "price": None,
                              "price_date": None}
                          for m in MATERIALS}}
         if state and not accounts[key]["state"]:
@@ -243,6 +245,9 @@ def warehouse_account_rows(month=None):
             mat = p.material if p.material in MATERIALS else None
             if mat:
                 a["_mat"][mat]["paid"] += p.amount
+                if p.sold_packs is not None:
+                    a["_mat"][mat]["sold_recorded"] += Decimal(p.sold_packs)
+                    a["_mat"][mat]["has_sold_recorded"] = True
             else:
                 # Legacy payment with no material: allocate to the
                 # material(s) with value owed, maize first, so the
@@ -273,7 +278,8 @@ def warehouse_account_rows(month=None):
     rows = []
     for a in accounts.values():
         by_material = {}
-        totals = {"received": 0, "paid": D0, "owe": D0,
+        totals = {"received": 0, "paid": D0, "owe": D0, "sold": D0,
+                  "still_hold": D0,
                   "returned_accepted": 0, "returned_pending": 0}
         for mat in MATERIALS:
             bm = a["_mat"][mat]
@@ -284,7 +290,11 @@ def warehouse_account_rows(month=None):
             owe = bm["value"] - paid - bm["returned_value"]
             if owe < 0:
                 owe = D0
-            sold = (paid / price) if price else D0
+            # Explicit packs sold on results wins; legacy payments
+            # without it fall back to money / price. Either way the
+            # same packs are counted once (2026-12-30d).
+            sold = bm["sold_recorded"] if bm["has_sold_recorded"] \
+                else ((paid / price) if price else D0)
             still = (Decimal(bm["received"]) - sold
                      - bm["returned_accepted"] - bm["returned_pending"])
             if still < 0:
@@ -296,10 +306,14 @@ def warehouse_account_rows(month=None):
                 "packs_sent": bm["sent"],
                 "packs_pending": bm["pending_delivery"],
                 "sold_packs": qty_str(sold),
+                "packs_sold": qty_str(sold),
+                "sold": qty_str(sold),
                 "returned_accepted": bm["returned_accepted"],
                 "returned_pending": bm["returned_pending"],
                 "returned": bm["returned_accepted"],
                 "still_hold": qty_str(still),
+                "hold": qty_str(still),
+                "held": qty_str(still),
                 "packs_still_held": qty_str(still),
                 "paid": money(paid), "amount_paid": money(paid),
                 "owe": money(owe), "outstanding": money(owe),
@@ -310,6 +324,8 @@ def warehouse_account_rows(month=None):
                 "price_unknown": bm["unpriced"] > 0,
             }
             totals["received"] += bm["received"]
+            totals["sold"] += sold
+            totals["still_hold"] += still
             totals["paid"] += paid
             totals["owe"] += owe
             totals["returned_accepted"] += bm["returned_accepted"]
@@ -319,6 +335,15 @@ def warehouse_account_rows(month=None):
             "by_material": by_material,
             "received": totals["received"],
             "packs_received": totals["received"],
+            "sold_packs": qty_str(totals["sold"]),
+            "packs_sold": qty_str(totals["sold"]),
+            "sold": qty_str(totals["sold"]),
+            "still_hold": qty_str(totals["still_hold"]),
+            "hold": qty_str(totals["still_hold"]),
+            "held": qty_str(totals["still_hold"]),
+            "packs_still_held": qty_str(totals["still_hold"]),
+            "returned": totals["returned_accepted"],
+            "packs_returned": totals["returned_accepted"],
             "returned_accepted": totals["returned_accepted"],
             "returned_pending": totals["returned_pending"],
             "paid": money(totals["paid"]),
@@ -377,6 +402,13 @@ def warehouse_results(request, ep, user, role, params, data):
         qs = Payment.objects.all()
         if request.GET.get("warehouse_id", "").isdigit():
             qs = qs.filter(warehouse_ref_id=int(request.GET["warehouse_id"]))
+        if request.GET.get("material"):
+            qs = qs.filter(material=request.GET["material"].lower())
+        if request.GET.get("month"):
+            from .changes_20261230 import parse_month as _pm
+            _b = _pm(request.GET["month"])
+            if _b:
+                qs = qs.filter(date__gte=_b[0], date__lte=_b[1])
         rows = [_result_out(p) for p in qs[:500]]
         return ok(rows, count=len(rows))
     if role not in ("md", "gm"):
@@ -405,6 +437,10 @@ def warehouse_results(request, ep, user, role, params, data):
         fields["material"] = ["Choose maize or wheat."]
     returned = _int_field(data, ("returned_packs", "returned", "returns"),
                           "returned_packs", fields, default=0)
+    sold_in = _int_field(data, ("packs_sold", "sold_packs", "sold"),
+                         "packs_sold", fields, default=None) \
+        if any(data.get(k) not in (None, "")
+               for k in ("packs_sold", "sold_packs", "sold")) else None
     ptype = str(data.get("payment_type") or data.get("type")
                 or "").strip().lower()
     if ptype in ("part", "part_paid"):
@@ -433,11 +469,27 @@ def warehouse_results(request, ep, user, role, params, data):
                    "still holds.",
                    {"returned_packs": [
                        f"They still hold {qty_str(still)} {material} packs."]})
+    if sold_in is not None and Decimal(sold_in + returned) > still:
+        return err(422, "validation_failed",
+                   "Packs sold plus packs returned cannot be more "
+                   "than the warehouse still holds.",
+                   {"packs_sold": [
+                       f"They still hold {qty_str(still)} {material} packs."]})
+    if sold_in is not None and sold_in > 0 and not price:
+        return err(422, "validation_failed",
+                   "The MD has not set the warehouse price for "
+                   f"{material} yet.",
+                   {"packs_sold": ["Warehouse price is not set."]})
     # Money due after the returned packs come back: full pays that
     # whole remainder, partial pays part of it. Never double-count.
     due = owe - (Decimal(returned) * price if price else D0)
     if due < 0:
         due = D0
+    if sold_in is not None:
+        # Full/Partial is about the packs sold in this result:
+        # Full pays packs_sold x price; Partial pays part of it and
+        # the shortfall stays owing. Unsold packs stay held.
+        due = Decimal(sold_in) * price if price else D0
     if ptype == "full":
         if amount is not None and amount.quantize(CENT) != due.quantize(CENT):
             return err(422, "validation_failed", "This is partial, not full.",
@@ -459,7 +511,7 @@ def warehouse_results(request, ep, user, role, params, data):
         if amount == due and due > 0:
             return err(422, "validation_failed", "This is full, not partial.",
                        {"payment_type": ["This is full, not partial."]})
-    if amount == 0 and returned == 0:
+    if amount == 0 and returned == 0 and not sold_in:
         return err(422, "nothing_owed",
                    "Record returned packs or money paid.",
                    {"amount_paid": ["Nothing was recorded."]})
@@ -491,7 +543,8 @@ def warehouse_results(request, ep, user, role, params, data):
             warehouse_ref_id=account["warehouse_id"],
             material=material, returned_packs=returned,
             unit_price=price,
-            sold_packs=(amount / price) if price else None,
+            sold_packs=(Decimal(sold_in) if sold_in is not None
+                        else (amount / price) if price else None),
             amount=amount, payment_type=ptype, method=method_pay,
             date=pay_date, note=str(data.get("note") or ""),
             recorded_by_id=(act["actor_id"] if act else user.pk),
@@ -538,6 +591,8 @@ def _result_out(p):
             "payment_type": p.payment_type, "method": p.method,
             "unit_price": money(p.unit_price),
             "sold_packs": qty_str(p.sold_packs),
+            "packs_sold": qty_str(p.sold_packs),
+            "payment_method": p.method,
             "date": p.date.isoformat() if p.date else None,
             "note": p.note, "recorded_by_id": p.recorded_by_id,
             "recorded_by_name": p.recorded_by_name,
@@ -573,7 +628,12 @@ def warehouse_returns(request, ep, user, role, params, data):
     if ep["method"] == "GET" and not params.get("id"):
         qs = Return.objects.all()
         if request.GET.get("status"):
-            qs = qs.filter(status=request.GET["status"])
+            _st = request.GET["status"].strip().lower().replace(" ", "_")
+            _st = {"waiting": "pending",
+                   "waiting_for_your_decision": "pending",
+                   "part_accepted": "partial"}.get(_st, _st)
+            if _st not in ("all", "any"):
+                qs = qs.filter(status=_st)
         rows = [_return_out(r) for r in qs[:500]]
         return ok(rows, count=len(rows))
     ret = Return.objects.filter(pk=params["id"]).first() \
@@ -692,6 +752,22 @@ def current_labour_rate(on=None):
 labour_rates_at = current_labour_rate
 
 
+def current_bill_rate(on=None):
+    """Bill (electricity) cost per raw bag in force, or None if the
+    MD has not set it yet (2026-12-30d). Read from the same rate
+    history rows as labour/cleaner so a later change never reprices
+    an earlier sale date."""
+    Rate = _m("api_v1.LabourRate")
+    if Rate is None:
+        return None
+    when = on or timezone.now()
+    if isinstance(when, date) and not isinstance(when, datetime):
+        when = timezone.make_aware(datetime.combine(when, time.max))
+    row = (Rate.objects.filter(effective_at__lte=when,
+                               bill_per_bag__isnull=False).first())
+    return row.bill_per_bag if row is not None else None
+
+
 def labour_accrual():
     """Total accrued = milling bags x rate effective at milling
     (snapshot on the record when present, else rate history)."""
@@ -749,9 +825,13 @@ def labour_payload():
         "recorded_by_name": p.recorded_by_name,
         "created_at": p.created_at.isoformat() if p.created_at else None,
     } for p in Payment.objects.all()[:200]] if Payment else []
+    bill = current_bill_rate()
     return {
         "labour_per_bag": money(labour),
         "cleaner_per_bag": money(cleaner),
+        "bill_per_bag": money(bill),
+        "bill_cost_per_bag": money(bill),
+        "electricity_cost_per_bag": money(bill),
         "rates_set": labour is not None and cleaner is not None,
         "bags_milled": bags, "unpriced_bags": unpriced,
         "total_accrued": money(total), "total": money(total),
@@ -774,20 +854,29 @@ def labour(request, ep, user, role, params, data):
         cleaner_v = dec(data.get("cleaner_per_bag",
                                  data.get("cleaner_cost_per_bag",
                                           data.get("cleaning_cost_per_bag"))))
+        bill_v = dec(data.get("bill_per_bag",
+                              data.get("bill_cost_per_bag",
+                                       data.get("electricity_cost_per_bag",
+                                                data.get("electricity_per_bag")))))
         cur_labour, cur_cleaner = current_labour_rate()
         if labour_v is None:
             labour_v = cur_labour
         if cleaner_v is None:
             cleaner_v = cur_cleaner
+        if bill_v is None:
+            bill_v = current_bill_rate()
         if labour_v is None or labour_v < 0:
             fields["labour_per_bag"] = ["Enter the labour cost per bag."]
         if cleaner_v is None or cleaner_v < 0:
             fields["cleaner_per_bag"] = ["Enter the cleaner cost per bag."]
+        if bill_v is not None and bill_v < 0:
+            fields["bill_per_bag"] = ["Enter zero or more."]
         if fields:
             return err(422, "validation_failed", "Check the fields.", fields)
         Rate = _m("api_v1.LabourRate")
         Rate.objects.create(
             labour_per_bag=labour_v, cleaner_per_bag=cleaner_v,
+            bill_per_bag=bill_v,
             effective_at=timezone.now(), created_by_id=user.pk,
             created_by_name=_name(user))
         # Keep legacy configs in step for older readers (single
@@ -1068,6 +1157,9 @@ def _history_rows(month, search=""):
                 break
         row = {
             "date": r.get("date"), "reference": r.get("reference"),
+            "receipt": r.get("reference"),
+            "action": r.get("title") or r.get("type_label") or "",
+            "to": whom, "qty": qty,
             "record": r.get("type_label"), "resource": r.get("resource"),
             "record_id": r.get("record_id"),
             "who": actor.get("full_name") or r.get("actor_name") or "",
@@ -1127,38 +1219,24 @@ def records_history(request, ep, user, role, params, data):
     fmt = str(request.GET.get("format") or "").lower()
     rows = _history_rows(month, search)
     if fmt == "csv":
+        # Tabular CSV (2026-12-30d): header row first, then one row
+        # per record. Columns: date/receipt/who/action/to/material/
+        # qty/amount/status.
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow([f"Noor-Am Foods — Records History {month}"])
-        writer.writerow(["Date", "Reference", "Record", "Who", "Role",
-                         "What", "To whom", "Material", "Quantity",
-                         "Amount (NGN)", "Status"])
+        writer.writerow(["Date", "Receipt", "Who", "Action", "To",
+                         "Material", "Qty", "Amount (NGN)", "Status"])
         for r in rows:
-            writer.writerow([r["date"], r["reference"], r["record"],
-                             r["who"], r["who_role"], r["what"], r["whom"],
-                             r["material"], r["quantity"], r["amount"],
-                             r["status"]])
+            writer.writerow([r["date"], r["reference"], r["who"],
+                             r["what"], r["whom"], r["material"],
+                             r["quantity"], r["amount"], r["status"]])
         resp = HttpResponse("\ufeff" + buf.getvalue(),
                             content_type="text/csv; charset=utf-8")
         resp["Content-Disposition"] = \
             f'attachment; filename="noor-records-{month}.csv"'
         return resp
     if fmt == "pdf":
-        lines = [f"Noor-Am Foods - Records History {month}",
-                 "Who did what, and to whom", ""]
-        for r in rows:
-            amount = f"NGN {r['amount']}" if r["amount"] else ""
-            lines.append(
-                f"{r['date'] or ''}  {r['reference'] or ''}  "
-                f"{r['who']} ({r['who_role']}) - {r['what']}"
-                + (f" -> {r['whom']}" if r["whom"] else "")
-                + (f"  {r['material']}" if r["material"] else "")
-                + (f"  qty {r['quantity']}" if r["quantity"] else "")
-                + (f"  {amount}" if amount else "")
-                + f"  [{r['status']}]")
-        if not rows:
-            lines.append("No records in this month.")
-        pdf = _branded_pdf(lines, month)
+        pdf = _branded_pdf_table(rows, month)
         resp = HttpResponse(pdf, content_type="application/pdf")
         resp["Content-Disposition"] = \
             f'attachment; filename="noor-records-{month}.pdf"'
@@ -1330,6 +1408,120 @@ def handle_contract(request, ep, user, role, params, data):
     if res == "reverse-acceptance-requests":
         return reverse_requests(request, ep, user, role, params, data)
     return None
+
+
+
+def _branded_pdf_table(rows, month):
+    """Records History PDF as a real table (2026-12-30d): columns
+    Date | Receipt | Who | Action | To | Material | Qty |
+    Amount (NGN) | Status, header repeated on every page."""
+    def esc(s):
+        return str(s if s is not None else "").replace(
+            "\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    cols = [("Date", 62), ("Receipt", 62), ("Who", 92), ("Action", 150),
+            ("To", 92), ("Material", 56), ("Qty", 40),
+            ("Amount (NGN)", 78), ("Status", 70)]
+    page_w, page_h, margin = 842, 595, 40
+    usable = page_w - 2 * margin
+    scale = usable / sum(w for _h, w in cols)
+    widths = [w * scale for _h, w in cols]
+    xs = []
+    x = margin
+    for w in widths:
+        xs.append(x)
+        x += w
+    def cell(value, width, size=7.5):
+        text = str(value if value is not None else "")
+        text = text.encode("latin-1", "replace").decode("latin-1")
+        max_chars = max(3, int(width / (size * 0.52)))
+        return text if len(text) <= max_chars else text[:max_chars - 1] + "~"
+    def row_values(r):
+        return [r.get("date") or "", r.get("reference") or "",
+                r.get("who") or "", r.get("what") or "",
+                r.get("whom") or "", r.get("material") or "",
+                r.get("quantity") or "", r.get("amount") or "",
+                r.get("status") or ""]
+    per_page = 34
+    pages_rows = [rows[i:i + per_page]
+                  for i in range(0, len(rows), per_page)] or [[]]
+    objects = []
+    def add(obj):
+        objects.append(obj if isinstance(obj, bytes)
+                       else obj.encode("latin-1", "replace"))
+        return len(objects)
+    font_id = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    bold_id = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
+    page_ids, content_ids = [], []
+    for idx, page_rows in enumerate(pages_rows):
+        stream = [
+            "0.07 0.23 0.45 rg",
+            f"0 {page_h - 58} {page_w} 58 re f",
+            "1 1 1 rg",
+            f"BT /F2 16 Tf {margin} {page_h - 36} Td (Noor-Am Foods) Tj ET",
+            f"BT /F1 10 Tf {margin} {page_h - 50} Td "
+            f"(Records History {month} - who did what, and to whom) Tj ET",
+            "0.85 0.65 0.13 rg",
+            f"0 {page_h - 62} {page_w} 4 re f",
+        ]
+        y = page_h - 84
+        # header band
+        stream.append("0.07 0.23 0.45 rg")
+        stream.append(f"{margin} {y - 4} {usable} 16 re f")
+        stream.append("1 1 1 rg")
+        for (head, _w), cx, cw in zip(cols, xs, widths):
+            stream.append(
+                f"BT /F2 7.5 Tf {cx + 3:.1f} {y} Td "
+                f"({esc(cell(head, cw - 6))}) Tj ET")
+        y -= 18
+        stream.append("0 0 0 rg")
+        if not page_rows:
+            stream.append(
+                f"BT /F1 9 Tf {margin} {y} Td "
+                f"(No records in this month.) Tj ET")
+        for i, r in enumerate(page_rows):
+            if i % 2 == 1:
+                stream.append("0.94 0.96 0.98 rg")
+                stream.append(f"{margin} {y - 3.5} {usable} 13 re f")
+                stream.append("0 0 0 rg")
+            for value, cx, cw in zip(row_values(r), xs, widths):
+                stream.append(
+                    f"BT /F1 7.5 Tf {cx + 3:.1f} {y} Td "
+                    f"({esc(cell(value, cw - 6))}) Tj ET")
+            stream.append("0.85 0.85 0.85 rg")
+            stream.append(f"{margin} {y - 3.5} {usable} 0.5 re f")
+            stream.append("0 0 0 rg")
+            y -= 13
+        stream.append(
+            f"BT /F1 8 Tf {margin} 24 Td "
+            f"(Page {idx + 1} of {len(pages_rows)}) Tj ET")
+        data = "\n".join(stream).encode("latin-1", "replace")
+        content_ids.append(add(b"<< /Length %d >>\nstream\n" % len(data)
+                               + data + b"\nendstream"))
+        page_ids.append(None)
+    pages_id = len(objects) + len(page_ids) + 1
+    for i, content_id in enumerate(content_ids):
+        page_ids[i] = add(
+            "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] "
+            "/Contents %d 0 R /Resources << /Font << /F1 %d 0 R "
+            "/F2 %d 0 R >> >> >>"
+            % (pages_id, page_w, page_h, content_id, font_id, bold_id))
+    assert add("<< /Type /Pages /Kids [%s] /Count %d >>"
+               % (" ".join("%d 0 R" % p for p in page_ids),
+                  len(page_ids))) == pages_id
+    catalog_id = add("<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + obj + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n" % (len(objects) + 1)
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += b"%010d 00000 n \n" % off
+    out += (b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%EOF\n"
+            % (len(objects) + 1, catalog_id, xref))
+    return bytes(out)
 
 
 def _branded_pdf(lines, month):

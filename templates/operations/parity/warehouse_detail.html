@@ -1,0 +1,18 @@
+{% extends 'rebuild/base.html' %}{% block title %}{{ row.warehouse_name }}{% endblock %}{% block breadcrumb %}Warehouse accounts / {{ row.warehouse_name }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">WAREHOUSE</div><h1>{{ row.warehouse_name }}</h1></div>
+<a class="button button-primary" href="{% url 'operations:warehouse_record_result_locked' row.warehouse_key %}">Record result</a></div>
+<div class="metric-grid">
+<div class="metric-card"><strong class="metric-value">{{ row.received }}</strong><span class="metric-label">Packs received</span></div>
+<div class="metric-card"><strong class="metric-value">{{ row.sold }}</strong><span class="metric-label">Packs sold</span></div>
+<div class="metric-card"><strong class="metric-value">{{ row.returned }}</strong><span class="metric-label">Packs returned{% if row.returned_pending %} · {{ row.returned_pending }} pending Finished Store{% endif %}</span></div>
+<div class="metric-card"><strong class="metric-value">{{ row.still_hold }}</strong><span class="metric-label">Still in their hand</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ row.paid }}</strong><span class="metric-label">Paid</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ row.owe }}</strong><span class="metric-label">Owed</span></div>
+</div>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">BY MATERIAL</span><h2>Maize and wheat</h2></div></div>
+<div class="table-scroll"><table><thead><tr><th>Material</th><th class="number">Received</th><th class="number">Sold</th><th class="number">Returned</th><th class="number">Still hold</th><th class="number">Paid</th><th class="number">Owed</th></tr></thead><tbody>
+{% for mat, b in row.by_material.items %}<tr><td><span class="material-dot{% if mat == 'wheat' %} wheat{% endif %}"></span>{{ mat|title }}</td><td class="number">{{ b.received }}</td><td class="number">{{ b.sold }}</td><td class="number">{{ b.returned }}</td><td class="number">{{ b.still_hold }}</td><td class="number">₦{{ b.paid }}</td><td class="number">₦{{ b.owe }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<a class="button button-secondary" href="{% url 'operations:warehouse_accounts' %}">Back to warehouse accounts</a>
+{% endblock %}

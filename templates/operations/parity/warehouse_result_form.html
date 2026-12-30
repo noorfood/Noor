@@ -1,0 +1,24 @@
+{% extends 'rebuild/base.html' %}{% block title %}Record warehouse result{% endblock %}{% block breadcrumb %}Record warehouse result{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">WAREHOUSE</div><h1>Record warehouse result</h1></div></div>
+<section class="panel form-panel"><div class="form-heading"><h2>{% if locked %}{{ locked.warehouse_name }} — still hold {{ locked.still_hold }} packs · owed ₦{{ locked.owe }}{% else %}What the warehouse sold, returned and paid{% endif %}</h2></div>
+<form method="post">{% csrf_token %}
+{% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
+<div class="form-grid">
+{% if not locked %}<div class="field field-wide"><label for="warehouse_name">Warehouse</label>
+<select id="warehouse_name" name="warehouse_name" required><option value="">Select</option>
+{% for r in rows %}<option value="{{ r.warehouse_name }}">{{ r.warehouse_name }} — still hold {{ r.still_hold }} · owed ₦{{ r.owe }}</option>{% endfor %}</select></div>{% endif %}
+<div class="field"><label for="material">Product</label>
+<select id="material" name="material" required><option value="">Select</option><option value="maize">Maize</option><option value="wheat">Wheat</option></select></div>
+<div class="field"><label for="packs_sold">Packs sold</label><input id="packs_sold" name="packs_sold" type="number" min="0" step="1" inputmode="numeric"></div>
+<div class="field"><label for="returned_packs">Packs returned</label><input id="returned_packs" name="returned_packs" type="number" min="0" step="1" value="0" inputmode="numeric"><span class="field-hint">Returned packs stay Pending until the Finished Goods Store accepts them.</span></div>
+<div class="field"><label for="payment_type">Payment</label>
+<select id="payment_type" name="payment_type" required><option value="">Select</option><option value="full">Full</option><option value="partial">Partial</option></select></div>
+<div class="field"><label for="amount_paid">Amount paid (₦)</label><input id="amount_paid" name="amount_paid" type="number" min="0" step="any" inputmode="decimal"></div>
+<div class="field"><label for="method">How they paid</label>
+<select id="method" name="method"><option value="">Select</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select></div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Record result</button>
+<a class="button button-secondary" href="{% url 'operations:warehouse_accounts' %}">Cancel</a></div>
+</form></section>
+{% endblock %}

@@ -54,7 +54,7 @@
 <tbody>
 {% for p in performance %}
 <tr>
-<td><strong>{{ p.person.full_name }}</strong><span>{{ p.person.get_role_display }}</span></td>
+<td><strong>{{ p.person.full_name }}</strong><span>{{ p.person.role_label }}</span></td>
 <td class="number">{% if p.sales_count %}{{ p.sales_count }} sale{{ p.sales_count|pluralize }} · ₦{{ p.sales_value|floatformat:0 }}{% else %}—{% endif %}</td>
 <td class="number">{% if p.cash %}₦{{ p.cash|floatformat:0 }}{% else %}—{% endif %}</td>
 <td class="number">{% if p.milled %}{{ p.milled }}{% else %}—{% endif %}</td>
@@ -82,7 +82,7 @@
 {% for r in staff_rows %}
 <tr>
 <td><strong>{{ r.person.full_name }}</strong></td>
-<td>{{ r.person.get_role_display }}</td>
+<td>{{ r.person.role_label }}</td>
 <td class="number">{{ r.submitted }} of {{ day_labels|length }}</td>
 <td>{% if r.missing %}{% for d in r.missing %}{{ d|date:'D j M' }}{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}None{% endif %}</td>
 </tr>

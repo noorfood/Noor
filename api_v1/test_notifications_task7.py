@@ -275,7 +275,8 @@ class UnreadAttentionTests(TestCase):
              "receipt_attachment_id": "att-1"}),
             content_type="application/json", **self.hdr(md_token))
         self.assertIn(r.status_code, (200, 201), r.content)
-        self.assertTrue(Notification.objects.filter(
+        # 2026-12-30d: GM is not notified about expenses at all.
+        self.assertFalse(Notification.objects.filter(
             user_id=self.gm.pk, kind="expense_recorded").exists())
         self.assertFalse(Notification.objects.filter(
             kind="expense_approval_needed").exists())

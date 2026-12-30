@@ -309,12 +309,12 @@ def new_target(request):
 # OPERATIONAL EXPENSES
 # ─────────────────────────────────────────────────────────────────────────────
 
-@role_required('md', 'manager')
+@role_required('md')
 def list_expenses(request):
+    # Expenses are MD-only (Sarah 2026-12-30): the GM sees no expense
+    # screen, button or figures anywhere, web or app.
     user = get_current_user(request)
     expenses = OperationalExpense.objects.all().order_by('-date', '-created_at')
-    if user.role == 'manager':  # GM sees own expenses; MD sees all
-        expenses = expenses.filter(recorded_by=user)
     from django.db.models import Sum
     total_expenses = expenses.aggregate(t=Sum('amount'))['t'] or 0
     return render(request, 'pricing/expenses.html', {
@@ -324,10 +324,9 @@ def list_expenses(request):
     })
 
 
-@role_required('manager', md_read='General Manager')
+@role_required('md')
 def new_expense(request):
-    """General Manager records expenses; Managing Director approves
-    or rejects and may view this page read-only, never creates."""
+    """Only the Managing Director records expenses (Sarah 2026-12-30)."""
     user = get_current_user(request)
     error = None
 
@@ -348,9 +347,8 @@ def new_expense(request):
                     notes=notes,
                     recorded_by=user,
                 )
-                _notify('expense_approval_needed',actor=user,sender=user,receiver=None,
-                        extra_roles=('md',),reference=f'api:expenses:{exp.pk}',
-                        dedupe_suffix='approval',payload={'resource':'expenses','amount':str(amount)})
+                if exp.status != 'approved':
+                    exp.status = 'approved'; exp.save(update_fields=['status'])
                 log_action(request, user, 'pricing', 'NEW_EXPENSE',
                            f'Recorded expense: {description} | \u20a6{amount:,.0f}',
                            'OperationalExpense', exp.pk)

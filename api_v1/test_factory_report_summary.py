@@ -124,6 +124,10 @@ class FactoryReportSummaryTests(TestCase):
                 fig = self.get(who, f"/api/v1/reports/?period={period}")
                 factory = fig["factory"]
                 for section in SECTIONS:
+                    if who == "gm1" and section == "expenses":
+                        # 2026-12-30d: GM expenses forbidden completely.
+                        self.assertNotIn(section, factory["sections"])
+                        continue
                     self.assertIn(section, factory["sections"],
                                   (who, period, section))
                 act = factory["activity"]
@@ -138,8 +142,11 @@ class FactoryReportSummaryTests(TestCase):
                 self.assertEqual(
                     act["direct_sales"]["totals"]["total_sale_value"],
                     "47500.00")
-                self.assertEqual(
-                    act["expenses"]["totals"]["amount"], "5000.00")
+                if who == "md1":
+                    self.assertEqual(
+                        act["expenses"]["totals"]["amount"], "5000.00")
+                else:
+                    self.assertNotIn("expenses", act)
                 self.assertEqual(act["bran_sales"]["count"], 1)
                 self.assertEqual(act["corrections"]["count"], 1)
                 self.assertIn("stock_positions", factory)
