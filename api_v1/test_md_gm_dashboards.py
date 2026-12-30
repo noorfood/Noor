@@ -97,7 +97,8 @@ class MdGmDashboardTests(TestCase):
             "direct_sales_wheat", "direct_sales_maize",
             "manager_sales_wheat", "manager_sales_maize",
             "total_sales_wheat", "total_sales_maize",
-            "expected_goods_wheat", "expected_goods_maize"})
+            "expected_goods_wheat", "expected_goods_maize",
+            "packs_in_hand", "money_in_hand"})
         self.assertEqual(by_key["direct_sales_maize"]["quantity"], 15000)
         self.assertEqual(by_key["direct_sales_wheat"]["quantity"], 8000)
         self.assertEqual(by_key["manager_sales_maize"]["quantity"], 8100)
@@ -107,10 +108,10 @@ class MdGmDashboardTests(TestCase):
         # Unsold: SM maize 10x(9000-10%) + GM maize 4x7500; wheat alike.
         self.assertEqual(by_key["expected_goods_maize"]["quantity"], 111000)
         self.assertEqual(by_key["expected_goods_wheat"]["quantity"], 42000)
+        money_rows = [b for b in data["balances"]
+                      if b["unit"] == "naira"]
         self.assertTrue(all(len(b["label"].split()) == 2
-                            for b in data["balances"]))
-        self.assertTrue(all(b["unit"] == "naira"
-                            for b in data["balances"]))
+                            for b in money_rows))
         hist_keys = {h["balance_key"] for h in data["history"]}
         self.assertTrue({"direct_sales_maize", "manager_sales_wheat",
                          "total_sales_maize"} <= hist_keys)
@@ -127,7 +128,8 @@ class MdGmDashboardTests(TestCase):
         self.assertEqual(set(by_key), {
             "direct_sales_wheat", "direct_sales_maize",
             "manager_money_wheat", "manager_money_maize",
-            "goods_wheat", "goods_maize"})
+            "goods_wheat", "goods_maize", "packs_in_hand",
+            "bran_money"})
         self.assertEqual(by_key["direct_sales_maize"], 15000)
         self.assertEqual(by_key["direct_sales_wheat"], 8000)
         # Sender sold maize only, so all manager money is maize.

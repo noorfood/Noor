@@ -111,18 +111,20 @@ def public_user(user):
     roles = roles_of(user)
     own = None
     cover_role = None
+    cover = None
     try:
-        from .role_management import holder_role, RoleAssignment
+        from .role_management import holder_role, cover_context
         own = holder_role(user)
-        _cov = RoleAssignment.objects.filter(
-            user_id=user.pk, is_current=True, is_cover=True).first()
-        cover_role = _cov.role if _cov else None
+        cover = cover_context(user)
+        cover_role = cover["covering_role"] if cover else None
     except Exception:
         pass
     return {"id": user.pk, "username": getattr(user, "username", ""),
             "full_name": getattr(user, "full_name", "") or getattr(user, "get_full_name", lambda: "")(),
             "role": roles[0] if roles else None, "roles": roles,
             "permanent_role": own, "cover_role": cover_role,
+            "cover": cover, "cover_context": cover,
+            "is_covering": cover is not None,
             "status": user_status(user),
             "must_change_password": bool(getattr(user, "must_change_password", False)),
             "permissions": roles}

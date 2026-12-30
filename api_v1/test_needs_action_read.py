@@ -59,9 +59,11 @@ class NeedsActionReadTests(TestCase):
         self.assertEqual(unread_count(self.md.pk), 1)
         MoneyHandover.objects.filter(pk=m.pk).update(status="confirmed", decided_by=self.md, decided_at=timezone.now())
         self.assertFalse(notification_needs_action(n))
-        self.assertEqual(unread_count(self.md.pk), 0)
+        # Decided is not auto-read (2026-12-30): unread stays until
+        # the person opens it, but it leaves Needs action.
+        self.assertEqual(unread_count(self.md.pk), 1)
         n.refresh_from_db()
-        self.assertTrue(n.is_read)
+        self.assertFalse(n.is_read)
 
     def test_decided_correction_and_expense_leave(self):
         c = RecordCorrection.objects.create(
@@ -81,7 +83,7 @@ class NeedsActionReadTests(TestCase):
         e.save()
         self.assertFalse(notification_needs_action(nc))
         self.assertFalse(notification_needs_action(ne))
-        self.assertEqual(unread_count(self.md.pk), 0)
+        self.assertEqual(unread_count(self.md.pk), 2)
 
     def test_open_marks_read_but_decides_nothing(self):
         m = MoneyHandover.objects.create(

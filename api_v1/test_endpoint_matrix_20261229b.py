@@ -820,7 +820,12 @@ class MatrixBase(TestCase):
         else:
             r = self.call(method, concrete, role=wrong, body=body,
                           multipart_file=(path == "/api/v1/attachments/"))
-            note("wrong", r, {403}, f"wrong-role({wrong})")
+            # Session/cover entry: any signed-in staff (incl.
+            # unassigned pool) may read own session + cover context.
+            _own = {"/api/v1/auth/me/", "/api/v1/roles/cover/me/",
+                    "/api/v1/cover/me/", "/api/v1/cover-context/"}
+            note("wrong", r, {200} if path in _own else {403},
+                 f"wrong-role({wrong})")
             cells["wrong"] += f" ({wrong})"
 
         # 3. Allowed role, valid/minimal payload (+ duplicate for POST)

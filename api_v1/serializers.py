@@ -11,7 +11,7 @@ ALWAYS_HIDE = {"password", "password_hash", "plain_password", "profit", "margin"
                "signing_secret", "device_secret", "secret_key", "api_key",
                # Milling has no machine field and warehouse deliveries are
                # typed-name only: neither identifier reaches staff output.
-               "machine", "machine_id", "warehouse_id", "biometric_enabled"}
+               "machine", "machine_id", "biometric_enabled"}
 MD_ONLY = {"landed_cost", "landed_cost_per_bag", "cost_per_bag", "total_cost"}
 MANAGER_ONLY = {"flag_level", "counts_differ", "flag_reason", "loss_pct", "loss_kg", "loss_weight_kg",
                 "expected_loss_pct", "normal_max_loss_pct", "warning_max_loss_pct",
@@ -401,9 +401,22 @@ def serialize(obj, role=None, user=None):
             except Exception:
                 _typed = ""
         out["warehouse_name"] = _typed
+        out["warehouse_id"] = obj.warehouse_id
+        out["packs"] = obj.quantity
+        out["material"] = obj.material_type
         out.pop("warehouse", None)
         out["receiver_name"] = obj.supply_to
         out["receiver_phone"] = obj.supply_to_phone
+        # Warehouse owed at snapshot price (2026-12-30); unpriced
+        # legacy deliveries show unknown, never a later price.
+        try:
+            from .changes_20261230 import _delivery_owed, money_s
+            _recv, _owed = _delivery_owed(obj)
+            out["packs_received"] = _recv
+            out["amount_owed"] = money_s(_owed)
+            out["price_unknown"] = _owed is None and _recv > 0
+        except Exception:
+            pass
     if obj.__class__.__name__ == "DirectSalePayment":
         try:
             _paid = decimal.Decimal(str(obj.total_received)).quantize(
@@ -444,6 +457,17 @@ def serialize(obj, role=None, user=None):
         "BranReceipt": "bran-receipts",
     }
     _res = _CORRECTION_RESOURCES.get(obj.__class__.__name__)
+    # Act-as attribution (2026-12-30): record shows MD as recorder
+    # with the role he acted in; balances belong to that role.
+    if _res and obj.pk:
+        try:
+            from .changes_20261230 import attribution_for
+            _attr = attribution_for(_res, obj.pk)
+            if _attr:
+                out.update(_attr)
+                out["recorded_by_name"] = _attr["recorded_by"]
+        except Exception:
+            pass
     if _res and obj.pk:
         try:
             from .models import RecordCorrection

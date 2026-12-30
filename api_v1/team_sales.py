@@ -28,6 +28,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.apps import apps
+from django.utils import timezone
 from django.db import transaction
 from django.db.models import Sum
 from django.http import JsonResponse
@@ -88,17 +89,15 @@ def sm_price(material, on=None):
     sales-manager price -- there is no separate team price.
     """
     PriceConfig = _model("pricing.PriceConfig")
-    # allow_future: a price the MD set with a future start date is
-    # already displayed locked in the app; saving must find it too.
+    # A future-dated price is not effective early, anywhere.
     return PriceConfig.get_active_price(
-        "sales_manager", material, "10kg", on or date.today(),
-        allow_future=True)
+        "sales_manager", material, "10kg", on or date.today())
 
 
-def sm_commission_pct(material, on=None):
-    """MD-set sales-team commission % (the SM rate for everyone)."""
-    from pricing.retained import active_pct
-    return active_pct(material, "10kg", on or date.today())
+def sm_commission_pct(material, on=None, sales_manager_id=None):
+    """One commission % per Sales Manager, shared with his team."""
+    from .contract_b import commission_pct_for
+    return commission_pct_for(sales_manager_id, material, on or date.today())
 
 
 def price_not_set(material):
@@ -114,8 +113,10 @@ def _result_equiv(qs):
     """Sold+returned pack equivalents (10kg packs + 1kg pieces/10)."""
     agg = qs.aggregate(sold=Sum("qty_sold"), pieces=Sum("qty_pieces_sold"),
                        returned=Sum("qty_returned"),
+                       shortage=Sum("shortage_qty"),
                        pieces_ret=Sum("qty_pieces_returned"))
     return (Decimal(agg["sold"] or 0) + Decimal(agg["returned"] or 0)
+            + Decimal(agg["shortage"] or 0)
             + Decimal(agg["pieces"] or 0) / 10
             + Decimal(agg["pieces_ret"] or 0) / 10)
 
@@ -278,12 +279,15 @@ def team_members(request, ep, user, role, params, data):
             name=name, channel=channel, phone=phone, status="active",
             notes=str(data.get("notes") or data.get("note") or "")[:500],
             created_by_id=user.pk)
-        _notify("team_event", actor=user, sender=user, receiver=None,
+        try:
+            _notify("team_event", actor=user, sender=user, receiver=None,
                 extra_roles=("gm",),
                 reference=f"api:team-members:{person.pk}",
                 dedupe_suffix="recorded",
                 payload={"resource": "team-members",
                          "record_id": person.pk})
+        except Exception:
+            pass
         return ok(member_out(person), 201)
 
     person = SalesPerson.objects.filter(pk=pid).first() \
@@ -372,8 +376,14 @@ def _result_out(result):
                                  if dec(result.amount_returned)
                                  >= dec(result.net_due_to_company)
                                  else "Part paid"),
-        "status": "recorded", "status_label": "Recorded",
-        "viewer_status": "recorded",
+        "status": getattr(result, "status", "recorded") or "recorded",
+        "status_label": ("Shortage: waiting for MD"
+                         if getattr(result, "status", "") == "shortage_waiting_md"
+                         else "Closed with shortage"
+                         if getattr(result, "status", "") == "closed_with_shortage"
+                         else "Recorded"),
+        "shortage_qty": getattr(result, "shortage_qty", 0) or 0,
+        "viewer_status": getattr(result, "status", "recorded") or "recorded",
         "price_channel": "sales_manager",
         "commission_channel": "sales_team",
     }
@@ -441,7 +451,20 @@ def team_sales(request, ep, user, role, params, data):
     qty_returned = _int_qty(data, ("qty_returned", "returned_qty",
                                    "returns", "returned"),
                             "qty_returned", fields)
-    if not fields and qty_sold + qty_returned <= 0:
+    qty_shortage = _int_qty(data, ("shortage_qty", "qty_shortage",
+                                   "shortage_packs"),
+                            "shortage_qty", fields)
+    _shortage_confirmed = data.get("shortage_confirmed") is True or str(
+        data.get("shortage_confirmed") or "").lower() in (
+            "true", "1", "yes")
+    if qty_shortage and not _shortage_confirmed:
+        fields["shortage_confirmed"] = [
+            "Confirm the shortage to close it waiting for MD."]
+    if qty_shortage and str(data.get("entry_type") or "").lower() not in (
+            "full", "final"):
+        fields["entry_type"] = [
+            "Shortage can only close a Full/Final entry."]
+    if not fields and qty_sold + qty_returned + qty_shortage <= 0:
         fields["qty_sold"] = ["Enter packs sold or returned."]
     on_raw = data.get("date") or date.today().isoformat()
     try:
@@ -452,14 +475,56 @@ def team_sales(request, ep, user, role, params, data):
     if fields:
         return err(422, "validation_failed", "Check the fields.", fields)
 
-    price = sm_price(material, on) if qty_sold else Decimal("0")
-    if qty_sold and (price is None or dec(price) <= 0):
+    # Price + commission frozen from goods-given (distribution) time;
+    # legacy distributions with no stamp fall back to today's SM
+    # price / this manager's commission %.
+    _fallback_price = sm_price(material, on) if qty_sold else Decimal("0")
+    _fallback_pct = sm_commission_pct(material, on, user.pk)
+    def _chunk_terms(dist):
+        p = dec(getattr(dist, "unit_price", None), Decimal("0"))
+        if not p or p <= 0:
+            p = dec(_fallback_price, Decimal("0"))
+        c = dec(getattr(dist, "commission_pct", None))
+        if c is None or (c == 0 and not getattr(dist, "unit_price", None)):
+            c = _fallback_pct
+        return p.quantize(CENT), c
+    _Distribution0 = _model("sales.SalesDistributionRecord")
+    _dist_id0 = next((data[k] for k in (
+        "distribution_id", "distribution", "record_id")
+        if data.get(k) not in (None, "")), None)
+    _dqs0 = _Distribution0.objects.filter(
+        sales_person_id=person.pk, material_type=material)
+    if str(_dist_id0 or "").isdigit():
+        _dqs0 = _dqs0.filter(pk=int(_dist_id0))
+    _sold_left = qty_sold
+    gross = Decimal("0"); commission = Decimal("0")
+    price = Decimal("0"); pct = _fallback_pct
+    for _dist in _dqs0.order_by("pk"):
+        if _sold_left <= 0:
+            break
+        _room = int(distribution_remaining(_dist))
+        _take = min(_room, _sold_left)
+        if _take <= 0:
+            continue
+        _p, _c = _chunk_terms(_dist)
+        if not price:
+            price, pct = _p, _c
+        _g = (_p * _take).quantize(CENT, rounding=ROUND_HALF_UP)
+        gross += _g
+        commission += (_g * _c / Decimal("100")).quantize(
+            CENT, rounding=ROUND_HALF_UP)
+        _sold_left -= _take
+    if qty_sold and _sold_left == qty_sold:
+        # No goods held: held check inside the transaction reports it;
+        # price the request at fallback for payment validation.
+        if _fallback_price is None or dec(_fallback_price) <= 0:
+            return price_not_set(material)
+        price = dec(_fallback_price).quantize(CENT)
+        gross = (price * qty_sold).quantize(CENT, rounding=ROUND_HALF_UP)
+        commission = (gross * pct / Decimal("100")).quantize(
+            CENT, rounding=ROUND_HALF_UP)
+    elif qty_sold and price <= 0:
         return price_not_set(material)
-    price = dec(price, Decimal("0")).quantize(CENT)
-    pct = sm_commission_pct(material, on)
-    gross = (price * qty_sold).quantize(CENT, rounding=ROUND_HALF_UP)
-    commission = (gross * pct / Decimal("100")).quantize(
-        CENT, rounding=ROUND_HALF_UP)
     expected = gross - commission  # company due, accumulates to SM
 
     pay_status = str(data.get("payment_status")
@@ -539,43 +604,51 @@ def team_sales(request, ep, user, role, params, data):
         dists = list(_dqs.order_by("pk"))
         remaining = [(d, distribution_remaining(d)) for d in dists]
         held = sum((r for _d, r in remaining), Decimal("0"))
-        if Decimal(qty_sold + qty_returned) > held:
+        if Decimal(qty_sold + qty_returned + qty_shortage) > held:
             return err(422, "insufficient_balance",
                        f"Not enough {material} packs with "
                        f"{person.name}: they hold {num(held)} and you "
                        f"asked for {qty_sold + qty_returned}. Give goods "
                        f"to the member first.",
                        {"held": [str(num(held))],
-                        "requested": [str(qty_sold + qty_returned)],
+                        "requested": [str(qty_sold + qty_returned
+                                          + qty_shortage)],
                         "available": [str(num(held))],
                         "goods_in_hand": [str(num(held))]})
         # FIFO across distributions: one result per distribution chunk,
         # sold first then returned, money split by chunk company due.
-        chunks = []  # (distribution, sold, returned)
+        chunks = []  # (distribution, sold, returned, shortage)
         sold_left, returned_left = qty_sold, qty_returned
+        shortage_left = qty_shortage
         for dist, room in remaining:
-            if sold_left + returned_left <= 0:
+            if sold_left + returned_left + shortage_left <= 0:
                 break
-            room_packs = int(room)  # whole packs only in this flow
+            room_packs = int(room)
             take_sold = min(room_packs, sold_left)
             take_returned = min(room_packs - take_sold, returned_left)
-            if take_sold + take_returned:
-                chunks.append([dist, take_sold, take_returned])
+            take_shortage = min(
+                room_packs - take_sold - take_returned, shortage_left)
+            if take_sold + take_returned + take_shortage:
+                chunks.append([dist, take_sold, take_returned,
+                               take_shortage])
                 sold_left -= take_sold
                 returned_left -= take_returned
-        if sold_left + returned_left:
+                shortage_left -= take_shortage
+        if sold_left + returned_left + shortage_left:
             # Held includes loose pieces; whole-pack sale cannot use them.
             return err(422, "insufficient_balance",
                        f"Not enough whole {material} packs with "
                        f"{person.name}.",
                        {"held": [str(num(held))],
-                        "requested": [str(qty_sold + qty_returned)]})
+                        "requested": [str(qty_sold + qty_returned
+                                          + qty_shortage)]})
         results = []
         received_left = received
-        for index, (dist, take_sold, take_returned) in enumerate(chunks):
-            chunk_gross = price * take_sold
+        for index, (dist, take_sold, take_returned, take_shortage) in enumerate(chunks):
+            chunk_price, chunk_pct = _chunk_terms(dist)
+            chunk_gross = chunk_price * take_sold
             chunk_expected = chunk_gross - (
-                chunk_gross * pct / Decimal("100")).quantize(
+                chunk_gross * chunk_pct / Decimal("100")).quantize(
                     CENT, rounding=ROUND_HALF_UP)
             if index == len(chunks) - 1:
                 chunk_received = received_left
@@ -590,9 +663,20 @@ def team_sales(request, ep, user, role, params, data):
                 date=on, distribution=dist, sales_person=person,
                 material_type=material, qty_sold=take_sold,
                 qty_returned=take_returned,
-                unit_price=price, unit_price_piece=price / 10,
-                commission_pct=pct, amount_returned=chunk_received,
-                recorded_by_id=user.pk, notes=note))
+                unit_price=chunk_price,
+                unit_price_piece=chunk_price / 10,
+                commission_pct=chunk_pct, amount_returned=chunk_received,
+                recorded_by_id=user.pk, notes=note,
+                shortage_qty=take_shortage,
+                shortage_reason=str(data.get("shortage_reason")
+                                    or data.get("reason") or "")[:500]
+                if take_shortage else "",
+                shortage_by_id=user.pk if take_shortage else None,
+                shortage_by_name=(getattr(user, "full_name", "") or "")
+                if take_shortage else "",
+                shortage_at=timezone.now() if take_shortage else None,
+                status="shortage_waiting_md" if take_shortage
+                else "recorded"))
         if qty_returned:
             # Returned packs come back to the SM. Sold packs were
             # debited at distribution and are not debited again.
@@ -619,6 +703,7 @@ def team_sales(request, ep, user, role, params, data):
         "member_name": person.name,
         "material": material, "material_type": material,
         "qty_sold": qty_sold, "qty_returned": qty_returned,
+        "shortage_qty": qty_shortage,
         "goods_in_hand_before": num(held),
         "goods_in_hand": member_after["goods_in_hand"],
         "unit_price": money_str(price),
@@ -636,7 +721,9 @@ def team_sales(request, ep, user, role, params, data):
         "payment_status_label": "Paid in full" if pay_status == "full" else "Part paid",
         "payment_type": pay_status,
         "material_label": material.title(),
-        "status": "recorded", "status_label": "Recorded",
+        "status": ("shortage_waiting_md" if qty_shortage else "recorded"),
+        "status_label": ("Shortage: waiting for MD" if qty_shortage
+                         else "Recorded"),
         "viewer_status": "recorded",
         "payment_method": method_pay or None,
         "outstanding_amount": money_str(expected - received),
@@ -661,6 +748,31 @@ def team_sales(request, ep, user, role, params, data):
         out["reference"] = rec.reference
     except Exception:
         pass
+    try:
+        from .target_rewards import check_target_hits
+        check_target_hits(user.pk, on)
+    except Exception:
+        pass
+    if qty_shortage:
+        _notify("shortage_waiting_md", actor=user, sender=user,
+                receiver=None, extra_roles=("md",),
+                reference=f"api:team-results:{out['id']}",
+                dedupe_suffix="shortage_waiting_md",
+                payload={"resource": "team-results",
+                         "record_id": out["id"], "material": material,
+                         "shortage_qty": qty_shortage,
+                         "status": "shortage_waiting_md",
+                         "status_label": "Shortage: waiting for MD"})
+    if qty_shortage:
+        _notify("shortage_waiting_md", actor=user, sender=user,
+                receiver=None, extra_roles=("md",),
+                reference=f"api:team-results:{out['id']}",
+                dedupe_suffix="shortage_waiting_md",
+                payload={"resource": "team-results",
+                         "record_id": out["id"], "material": material,
+                         "shortage_qty": qty_shortage,
+                         "status": "shortage_waiting_md",
+                         "status_label": "Shortage: waiting for MD"})
     _notify("team_event", actor=user, sender=user, receiver=None,
             extra_roles=("gm",),
             reference=f"api:team-sales:{out['id']}",

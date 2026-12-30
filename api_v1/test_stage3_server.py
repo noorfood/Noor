@@ -41,17 +41,22 @@ class Stage3Tests(TestCase):
                   content_type="application/json",
                   HTTP_AUTHORIZATION=f"Bearer {self.tokens[user]}")
 
-    def test_md_cannot_create_expense_gm_can_md_notified_once(self):
-        r = self.call("md1", "POST", "/api/v1/expenses/",
-                      {"amount": 1000, "description": "Fuel"})
-        self.assertEqual(r.status_code, 403, r.content)
+    def test_only_md_creates_expense_gm_notified_history(self):
+        # Sarah 2026-12-30 item 3.
         r = self.call("gm1", "POST", "/api/v1/expenses/",
                       {"amount": 1000, "description": "Fuel",
                        "category": "transport"})
+        self.assertEqual(r.status_code, 403, r.content)
+        r = self.call("md1", "POST", "/api/v1/expenses/",
+                      {"amount": 1000, "description": "Fuel",
+                       "category": "transport"})
         self.assertIn(r.status_code, (200, 201), r.content)
-        rows = Notification.objects.filter(kind="expense_approval_needed")
-        self.assertEqual([x.user_id for x in rows], [self.md.pk])
-        # GM sees only own expenses; MD sees all.
+        self.assertEqual(r.json()["data"]["status"], "approved")
+        rows = Notification.objects.filter(kind="expense_recorded")
+        self.assertEqual([x.user_id for x in rows], [self.gm.pk])
+        self.assertFalse(Notification.objects.filter(
+            kind="expense_approval_needed").exists())
+        # GM history shows the MD-recorded expense.
         r = self.call("gm1", "GET", "/api/v1/expenses/")
         self.assertEqual(r.status_code, 200, r.content)
 
@@ -121,8 +126,8 @@ class Stage3Tests(TestCase):
 
     def test_audit_records_mutations_and_refused_sensitive(self):
         before = AuditLog.objects.count()
-        self.call("md1", "POST", "/api/v1/expenses/", {"amount": 5})
-        self.call("gm1", "POST", "/api/v1/expenses/",
+        self.call("gm1", "POST", "/api/v1/expenses/", {"amount": 5})
+        self.call("md1", "POST", "/api/v1/expenses/",
                   {"amount": 1000, "description": "Fuel",
                    "category": "transport"})
         self.call("raw1", "POST", "/api/v1/suppliers/",

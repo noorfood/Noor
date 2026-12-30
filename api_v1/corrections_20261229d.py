@@ -356,8 +356,15 @@ def home_payload(user, role):
     needs_rows = AG.needs_action_rows(user, role)
     unread = unread_count(user.pk)
     needs_count = needs_action_count(user.pk)
+    try:
+        from .role_management import cover_context
+        _cover = cover_context(user)
+    except Exception:
+        _cover = None
     return {
         "role": role,
+        "cover": _cover, "cover_context": _cover,
+        "is_covering": _cover is not None,
         "dashboard_path": _DASHBOARD_PATHS.get(role),
         "figures": figures,
         "cards": figures.get("cards"),

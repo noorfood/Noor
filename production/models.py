@@ -35,7 +35,7 @@ class ProductionThreshold(models.Model):
     normal_max_loss_pct = models.DecimalField(max_digits=5, decimal_places=2, default=9.00)
     warning_max_loss_pct = models.DecimalField(max_digits=5, decimal_places=2, default=19.00)
     effective_from = models.DateField()
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role': 'md'})
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     notes = models.TextField(blank=True)
 
@@ -60,8 +60,7 @@ class MillingBatch(models.Model):
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     machine = models.CharField(max_length=100, blank=True)
     production_officer = models.ForeignKey(User, on_delete=models.PROTECT,
-                                           related_name='milling_batches',
-                                           limit_choices_to={'role': 'production_officer'})
+                                           related_name='milling_batches')
     bags_milled_new = models.PositiveIntegerField(default=0, help_text='New bags milled today (from Available Balance)')
     outstanding_bags_milled = models.PositiveIntegerField(default=0, help_text='Old bags milled today (from Outstanding)')
     # Bulk powder output
@@ -151,8 +150,7 @@ class PackagingBatch(models.Model):
     shift = models.CharField(max_length=10, choices=SHIFT_CHOICES)
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     production_officer = models.ForeignKey(User, on_delete=models.PROTECT,
-                                           related_name='packaging_batches',
-                                           limit_choices_to={'role': 'production_officer'})
+                                           related_name='packaging_batches')
     milling_batch = models.ForeignKey(MillingBatch, on_delete=models.PROTECT, related_name='packaging_batches',
                                       help_text='Milling batch this powder is drawn from')
     powder_used_kg = models.DecimalField(max_digits=12, decimal_places=2, help_text='Kg of powder used')
@@ -237,8 +235,7 @@ class BrandSale(models.Model):
     payment_method = models.CharField(max_length=10, choices=PAYMENT_CHOICES)
     amount_cash = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_transfer = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='brand_sales',
-                                    limit_choices_to={'role__in': ['manager', 'store_officer']})
+    recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='brand_sales')
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     is_locked = models.BooleanField(default=True)
@@ -265,8 +262,7 @@ class BranReceipt(models.Model):
     date = models.DateField()
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     qty_sacks = models.PositiveIntegerField(help_text='Number of bran sacks received')
-    received_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='bran_receipts',
-                                    limit_choices_to={'role': 'store_officer'})
+    received_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='bran_receipts')
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     is_locked = models.BooleanField(default=True)

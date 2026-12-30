@@ -139,7 +139,7 @@ def _notifications_catch_up(request, user, role):
             if _tz.is_naive(dt):
                 dt = _tz.make_aware(dt)
             qs = qs.filter(created_at__gt=dt)
-    rows = list(qs[:500])
+    rows = list(qs[:2000])
     if needs_only:
         rows = [o for o in rows if notification_needs_action(o)]
     total = len(rows) if needs_only else qs.count()
@@ -297,11 +297,12 @@ def _notify_create(ep, data, user, role, obj):
                 receiver=None, extra_roles=("gm",), reference=ref,
                 dedupe_suffix="waiting", payload=payload)
     elif res == "expenses":
-        # GM records, MD approves: every expense needs MD decision, once.
+        # Only MD records expenses (2026-12-30), approved on record:
+        # GM is informed (history), nobody approves the MD.
         amount = _amount_of(data, obj)
-        _notify("expense_approval_needed", actor=user, sender=user,
-                receiver=None, extra_roles=("md",), reference=ref,
-                dedupe_suffix="approval",
+        _notify("expense_recorded", actor=user, sender=user,
+                receiver=None, extra_roles=("gm",), reference=ref,
+                dedupe_suffix="recorded",
                 payload={**payload, "amount": str(amount)})
     elif res == "corrections":
         receiver = None
@@ -619,6 +620,14 @@ def filtered_qs(request, model):
             qs = qs.filter(cost_status=request.GET["cost"])
     if "role" in fields and request.GET.get("role"): qs = qs.filter(role=request.GET["role"])
     date_field = next((f for f in ("date", "created_at", "timestamp") if f in fields), None)
+    # Month filter (2026-12-30 item 5): ?month=YYYY-MM on history/list
+    # endpoints; past months remain available, nothing erased.
+    if date_field and request.GET.get("month"):
+        from .changes_20261230 import parse_month as _pm
+        _b = _pm(request.GET["month"])
+        if _b:
+            qs = qs.filter(**{f"{date_field}__gte": _b[0],
+                              f"{date_field}__lte": _b[1]})
     # An unparseable from/to is ignored like other bad query params;
     # passing it to the ORM raised ValidationError (500 on targets/).
     from django.utils.dateparse import parse_date, parse_datetime
@@ -1333,6 +1342,19 @@ def aggregate(request, ep, user, role, params):
             return ok(data)
         elif ep["resource"] == "dashboards":
             data["figures"] = _AG.dashboard_figures(role, user)
+            _month = request.GET.get("month")
+            if _month:
+                from .changes_20261230 import (parse_month as _pm2,
+                                               month_summary as _ms,
+                                               month_options as _mo)
+                if _pm2(_month):
+                    data["month"] = _month
+                    data["month_options"] = _mo()
+                    data["month_summary"] = _ms(_month)
+                    if isinstance(data["figures"], dict):
+                        data["figures"]["month"] = _month
+                        data["figures"]["month_summary"] = \
+                            data["month_summary"]
             # Cards + flattened MD figures at top level too (1/6).
             if isinstance(data["figures"], dict):
                 for _k in ("cards", "md_totals", "owed_to_company",
@@ -1420,6 +1442,11 @@ def aggregate(request, ep, user, role, params):
             _params = dict(params or {})
             _params.update({k: v for k, v in request.GET.items()})
             data["figures"] = _AG.report_figures(_path, user, role, _params)
+            if isinstance(data["figures"], dict):
+                for _k in ("month", "period", "period_start",
+                           "period_end"):
+                    if _k in data["figures"]:
+                        data[_k] = data["figures"][_k]
         elif _path.startswith("/api/v1/team-members/"):
             data["figures"] = _AG.team_ledger(params.get("id"))
         elif _path == "/api/v1/targets/mine/":
@@ -1511,6 +1538,12 @@ _AUDIT_SENSITIVE = {"staff", "prices", "commissions", "targets",
                     "credit-limits", "exports", "audit"}
 
 def _audit_api(request, ep, user, role, params, response):
+    _act = getattr(request, "_act_as", None)
+    if _act and request.method != "GET":
+        # Audit shows the MD as actor, with acted role/on-behalf in
+        # the description added by the custody audit row; keep the
+        # staff identity here for record linkage but never lose MD.
+        pass
     try:
         method = request.method
         if method == "GET":
@@ -1594,14 +1627,17 @@ def dispatch(request, ep, **params):
         if code:
             return err(401 if code != "account_suspended" else 403, code,
                        "Sign in required." if code == "authentication_required" else "Token or account is not valid.")
-    # --- MD read-only view-as (Sarah 2026-12-29d item 5) ---
+    # --- MD act-as staff (Sarah 2026-12-30 item 2, replaces the
+    # 2026-12-29d view-only rule) ---
     # ?view_as=<staff_id> (aliases view_as_id/as_staff_id/staff_id in
     # the query, X-View-As-Staff-Id header, or view_as in a body):
-    # MD only, GET only, and every read is then scoped exactly as
-    # the viewed staff member (their role, balances, lists, details,
-    # receipts, notifications, reports). ANY mutation carrying
-    # view-as context is refused 403, whoever sends it. MD writes
-    # without view-as context are unaffected.
+    # MD only. Reads are scoped exactly as the staff member; the MD
+    # may also perform that role's duties. Balances/workflow belong
+    # to the staff role (identity swapped for handling), while an
+    # ActAsAttribution row + audit show the MD as recorder with the
+    # role he acted in. MD-only areas (staff, audit, settings,
+    # prices, factory reset, devices, auth) stay fenced while
+    # acting, and acting as another MD is refused.
     from .corrections_20261229d import view_as_raw as _view_as_raw
     # JSON body only: reading a multipart upload stream here would
     # break the attachment upload itself.
@@ -1610,11 +1646,8 @@ def dispatch(request, ep, **params):
         and "application/json" in request.content_type) else None
     _va_raw = _view_as_raw(request, _va_body)
     _view_as = None
+    _actor = None
     if _va_raw is not None:
-        if method != "GET":
-            return err(403, "view_as_read_only",
-                       "View-as is read-only. Remove view-as to make "
-                       "changes as yourself.")
         if user is None:
             return err(401, "authentication_required",
                        "Sign in required.")
@@ -1622,10 +1655,13 @@ def dispatch(request, ep, **params):
             return err(403, "view_as_forbidden",
                        "Only the Managing Director can view as "
                        "another staff member.")
-        if ep["resource"] in ("devices", "factory-reset"):
-            return err(403, "view_as_read_only",
-                       "This cannot be used while viewing as "
-                       "another staff member.")
+        if ep["resource"] in ("devices", "factory-reset", "auth",
+                              "staff", "audit", "settings", "exports",
+                              "staff-view-as", "notifications") and \
+                method != "GET":
+            return err(403, "act_as_forbidden",
+                       "This cannot be done while acting as "
+                       "another staff member. Exit act-as first.")
         if not str(_va_raw).isdigit():
             return err(422, "validation_failed",
                        "Choose the staff member to view as.",
@@ -1637,25 +1673,46 @@ def dispatch(request, ep, **params):
         _target_role = A.role_of(_target)
         if not _target_role:
             return err(422, "view_as_no_role",
-                       "That staff member has no role to view.")
-        _view_as = {"actor_id": user.pk, "target_id": _target.pk,
+                       "That staff member has no role to act in.")
+        if _target_role == "md" or _target.pk == user.pk:
+            return err(403, "act_as_forbidden",
+                       "The Managing Director cannot act as "
+                       "another Managing Director.")
+        _actor = user
+        _view_as = {"actor_id": user.pk,
+                    "actor_name": getattr(user, "full_name", "")
+                    or getattr(user, "username", ""),
+                    "target_id": _target.pk,
                     "target_role": _target_role,
                     "staff_id": _target.pk,
                     "staff_name": getattr(_target, "full_name", "")
                     or getattr(_target, "username", ""),
-                    "role": _target_role, "read_only": True}
+                    "role": _target_role, "read_only": False,
+                    "act_as": True, "acted_role": _target_role}
         request._view_as = _view_as
+        request._act_as = _view_as
         user, role = _target, _target_role
     if not ep["public"]:
         # A permanent holder covering another role may use both roles'
         # endpoints; act in the role this endpoint belongs to.
         _roles = A.roles_of(user)
+        # Covering dashboard entry: ?acting_role=<covered role> (or
+        # X-Acting-Role header) selects that role for home/dashboard
+        # and duties, when the user really holds/covers it.
+        _acting = (request.GET.get("acting_role")
+                   or request.GET.get("cover_role")
+                   or request.headers.get("X-Acting-Role", ""))
+        if _acting and _acting in _roles:
+            role = _acting
         if ep["roles"] and role not in ep["roles"]:
             _match = [r for r in _roles if r in ep["roles"]]
             if _match:
                 role = _match[0]
         # role gate: writes strict; reads also allow md/gm oversight (MD cannot submit operational records)
         allowed = ep["roles"]
+        if ep["path"] in ("/api/v1/roles/cover/me/", "/api/v1/cover/me/",
+                          "/api/v1/cover-context/", "/api/v1/auth/me/"):
+            allowed = []  # any signed-in staff, incl. unassigned
         if _view_as and ep["resource"] in ("dashboards", "home"):
             allowed = []  # target-role figures, whatever dashboard path
         if allowed and role not in allowed:
@@ -1668,7 +1725,9 @@ def dispatch(request, ep, **params):
                 "staff", "audit", "decisions", "settings", "exports",
                 "staff-view-as", "staff-inventories", "oversight", "money",
                 "commissions",
-                "cost-rates", "targets", "thresholds") or \
+                "cost-rates", "targets", "thresholds",
+                "financial-performance", "warehouse-accounts",
+                "warehouse-payments") or \
                 ep["path"].startswith("/api/v1/custody/staff/")
             oversight = method == "GET" and (
                 "md" in _roles or ("gm" in _roles and not md_only_read))
@@ -1753,29 +1812,112 @@ def dispatch(request, ep, **params):
             _audit_api(request, ep, user, role, params,
                        err(e.status, e.code, e.message, e.fields))
             return err(e.status, e.code, e.message, e.fields)
-        if _view_as and response.status_code == 200 and \
+        if _view_as and response.status_code in (200, 201) and \
                 "application/json" in (response.get("Content-Type")
                                        or ""):
+            _rec_id = ""
             try:
                 _body = json.loads(response.content or b"{}")
                 if isinstance(_body, dict):
+                    _data = _body.get("data")
+                    if isinstance(_data, dict):
+                        _rec_id = _data.get("id") or ""
                     _body["view_as"] = _view_as
-                    if isinstance(_body.get("data"), dict):
-                        _body["data"]["view_as"] = _view_as
-                        _body["data"]["read_only"] = True
+                    _body["act_as"] = _view_as
+                    if isinstance(_data, dict):
+                        _data["view_as"] = _view_as
+                        _data["act_as"] = _view_as
+                        _data["read_only"] = False
+                        if method != "GET":
+                            _data["recorded_by"] = _view_as["actor_name"]
+                            _data["recorded_by_name"] = \
+                                _view_as["actor_name"]
+                            _data["acted_role"] = _view_as["acted_role"]
+                            _data["on_behalf_of"] = _view_as["staff_name"]
                     response = JsonResponse(
                         _body, status=response.status_code)
             except Exception:
                 pass
             try:
                 from .custody import _audit as _va_audit
-                _va_audit(_user_by_id(_view_as["actor_id"]), user,
-                          "view_as")
+                _va_audit(_actor, user,
+                          "act_as" if method != "GET" else "view_as")
             except Exception:
                 pass
+            if method != "GET":
+                try:
+                    from .changes_20261230 import record_act_as
+                    record_act_as(ep["resource"], _rec_id,
+                                  ep["path"], _actor, user,
+                                  _view_as["acted_role"])
+                except Exception:
+                    pass
         _D.store_dashboard_response(
             request, user, role,
             _view_as["target_id"] if _view_as else None, response)
+    # Cover attribution: duty in covered role recorded under covering
+    # staff, covered role + holder named; response carries cover data.
+    if not _view_as and user is not None and response.status_code in (200, 201):
+        try:
+            from .role_management import cover_context as _cover_ctx
+            _cover = _cover_ctx(user)
+        except Exception:
+            _cover = None
+        if _cover and (role == _cover["covering_role"]
+                       or ep["resource"] in ("home", "dashboards")):
+            _rid = ""
+            try:
+                _b = json.loads(response.content or b"{}")
+                _d = _b.get("data") if isinstance(_b, dict) else None
+                if isinstance(_d, dict):
+                    _rid = str(_d.get("id") or "")
+            except Exception:
+                pass
+            if method != "GET":
+                try:
+                    from .models import ActAsAttribution as _Attr
+                    _Attr.objects.create(
+                        actor_id=user.pk,
+                        actor_name=getattr(user, "full_name", "") or "",
+                        target_id=_cover["for_user_id"],
+                        target_name=_cover["for_user_name"],
+                        acted_role=_cover["covering_role"],
+                        action=f"cover:{method} {request.path}",
+                        resource=ep.get("resource", ""), record_id=_rid)
+                    from django.apps import apps as _apps
+                    _AL = _apps.get_model("audit.AuditLog")
+                    _AL.objects.create(
+                        user_id=user.pk,
+                        user_name=getattr(user, "full_name", "") or "",
+                        user_role=_cover["covering_role"], module="api_v1",
+                        action="cover_duty",
+                        object_type="api_v1.RoleAssignment",
+                        object_id=str(_cover["assignment_id"]),
+                        description=(
+                            f"{getattr(user, 'full_name', '')} covering "
+                            f"{_cover['covering_role_title']} for "
+                            f"{_cover['for_user_name']}: "
+                            f"{method} {request.path}"))
+                except Exception:
+                    pass
+            if "application/json" in (response.get("Content-Type") or ""):
+                try:
+                    _body = json.loads(response.content or b"{}")
+                    if isinstance(_body, dict):
+                        _body["cover"] = _cover
+                        _body["cover_context"] = _cover
+                        _data = _body.get("data")
+                        if isinstance(_data, dict):
+                            _data.setdefault("cover", _cover)
+                            _data.setdefault("cover_context", _cover)
+                            if method != "GET":
+                                _data["covering_staff_name"] = _cover["covering_staff_name"]
+                                _data["covered_role"] = _cover["covering_role"]
+                                _data["covered_role_title"] = _cover["covering_role_title"]
+                                _data["on_behalf_of"] = _cover["for_user_name"]
+                        response = JsonResponse(_body, status=response.status_code)
+                except Exception:
+                    pass
     _audit_api(request, ep, user, role, params, response)
     if method != "GET" and 200 <= response.status_code < 300:
         _D.invalidate_dashboard_cache()
@@ -1818,7 +1960,7 @@ def _direct_sale_price(material, size_label, on):
     same price instead of claiming the MD set none."""
     PriceConfig = apps.get_model("pricing.PriceConfig")
     return PriceConfig.get_active_price(
-        "company", material, size_label, on, allow_future=True)
+        "company", material, size_label, on)
 
 
 def _normalise_price(data):
@@ -1960,8 +2102,10 @@ def _normalise_direct_sale(data):
         if not method:
             return err(422, "validation_failed", "Check the fields.",
                        {"payment_method": ["Choose cash or transfer."]})
-        if not pay_status:
-            pay_status = "full" if paid == total else "partial"
+        if pay_status not in ("full", "partial"):
+            return err(422, "validation_failed", "Check the fields.",
+                       {"payment_status": [
+                           "Say whether payment is full or partial."]})
     else:
         return err(422, "validation_failed", "Check the fields.",
                    {"amount_paid": ["Enter the amount paid."],
@@ -2025,7 +2169,7 @@ def _normalise_reported_sale(data):
     data["date"] = on_date.isoformat()
     PriceConfig = apps.get_model("pricing.PriceConfig")
     price = PriceConfig.get_active_price(
-        "sales_manager", material, size_label, on_date, allow_future=True)
+        "sales_manager", material, size_label, on_date)
     if price is None or _D(str(price)) <= 0:
         return err(422, "sales_manager_price_not_set",
                    "The MD has not set the sales manager price for this "
@@ -2098,7 +2242,7 @@ def _normalise_reported_sale(data):
     return None
 
 
-def _stamp_team_pricing(data, material, require_price):
+def _stamp_team_pricing(data, material, require_price, user=None):
     """Stamp SM price + sales-team commission on distribution/result
     creates; client price/commission figures are never trusted.
     Returns error response or None."""
@@ -2122,7 +2266,7 @@ def _stamp_team_pricing(data, material, require_price):
         # a zero unit_price in the payload would trip positivity checks.
         data.pop("unit_price", None)
         data.pop("unit_price_piece", None)
-    data["commission_pct"] = str(sm_commission_pct(material, on))
+    data["commission_pct"] = str(sm_commission_pct(material, on, getattr(user, "pk", None)))
     for _k in ("commission_amount", "expected_return", "gross_value",
                "net_due_to_company", "expected_company_amount"):
         data.pop(_k, None)
@@ -2130,7 +2274,7 @@ def _stamp_team_pricing(data, material, require_price):
     return None
 
 
-def _normalise_distribution(data):
+def _normalise_distribution(data, user=None):
     """Team give: member/material/qty aliases + SM pricing stamp.
     Goods can be given before the MD sets a price (projection is then
     zero); the sale itself is blocked until the price exists."""
@@ -2149,86 +2293,87 @@ def _normalise_distribution(data):
             if data.get(_a) is not None:
                 data["qty_given"] = data[_a]
                 break
-    return _stamp_team_pricing(data, material, require_price=False)
+    return _stamp_team_pricing(data, material, require_price=False, user=user)
 
 
 def _normalise_warehouse_delivery(data, user):
-    """Warehouse delivery: typed warehouse name + state, driver and
-    receiver name/phone, material and quantity are all explicit.
-    A warehouse_id is ignored entirely -- there is no warehouse picker
-    and no Warehouse record is required, created or linked. A bare
-    string "warehouse" is a typed name. Idempotent."""
-    if not data.get("supply_to") and (data.get("receiver_name")
-                                      or data.get("receiver")):
-        data["supply_to"] = data.get("receiver_name") or data.get("receiver")
-    if not data.get("supply_to_phone") and (data.get("receiver_phone")
-                                            or data.get("phone")):
-        data["supply_to_phone"] = (data.get("receiver_phone")
-                                   or data.get("phone"))
+    """Warehouse delivery (contract 2026-12-30b): MD-added warehouse
+    chosen by warehouse_id (must be active), material, packs, driver
+    name + phone. The MD warehouse price must be set or the delivery
+    is refused 422; the price is snapshotted on the record. Legacy
+    typed-name deliveries stay readable but cannot be created."""
     if not data.get("driver_name") and data.get("driver"):
         data["driver_name"] = data["driver"]
     if not data.get("driver_phone") and data.get("driver_phone_number"):
         data["driver_phone"] = data["driver_phone_number"]
-    from pricing.models import normalize_price_material, normalize_price_size
+    from pricing.models import normalize_price_material
     material = normalize_price_material(
         data.get("material_type") or data.get("material") or "")
     if data.get("quantity") is None:
-        for _a in ("qty", "packs", "bags"):
+        for _a in ("packs", "qty", "bags"):
             if data.get(_a) is not None:
                 data["quantity"] = data[_a]
                 break
-    data["product_size"] = normalize_price_size(
-        data.get("product_size") or data.get("pack_size")
-        or data.get("pack_size_kg") or "10kg")
-    if data["product_size"] not in ("10kg", "1kg"):
-        data["product_size"] = "10kg"
-    typed_name = str(data.get("warehouse_name")
-                     or data.get("warehouse_typed_name") or "").strip()
-    wh = data.get("warehouse")
-    if isinstance(wh, dict):
-        typed_name = typed_name or str(wh.get("name") or "").strip()
-    elif isinstance(wh, str) and wh.strip() and not wh.strip().isdigit():
-        typed_name = typed_name or wh.strip()
-    # warehouse_id / numeric warehouse: ignored, never linked or filled.
-    data["warehouse_id"] = None
-    data.pop("warehouse", None)
-    data["warehouse_name"] = typed_name[:200]
-    if not data.get("state") and data.get("delivery_state"):
-        data["state"] = data["delivery_state"]
-    if data.get("state"):
-        data["state"] = str(data["state"]).strip()[:100]
-        data["delivery_state"] = data["state"]
+    data["product_size"] = "10kg"
     fields = {}
+    ref = data.get("warehouse_id")
+    if ref in (None, "") and str(data.get("warehouse") or "").strip().isdigit():
+        ref = data.get("warehouse")
+    wh = None
+    if not str(ref or "").strip().isdigit():
+        fields["warehouse_id"] = ["Select the warehouse."]
+    else:
+        Warehouse = apps.get_model("finished_store.Warehouse")
+        wh = Warehouse.objects.filter(pk=int(ref)).first()
+        if wh is None:
+            fields["warehouse_id"] = ["That warehouse was not found."]
+        elif not wh.is_active:
+            fields["warehouse_id"] = ["That warehouse is not active."]
     if material not in ("wheat", "maize"):
         fields["material"] = ["Choose wheat or maize."]
     else:
         data["material_type"] = material
-    if not typed_name:
-        fields["warehouse_name"] = ["Type the warehouse name."]
-    if not str(data.get("state") or "").strip():
-        fields["state"] = ["Enter the state."]
-        fields["delivery_state"] = ["Enter the state."]
+        data["material"] = material
     if not str(data.get("driver_name") or "").strip():
         fields["driver_name"] = ["Enter the driver name."]
     if not str(data.get("driver_phone") or "").strip():
         fields["driver_phone"] = ["Enter the driver phone."]
-    if not str(data.get("supply_to") or "").strip():
-        fields["receiver_name"] = ["Enter the receiver name."]
-    if not str(data.get("supply_to_phone") or "").strip():
-        fields["receiver_phone"] = ["Enter the receiver phone."]
     try:
         qty = int(data.get("quantity"))
         if qty <= 0 or str(qty) != str(data.get("quantity")).strip():
             raise ValueError
         data["quantity"] = qty
+        data["packs"] = qty
     except (TypeError, ValueError):
-        fields["quantity"] = ["Enter the quantity."]
+        fields["packs"] = ["Enter the number of packs."]
+        fields["quantity"] = ["Enter the number of packs."]
     if fields:
         return err(422, "validation_failed", "Check the fields.", fields)
+    from .changes_20261230 import warehouse_price
+    on = data.get("date")
+    price = warehouse_price(material, on if isinstance(on, date) else None)
+    if price is None:
+        return err(422, "warehouse_price_not_set",
+                   f"The MD has not set the warehouse price for "
+                   f"{material} yet. Ask the MD to set it in Control "
+                   f"before goods go to a warehouse.",
+                   {"unit_price": ["Warehouse price is not set."],
+                    "material": [material]})
+    data["warehouse_id"] = wh.pk
+    data.pop("warehouse", None)
+    data["warehouse_name"] = wh.name
+    data["state"] = wh.state or str(data.get("state") or "")
+    data["delivery_state"] = data["state"]
     if not str(data.get("delivery_name") or "").strip():
-        data["delivery_name"] = typed_name[:200]
+        data["delivery_name"] = wh.name[:200]
+    if not data.get("supply_to"):
+        data["supply_to"] = data.get("receiver_name") or data.get("receiver") or wh.name
+    if not data.get("supply_to_phone"):
+        data["supply_to_phone"] = (data.get("receiver_phone")
+                                   or data.get("phone")
+                                   or data.get("driver_phone"))
+    data["unit_price"] = str(price)
     return None
-
 
 def _resolve_dispute(ep, pid, data, user, role, parent):
     """Dispute resolution must say where custody goes: accepted moves
@@ -2320,7 +2465,7 @@ def _confirm_return(ep, pid, data, user, role):
     except (InvalidOperation, TypeError, ValueError):
         return err(422, "validation_failed", "Enter the quantity received back.",
                    {"quantity": ["Enter a number."]})
-    if qty <= 0 or qty > sent_d:
+    if qty < 0 or qty > sent_d:
         return err(422, "partial_exceeds_sent",
                    "Returned quantity cannot be more than what was sent.",
                    {"quantity": ["More than what was sent."]})
@@ -2382,6 +2527,26 @@ def _confirm_return(ep, pid, data, user, role):
         out["return_confirmed_qty"] = format(qty, "f")
         out["return_short_qty"] = format(_short, "f")
         return ok(out, 200)
+    if not _is_goods and qty < sent_d:
+        # Money confirm-return short: stays Partial, balance owing.
+        obj.status = "partial"
+        obj.return_confirmed_qty = qty
+        obj.return_confirmed_by_id = user.pk
+        obj.return_confirmed_at = _tz.now()
+        _fields = ["status", "return_confirmed_qty",
+                   "return_confirmed_by", "return_confirmed_at"]
+        if hasattr(obj, "decided_by_id"):
+            obj.decided_by_id = user.pk
+            obj.decided_at = _tz.now()
+            _fields += ["decided_by", "decided_at"]
+        obj.save(update_fields=_fields)
+        out = serialize(obj, role, user=user)
+        out["payment_status"] = "partial"
+        out["status_label"] = "Partial"
+        out["owing"] = format(sent_d - qty, "f")
+        out["return_confirmed_qty"] = format(qty, "f")
+        out["return_short_qty"] = format(sent_d - qty, "f")
+        return ok(out, 200)
     obj.status = "returned_confirmed"
     obj.return_confirmed_qty = qty
     obj.return_confirmed_by_id = user.pk
@@ -2409,6 +2574,301 @@ def _confirm_return(ep, pid, data, user, role):
     return ok(out, 200)
 
 
+
+def _changes_20261230(request, ep, user, role, params, data):
+    """Sarah 2026-12-30 resources: warehouse prices/accounts/payments,
+    financial performance, monthly records, MD cost rates."""
+    from . import changes_20261230 as C
+    from decimal import Decimal as _Dec
+    res, method = ep["resource"], ep["method"]
+    q = request.GET
+    month = q.get("month") or (data or {}).get("month")
+    if month and str(month).lower() not in ("current", "last", "all") \
+            and not C.parse_month(month):
+        return err(422, "validation_failed", "Choose a valid month.",
+                   {"month": ["Use YYYY-MM."]})
+    if res == "warehouse-prices":
+        if method == "GET":
+            return ok({"prices": C.warehouse_prices(),
+                       "unit": "per 10 kg pack",
+                       "commission": None,
+                       "note": "Warehouse price is separate from the "
+                               "Sales Manager price. No commission."})
+        # MD sets maize/wheat separately (either or both).
+        PriceConfig = apps.get_model("pricing.PriceConfig")
+        updates = {}
+        for mat in ("maize", "wheat"):
+            for key in (f"{mat}_price", f"{mat}", f"price_{mat}"):
+                if (data or {}).get(key) not in (None, ""):
+                    updates[mat] = data[key]
+        if (data or {}).get("material") in ("maize", "wheat") and \
+                (data or {}).get("price") not in (None, ""):
+            updates[data["material"]] = data["price"]
+        if not updates:
+            return err(422, "validation_failed",
+                       "Enter the maize and/or wheat warehouse price.",
+                       {"maize_price": ["Enter a price."],
+                        "wheat_price": ["Enter a price."]})
+        fields = {}
+        for mat, raw in updates.items():
+            price = C.dec(raw)
+            if price is None or price <= 0:
+                fields[f"{mat}_price"] = ["Enter a price above zero."]
+        if fields:
+            return err(422, "validation_failed", "Check the fields.",
+                       fields)
+        eff = (data or {}).get("effective_from") or date.today()
+        if isinstance(eff, str):
+            try:
+                eff = date.fromisoformat(eff[:10])
+            except ValueError:
+                eff = date.today()
+        for mat, raw in updates.items():
+            PriceConfig.objects.create(
+                channel="warehouse", material_type=mat,
+                product_size="10kg", price_per_unit=C.dec(raw),
+                effective_from=eff, created_by=user,
+                notes="Warehouse price (MD, 2026-12-30)")
+        _config_changed(user, "api:warehouse-prices",
+                        {"kind": "warehouse-prices"})
+        return ok({"prices": C.warehouse_prices(),
+                   "unit": "per 10 kg pack"})
+    if res == "warehouse-accounts":
+        accounts = C.warehouse_accounts(month=month)
+        total_out = sum((C.dec(a["outstanding"], _Dec("0"))
+                         for a in accounts), _Dec("0"))
+        return ok({"warehouses": accounts, "month": month,
+                   "total_outstanding": C.money_s(total_out),
+                   "prices": C.warehouse_prices()},
+                  count=len(accounts))
+    if res == "warehouse-payments":
+        Payment = apps.get_model("api_v1.WarehousePayment")
+        if method == "GET":
+            qs = Payment.objects.all()
+            if q.get("warehouse"):
+                qs = qs.filter(warehouse_key=C.warehouse_key(
+                    q["warehouse"]))
+            if month:
+                bounds = C.parse_month(month)
+                qs = qs.filter(date__gte=bounds[0], date__lte=bounds[1])
+            rows = [serialize(o, role, user=user) for o in qs[:500]]
+            return ok(rows, count=len(rows))
+        # POST: MD or GM records money received from a warehouse.
+        name = str((data or {}).get("warehouse_name")
+                   or (data or {}).get("warehouse") or "").strip()
+        if not name:
+            return err(422, "validation_failed",
+                       "Select the warehouse.",
+                       {"warehouse_name": ["Select the warehouse."]})
+        account = C.warehouse_account(name)
+        if account is None:
+            return err(422, "validation_failed",
+                       "That warehouse has no goods record.",
+                       {"warehouse_name": ["No goods given to this "
+                                           "warehouse."]})
+        outstanding = C.dec(account["outstanding"], _Dec("0"))
+        ptype = str((data or {}).get("payment_type")
+                    or (data or {}).get("type") or "").lower()
+        amount = C.dec((data or {}).get("amount"))
+        if ptype not in ("full", "partial"):
+            return err(422, "validation_failed",
+                       "Choose Full or Partial payment.",
+                       {"payment_type": ["Choose Full or Partial."]})
+        if outstanding <= 0:
+            return err(422, "nothing_owed",
+                       "This warehouse owes nothing.",
+                       {"amount": ["Nothing is owed."]})
+        if ptype == "full":
+            if amount is not None and amount != outstanding:
+                return err(422, "validation_failed",
+                           "Full payment must equal the amount owed.",
+                           {"amount": [f"Amount owed is "
+                                       f"{C.money_s(outstanding)}."]})
+            amount = outstanding
+        else:
+            if amount is None or amount <= 0:
+                return err(422, "validation_failed",
+                           "Enter the amount received.",
+                           {"amount": ["Enter an amount above zero."]})
+            if amount > outstanding:
+                return err(422, "validation_failed",
+                           "Never accept more than is owed.",
+                           {"amount": [f"Amount owed is "
+                                       f"{C.money_s(outstanding)}."]})
+            if amount == outstanding:
+                return err(422, "validation_failed",
+                           "This is full, not partial.",
+                           {"payment_type": ["This is full, not partial."]})
+        pay_date = (data or {}).get("date") or date.today()
+        if isinstance(pay_date, str):
+            try:
+                pay_date = date.fromisoformat(pay_date[:10])
+            except ValueError:
+                return err(422, "validation_failed",
+                           "Choose a valid date.",
+                           {"date": ["Use YYYY-MM-DD."]})
+        act = getattr(request, "_act_as", None)
+        obj = Payment.objects.create(
+            warehouse_name=account["warehouse_name"],
+            warehouse_key=account["warehouse_key"], amount=amount,
+            payment_type=ptype,
+            method=str((data or {}).get("method") or "")[:30],
+            date=pay_date, note=str((data or {}).get("note") or ""),
+            recorded_by_id=(act["actor_id"] if act else user.pk),
+            recorded_by_name=(act["actor_name"] if act else
+                              getattr(user, "full_name", "") or ""),
+            recorded_by_role=(act["acted_role"] if act else role),
+            acted_role=(act["acted_role"] if act else ""),
+            on_behalf_of_id=(act["target_id"] if act else None),
+            on_behalf_of_name=(act["staff_name"] if act else ""))
+        out = serialize(obj, role, user=user)
+        out["account"] = C.warehouse_account(name)
+        out["outstanding"] = out["account"]["outstanding"]
+        return ok(out, 201)
+    if res == "financial-performance":
+        if role != "md":
+            return err(403, "forbidden_role",
+                       "Financial Performance is for the Managing "
+                       "Director only.")
+        if role in ("md", "gm"):
+            C.ensure_month_rollover()
+        return ok(C.financial_performance(month))
+    if res == "monthly":
+        Summary = apps.get_model("api_v1.MonthlySummary")
+        if method == "POST":  # close a month (MD)
+            target = month or C.shift_month(C.current_month(), -1)
+            obj = C.close_month(target, user=user)
+            if obj is None:
+                return err(422, "validation_failed",
+                           "Choose a valid month.",
+                           {"month": ["Use YYYY-MM."]})
+            return ok({"month": obj.month, "summary": obj.summary,
+                       "opening": obj.opening,
+                       "next_month": C.shift_month(obj.month, 1)})
+        pid = params.get("id")
+        if pid:
+            if not C.parse_month(pid):
+                return err(422, "validation_failed",
+                           "Choose a valid month.",
+                           {"month": ["Use YYYY-MM."]})
+            obj = Summary.objects.filter(month=pid).first()
+            return ok({
+                "month": pid,
+                "summary": obj.summary if obj else C.month_summary(pid),
+                "opening": obj.opening if obj else None,
+                "closed": obj is not None,
+                "is_current": pid == C.current_month(),
+            })
+        C.ensure_month_rollover()
+        rows = [{"month": o.month, "summary": o.summary,
+                 "opening": o.opening, "automatic": o.automatic}
+                for o in Summary.objects.all()[:36]]
+        return ok({"current_month": C.current_month(),
+                   "months": C.month_options(),
+                   "summaries": rows,
+                   "opening": C._opening_position()})
+    if res == "cost-rates":
+        if method == "GET":
+            return ok(C.cost_rates())
+        # MD Control costs (contract 2026-12-30b): raw maize/wheat per
+        # bag, empty sack per pack, labour + ONE cleaner rate per bag
+        # (Labour page). There is no staff cost: sending one is refused.
+        data = data or {}
+        if any(data.get(k) not in (None, "") for k in
+               ("staff_cost_per_bag", "staff_per_bag", "staff_cost")):
+            return err(422, "validation_failed",
+                       "There is no separate staff cost. Labour and "
+                       "cleaner costs are set on the Labour page.",
+                       {"staff_cost_per_bag": ["No staff cost exists."]})
+        eff = data.get("effective_from") or date.today()
+        if isinstance(eff, str):
+            try:
+                eff = date.fromisoformat(eff[:10])
+            except ValueError:
+                eff = date.today()
+        def _val(*keys):
+            for k in keys:
+                if data.get(k) not in (None, ""):
+                    return C.dec(data[k])
+            return None
+        pack_v = _val("empty_sack_cost_per_pack", "empty_sack_cost",
+                      "packaging_cost_per_pack", "cost_per_sack",
+                      "packaging_cost", "packaging_per_pack")
+        nylon_v = _val("nylon_cost_per_piece", "nylon_cost")
+        labour_v = _val("labour_cost_per_bag", "labour_per_bag",
+                        "labour_cost_per_sack", "labour_cost")
+        cleaner_v = _val("cleaner_per_bag", "cleaner_cost_per_bag",
+                         "cleaning_cost_per_bag", "cleaning_per_bag")
+        # Legacy per-material cleaner spellings collapse to the single
+        # rate only when they agree; different values are refused.
+        per_mat = [v for v in (_val("cleaning_maize_per_bag",
+                                    "cleaning_cost_maize"),
+                               _val("cleaning_wheat_per_bag",
+                                    "cleaning_cost_wheat"))
+                   if v is not None]
+        if per_mat:
+            if len(set(per_mat)) > 1:
+                return err(422, "validation_failed",
+                           "There is one cleaner cost per bag, not "
+                           "separate maize and wheat cleaner costs.",
+                           {"cleaner_per_bag": ["Set one cleaner cost."]})
+            cleaner_v = per_mat[0]
+        raw_v = {}
+        for mat in ("maize", "wheat"):
+            v = _val(f"raw_{mat}_cost_per_bag", f"raw_cost_{mat}",
+                     f"{mat}_raw_cost_per_bag", f"raw_material_{mat}_per_bag")
+            if v is not None:
+                raw_v[mat] = v
+        raw_dict = data.get("raw_material_cost_per_bag") or data.get("raw_cost_per_bag")
+        if isinstance(raw_dict, dict):
+            for mat in ("maize", "wheat"):
+                if raw_dict.get(mat) not in (None, ""):
+                    raw_v[mat] = C.dec(raw_dict[mat])
+        fields = {}
+        for label, v in (("empty_sack_cost_per_pack", pack_v),
+                         ("labour_per_bag", labour_v),
+                         ("cleaner_per_bag", cleaner_v)):
+            if v is not None and v < 0:
+                fields[label] = ["Enter zero or more."]
+        for mat, v in raw_v.items():
+            if v is None or v < 0:
+                fields[f"raw_{mat}_cost_per_bag"] = ["Enter zero or more."]
+        if fields:
+            return err(422, "validation_failed", "Check the fields.", fields)
+        if pack_v is not None or nylon_v is not None:
+            cur = C.cost_rates()
+            apps.get_model("pricing.PackagingCostConfig").objects.create(
+                cost_per_sack=pack_v if pack_v is not None else
+                C.dec(cur["packaging_cost_per_pack"], _Dec("0")),
+                nylon_cost_per_piece=nylon_v if nylon_v is not None else
+                C.dec(cur["nylon_cost_per_piece"], _Dec("0")),
+                effective_from=eff, created_by=user)
+        if labour_v is not None or cleaner_v is not None:
+            from .contract_b import current_labour_rate
+            cur_labour, cur_cleaner = current_labour_rate()
+            apps.get_model("api_v1.LabourRate").objects.create(
+                labour_per_bag=labour_v if labour_v is not None else (cur_labour or _Dec("0")),
+                cleaner_per_bag=cleaner_v if cleaner_v is not None else (cur_cleaner or _Dec("0")),
+                effective_at=timezone.now(), created_by_id=user.pk,
+                created_by_name=getattr(user, "full_name", "") or "")
+            if labour_v is not None:
+                apps.get_model("pricing.LabourCostConfig").objects.create(
+                    labour_cost_per_sack=labour_v, effective_from=eff,
+                    created_by=user)
+            if cleaner_v is not None:
+                for mat in ("maize", "wheat"):
+                    apps.get_model("pricing.CleaningCostConfig").objects.create(
+                        material_type=mat, cleaning_cost_per_bag=cleaner_v,
+                        effective_from=eff, created_by=user)
+        for mat, v in raw_v.items():
+            apps.get_model("api_v1.RawMaterialCost").objects.create(
+                material=mat, cost_per_bag=v, effective_from=eff,
+                created_by_id=user.pk)
+        _config_changed(user, "api:cost-rates", {"kind": "cost-rates"})
+        return ok(C.cost_rates())
+    return None
+
+
 def handle(request, ep, user, role, params):
     kind, method, data = ep["kind"], ep["method"], body_of(request)
     if isinstance(data, dict):
@@ -2418,6 +2878,21 @@ def handle(request, ep, user, role, params):
     model = bound_model(ep)
     pid = params.get("id") or params.get("sale") or params.get("stage") or params.get("code") or params.get("ref")
 
+    if ep["resource"] in ("warehouses", "warehouse-accounts",
+                          "warehouse-results", "warehouse-returns",
+                          "labour", "commission", "bran-payments",
+                          "records-history",
+                          "reverse-acceptance-requests"):
+        from .contract_b import handle_contract
+        _cb = handle_contract(request, ep, user, role, params, data)
+        if _cb is not None:
+            return _cb
+    if ep["resource"] in ("warehouse-prices",
+                          "warehouse-payments", "financial-performance",
+                          "monthly", "cost-rates"):
+        _chg = _changes_20261230(request, ep, user, role, params, data)
+        if _chg is not None:
+            return _chg
     if ep["path"] == "/api/v1/notifications/remind/" and method == "POST":
         # Pass 3: re-notify only the responsible person (fail-closed
         # in notifications.remind_responsible).
@@ -2615,8 +3090,8 @@ def handle(request, ep, user, role, params):
         elif model is not None:
             try:
                 _qs = filtered_qs(request, model)
-                if ep["resource"] == "expenses" and role == "gm":
-                    _qs = [o for o in _qs if o.recorded_by_id == user.pk]
+                # GM expenses = history only (2026-12-30): sees all,
+                # records none.
                 if ep["resource"] in ("production-handovers", "finished-handovers",
                                       "sales-handovers", "direct-sales-issues",
                                       "money-handovers"):
@@ -2770,7 +3245,7 @@ def handle(request, ep, user, role, params):
         if ep["resource"] == "prices" and method == "POST":
             _normalise_price(data)
         if ep["resource"] == "distributions" and method == "POST":
-            _dist_err = _normalise_distribution(data)
+            _dist_err = _normalise_distribution(data, user)
             if _dist_err is not None:
                 return _dist_err
         try: enforce_write(ep, data, user, role)
@@ -2831,6 +3306,31 @@ def handle(request, ep, user, role, params):
             data["unit_price"] = format(_price, "f")
             data["price_per_pack"] = format(_price, "f")
             data["price_channel"] = _channel
+        if ep["resource"] == "targets" and method in ("POST", "PUT"):
+            _bk = str(data.get("bonus_kind") or "").strip().lower()
+            if _bk:
+                if _bk not in ("none", "percentage", "fixed"):
+                    return err(422, "validation_failed",
+                               "Choose the bonus type.",
+                               {"bonus_kind": ["Choose none, percentage or fixed."]})
+                data["bonus_kind"] = _bk
+                if _bk == "none":
+                    data["reward_amount"] = "0"
+                    data["bonus_percent"] = None
+                elif _bk == "percentage":
+                    from decimal import Decimal as _Db
+                    try:
+                        _bp = _Db(str(data.get("bonus_percent")))
+                    except Exception:
+                        _bp = None
+                    if _bp is None or _bp <= 0 or _bp > 100:
+                        return err(422, "validation_failed",
+                                   "Enter the bonus percentage.",
+                                   {"bonus_percent": ["Enter a percentage between 0 and 100."]})
+                elif _bk == "fixed" and not data.get("reward_amount"):
+                    return err(422, "validation_failed",
+                               "Enter the fixed bonus amount.",
+                               {"reward_amount": ["Enter the bonus amount."]})
         if ep["resource"] == "staff" and method == "POST":
             return create_staff(data, user, role)
         if ep["resource"] == "milling-records" and method == "POST":
@@ -2869,7 +3369,7 @@ def handle(request, ep, user, role, params):
         if ep["resource"] == "prices" and method == "POST":
             _normalise_price(data)
         if ep["resource"] == "distributions" and method == "POST":
-            _dist_err = _normalise_distribution(data)
+            _dist_err = _normalise_distribution(data, user)
             if _dist_err is not None:
                 return _dist_err
         if method == "POST":
@@ -2910,6 +3410,24 @@ def handle(request, ep, user, role, params):
                         obj = create_bound(model, data, user)
                         from .stage2 import post_create
                         post_create(ep, obj, data, user, role)
+                        if ep["resource"] == "warehouse-deliveries":
+                            # Freeze MD warehouse price (2026-12-30).
+                            from .changes_20261230 import \
+                                snapshot_delivery_price
+                            snapshot_delivery_price(obj)
+                            obj.save(update_fields=[
+                                "unit_price", "price_set_at"])
+                        if ep["resource"] == "expenses":
+                            # Only MD records expenses (2026-12-30):
+                            # approved on record, no self-approval
+                            # queue. Legacy GM pending rows can still
+                            # be decided by MD.
+                            from django.utils import timezone as _tzx
+                            obj.status = "approved"
+                            obj.decided_by_id = user.pk
+                            obj.decided_at = _tzx.now()
+                            obj.save(update_fields=[
+                                "status", "decided_by", "decided_at"])
                         if ep["resource"] == "direct-sales":
                             from .custody import debit_direct_sale_goods
                             debit_direct_sale_goods(obj)
@@ -3102,6 +3620,13 @@ def handle(request, ep, user, role, params):
                                 parent_id=pid, status=_obj.status)
             out = serialize(_obj, role, user=user)
             out["event_id"] = _rec.id; out["locked"] = True
+            _rr = getattr(_obj, "_reverse_request", None)
+            if _rr is not None:
+                out["reverse_request_id"] = _rr.pk
+                out["reverse_status"] = "waiting_for_md"
+                out["status_label"] = "Reverse waiting for MD"
+                out["message"] = ("Reverse request sent. Nothing moves "
+                                  "until the Managing Director approves.")
             return ok(out, 200)
         if (action == "accept" and ep["resource"] in _GOODS) or \
                 (action == "verify"
@@ -3222,7 +3747,16 @@ def handle(request, ep, user, role, params):
                 data.setdefault("qty_returned", 0)
                 _stamp_err = _stamp_team_pricing(
                     data, _dist.material_type,
-                    require_price=bool(int(data.get("qty_sold") or 0)))
+                    require_price=bool(int(data.get("qty_sold") or 0))
+                    and not (_dist.unit_price or 0),
+                    user=user)
+                # Price + commission frozen from goods-given time.
+                if _dist.unit_price:
+                    data["unit_price"] = str(_dist.unit_price)
+                    data["unit_price_piece"] = str(
+                        (_dist.unit_price / 10).quantize(
+                            __import__("decimal").Decimal("0.01")))
+                    data["commission_pct"] = str(_dist.commission_pct or 0)
                 if _stamp_err is not None:
                     return _stamp_err
                 from decimal import Decimal as _D2
@@ -3239,7 +3773,20 @@ def handle(request, ep, user, role, params):
                 if _amt is not None and data.get("amount_returned") is None:
                     data["amount_returned"] = _amt
                 if _pay == "full":
+                    if data.get("amount_returned") is not None and _D2(
+                            str(data["amount_returned"])) != _expected:
+                        raise E.ApiError(
+                            422, "validation_failed",
+                            "This is partial, not full.",
+                            {"payment_status": ["This is partial, not full."]})
                     data["amount_returned"] = str(_expected)
+                elif _pay in ("partial", "part") and data.get(
+                        "amount_returned") is not None and _expected > 0 and _D2(
+                        str(data["amount_returned"])) == _expected:
+                    raise E.ApiError(
+                        422, "validation_failed",
+                        "This is full, not partial.",
+                        {"payment_status": ["This is full, not partial."]})
                 elif _pay in ("partial", "part") \
                         and data.get("amount_returned") is None:
                     raise E.ApiError(
@@ -3549,12 +4096,13 @@ def staff_action(pid, action, data, role, actor=None):
                 payload={"action": "password_reset", "username": u.username,
                          "must_change_password": True})
         return ok({**A.public_user(u), "must_change_password": True})
-    if action == "dismiss":
+    if action in ("dismiss", "suspend"):
         from .role_management import holder_role as _holder_role
         if _holder_role(u):
             return err(409, "role_change_required",
                        "This staff member holds a permanent role. "
-                       "Remove them through a counted role change.")
+                       "Suspend/remove them through a counted role "
+                       "change so stock and money are counted first.")
     if action in ("suspend", "dismiss") and getattr(u, "is_last_active_md", False):
         return err(409, "last_md", "This is the last active MD account. Create another MD first.")
     status = STATUS_BY_ACTION.get(action)

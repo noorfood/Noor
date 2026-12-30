@@ -26,6 +26,25 @@ class UserRecoveryForm(forms.ModelForm):
         fields = ("full_name", "username", "role", "store_type",
                   "status", "must_change_password", "notes")
 
+    def clean(self):
+        cleaned = super().clean()
+        # MD must never be empty: removing MD from the sole active MD
+        # (role change or suspension) is refused here; transfer by
+        # making the replacement MD first (atomic in save()).
+        if self.instance and self.instance.pk:
+            from api_v1.role_management import holder_role, current_holder
+            if holder_role(self.instance) == "md":
+                holder, conflicts = current_holder("md")
+                sole = holder is not None and not conflicts
+                new_role = cleaned.get("role")
+                new_status = cleaned.get("status")
+                if sole and (new_role != "md" or new_status != "active"):
+                    raise forms.ValidationError(
+                        "The Managing Director role must never be empty. "
+                        "Make the replacement account MD first; that "
+                        "transfer is atomic.")
+        return cleaned
+
     def save(self, commit=True):
         user = super().save(commit=False)
         raw = self.cleaned_data.get("new_password")
@@ -33,19 +52,27 @@ class UserRecoveryForm(forms.ModelForm):
             user.set_password(raw)
             user.must_change_password = True
         if commit:
-            user.save()
-            # Keep permanent-role assignment in step with a recovery
-            # role assignment made in the admin panel.
-            try:
+            from django.db import transaction
+            with transaction.atomic():
+                # Atomic MD transfer: previous MD assignment ends and
+                # the new one starts in one transaction, so the role
+                # is never empty or doubled.
                 from api_v1.role_management import (
-                    normalize_role, _start_assignment, revoke_access)
+                    normalize_role, _start_assignment, revoke_access,
+                    current_holder, _set_user_role)
                 api_role = normalize_role(user.role, user.store_type)
+                previous_md = None
+                if api_role == "md" and user.status == "active":
+                    previous_md, _c = current_holder("md")
+                user.save()
                 if api_role and user.status == "active":
                     _start_assignment(api_role, user, None,
                                       "Django super-admin recovery")
+                    if previous_md is not None \
+                            and previous_md.pk != user.pk:
+                        _set_user_role(previous_md, None)
+                        revoke_access(previous_md.pk)
                 revoke_access(user.pk)
-            except Exception:
-                pass
         return user
 
 

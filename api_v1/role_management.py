@@ -198,6 +198,10 @@ def _effective_roles_impl(user):
     """
     if user is None or A.user_status(user) != "active":
         return []
+    try:
+        expire_cover_if_due(user)
+    except Exception:
+        pass
     roles = []
     own = holder_role(user)
     if own and not current_assignment(own, cover=True):
@@ -357,8 +361,11 @@ def expected_balances(user, role):
             payload = custody_payload(user)
         for b in payload["balances"]:
             key = b["key"]
-            if role == "md" and key not in ("money_in_hand",):
-                continue  # MD cards are company totals, not custody
+            if role == "md" and key not in (
+                    "money_in_hand", "packs_in_hand",
+                    "packs_pending", "finished_store_packs"):
+                continue  # MD company totals are not custody; his own
+                # packs/Pending and money are counted.
             if role == "gm" and key.startswith(
                     ("direct_sales", "manager_money")):
                 continue  # money line below is the physical cash
@@ -494,7 +501,7 @@ def _notify(user, actor, title, body, reference):
                      receiver=user, extra_users=(user,),
                      reference=reference, title=title, body=body,
                      dedupe_suffix=f"{reference}:{timezone.now().isoformat()}",
-                     payload={"resource": "staff", "record_id": user.pk,
+                     payload={"resource": "roles-cover", "record_id": int(_rid) if _rid.isdigit() else user.pk,
                               "action": "role_change",
                               "role_change_id": int(_rid) if _rid.isdigit() else None})
     except Exception:
@@ -509,6 +516,12 @@ def assignment_out(row):
         "user": person(row.user_id), "user_id": row.user_id,
         "user_name": row.user_name, "is_current": row.is_current,
         "is_cover": row.is_cover, "covers_user_id": row.covers_user_id,
+        "covers_user": person(row.covers_user_id),
+        "covers_user_name": (person(row.covers_user_id) or {}).get("full_name"),
+        "cover_until": (row.cover_until.isoformat()
+                        if getattr(row, "cover_until", None) else None),
+        "until": (row.cover_until.isoformat()
+                  if getattr(row, "cover_until", None) else None),
         "started_at": row.started_at.isoformat() if row.started_at else None,
         "ended_at": row.ended_at.isoformat() if row.ended_at else None,
         "changed_by": person(row.changed_by_id),
@@ -765,6 +778,20 @@ def create_request(data, actor):
                                     "updated_at"])
     _audit(actor, "role_change_requested",
            f"{action} {role} request {req.pk} status {req.status}", req.pk)
+    if req.status == "pending_count":
+        _counter_role_name = _counter_role(req)
+        _counter, _c = current_holder(_counter_role_name)
+        if _counter is not None and _counter.pk != actor.pk:
+            _notify(_counter, actor, "Stock and cash count needed",
+                    f"Count the {ROLE_TITLES.get(role, role)} holder's "
+                    "stock and money for the role change.",
+                    f"api:role-change:{req.pk}")
+        _md, _c = current_holder("md")
+        if _md is not None and _md.pk != actor.pk and (
+                _counter is None or _md.pk != _counter.pk):
+            _notify(_md, actor, "Role change count requested",
+                    f"A count was requested for {ROLE_TITLES.get(role, role)}.",
+                    f"api:role-change:{req.pk}")
     return ok(request_out(req, actor, "md"), 201)
 
 
@@ -841,6 +868,12 @@ def submit_count(req, data, actor, actor_role):
     _audit(actor, "role_change_counted",
            f"Counted role change {req.pk}; "
            f"{len(differences)} difference(s)", req.pk)
+    _md, _c = current_holder("md")
+    if _md is not None and _md.pk != actor.pk:
+        _notify(_md, actor, "Role count ready for approval",
+                f"The {ROLE_TITLES.get(req.role, req.role)} count is "
+                f"ready. {len(differences)} difference(s).",
+                f"api:role-change:{req.pk}")
     return ok(request_out(req, actor, actor_role))
 
 
@@ -986,6 +1019,12 @@ def decide_request(req, data, actor, decision):
                                 "updated_at"])
         _audit(actor, "role_change_recount",
                f"MD sent role change {req.pk} back for recount", req.pk)
+        _counter, _c = current_holder(_counter_role(req))
+        if _counter is not None and _counter.pk != actor.pk:
+            _notify(_counter, actor, "Recount needed",
+                    f"Recount the {ROLE_TITLES.get(req.role, req.role)} "
+                    "stock and money.",
+                    f"api:role-change:{req.pk}")
         return ok(request_out(req, actor, "md"))
     if decision == "reject":
         if req.status in ("applied", "rejected"):
@@ -1048,6 +1087,91 @@ def _balance_key(line):
 
 
 # ---------------------------------------------------------------- cover ----
+_DASHBOARD_PATHS = {
+    "md": "/api/v1/dashboards/md/",
+    "gm": "/api/v1/dashboards/general-manager/",
+    "raw_store": "/api/v1/dashboards/raw-store/",
+    "production": "/api/v1/dashboards/production/",
+    "finished_store": "/api/v1/dashboards/finished-store/",
+    "sales_manager": "/api/v1/dashboards/sales-manager/",
+}
+_expiring = set()
+
+
+def cover_assignment_for(user):
+    if user is None:
+        return None
+    return RoleAssignment.objects.filter(
+        user_id=user.pk, is_current=True, is_cover=True).first()
+
+
+def expire_cover_if_due(user=None, assignment=None):
+    """Lazy expiry: an until time in the past ends cover, returns
+    balances/pending work and access to the holder, and audits it."""
+    row = assignment
+    if row is None and user is not None:
+        row = cover_assignment_for(user)
+    if row is None or not getattr(row, "cover_until", None):
+        return None
+    if row.cover_until > timezone.now() or row.pk in _expiring:
+        return None
+    _expiring.add(row.pk)
+    try:
+        actor = user_by_id(row.changed_by_id)
+        if actor is None:
+            holder, _c = current_holder("md")
+            actor = holder or user_by_id(row.covers_user_id)
+        result = end_cover(row.pk, actor, expired=True)
+        return result
+    finally:
+        _expiring.discard(row.pk)
+
+
+def cover_context(user):
+    """Covering-staff dashboard entry data for session/home payloads."""
+    if user is None:
+        return None
+    cached = getattr(user, "_cover_ctx_cache", "unset")
+    if cached != "unset":
+        return cached
+    expire_cover_if_due(user)
+    row = cover_assignment_for(user)
+    if row is None:
+        user._cover_ctx_cache = None
+        return None
+    holder = user_by_id(row.covers_user_id)
+    own = holder_role(user)
+    ctx = {
+        "is_covering": True,
+        "assignment_id": row.pk, "cover_assignment_id": row.pk,
+        "covering_role": row.role, "cover_role": row.role,
+        "covering_role_title": ROLE_TITLES.get(row.role, row.role),
+        "role_title": ROLE_TITLES.get(row.role, row.role),
+        "for_user_id": row.covers_user_id,
+        "for_user_name": getattr(holder, "full_name", "") if holder else "",
+        "covers_user_id": row.covers_user_id,
+        "covers_user_name": getattr(holder, "full_name", "") if holder else "",
+        "covering_staff_id": user.pk,
+        "covering_staff_name": getattr(user, "full_name", "") or "",
+        "own_role": own,
+        "own_role_title": ROLE_TITLES.get(own) if own else None,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "until": row.cover_until.isoformat() if row.cover_until else None,
+        "cover_until": row.cover_until.isoformat() if row.cover_until else None,
+        "dashboard_path": _DASHBOARD_PATHS.get(row.role),
+        "dashboard_entry": {
+            "role": row.role,
+            "role_title": ROLE_TITLES.get(row.role, row.role),
+            "path": _DASHBOARD_PATHS.get(row.role),
+            "label": f"Covering {ROLE_TITLES.get(row.role, row.role)}"
+                     + (f" for {holder.full_name}" if holder and holder.full_name else ""),
+        },
+        "reason": row.reason,
+    }
+    user._cover_ctx_cache = ctx
+    return ctx
+
+
 def start_cover(data, actor):
     role = normalize_role(data.get("role"), data.get("store_type"))
     cover_user = user_by_id(data.get("cover_staff_id")
@@ -1056,6 +1180,31 @@ def start_cover(data, actor):
     if not role:
         return err(422, "validation_failed", "Choose a permanent role.",
                    {"role": ["Unknown role."]})
+    if role == "md":
+        return err(422, "validation_failed",
+                   "The Managing Director role cannot be covered.",
+                   {"role": ["MD cannot be covered."]})
+    _until_raw = (data.get("until") or data.get("cover_until")
+                  or data.get("ends_at") or data.get("end_at"))
+    cover_until = None
+    if _until_raw:
+        from django.utils.dateparse import parse_datetime, parse_date
+        from datetime import datetime as _dt, time as _time
+        cover_until = parse_datetime(str(_until_raw).replace("Z", "+00:00"))
+        if cover_until is None:
+            _d = parse_date(str(_until_raw)[:10])
+            if _d is not None:
+                cover_until = _dt.combine(_d, _time.max)
+        if cover_until is None:
+            return err(422, "validation_failed",
+                       "Choose a valid cover end date/time.",
+                       {"until": ["Use an ISO date or date/time."]})
+        if timezone.is_naive(cover_until):
+            cover_until = timezone.make_aware(cover_until)
+        if cover_until <= timezone.now():
+            return err(422, "validation_failed",
+                       "Cover end must be in the future.",
+                       {"until": ["Choose a future date/time."]})
     if cover_user is None or A.user_status(cover_user) != "active":
         return err(422, "validation_failed",
                    "Choose an existing active staff member to cover. "
@@ -1079,6 +1228,11 @@ def start_cover(data, actor):
     if cover_user.pk == holder.pk:
         return err(409, "already_holder",
                    "The holder cannot cover their own role.")
+    if holder_role(cover_user) == "md":
+        return err(422, "validation_failed",
+                   "The Managing Director cannot cover another role; "
+                   "use View staff (act-as) instead.",
+                   {"cover_staff_id": ["MD cannot cover."]})
     # Owner 2026-12-27: a permanent role holder CAN cover another role
     # and keeps their own role access while covering.
     if RoleAssignment.objects.filter(user_id=cover_user.pk,
@@ -1111,7 +1265,9 @@ def start_cover(data, actor):
             str(data.get("reason") or "Temporary cover")[:2000],
             cover=True, covers_user_id=holder.pk)
         assignment.cover_snapshot = snapshot
-        assignment.save(update_fields=["cover_snapshot", "updated_at"])
+        assignment.cover_until = cover_until
+        assignment.save(update_fields=["cover_snapshot", "cover_until",
+                                       "updated_at"])
         # Personal custody moves to the cover so they can work; shared
         # location stock stays. Records are made under cover's name.
         # Covered amount is ADDED to cover person's own balance for the
@@ -1132,14 +1288,25 @@ def start_cover(data, actor):
     _audit(actor, "role_cover_started",
            f"{cover_user.full_name} covers {role} for "
            f"{holder.full_name}", assignment.pk)
+    for _target, _title, _body in (
+            (cover_user, "You are covering a role",
+             f"You are covering {ROLE_TITLES.get(role, role)} for "
+             f"{holder.full_name}. Open that dashboard to do the duties."),
+            (holder, "Cover assigned for your role",
+             f"{cover_user.full_name} is covering your role. "
+             "Your access to it is paused until cover ends.")):
+        _notify(_target, actor, _title, _body,
+                f"api:roles-cover:{assignment.pk}")
     out = assignment_out(assignment)
     out["roles"] = effective_roles(cover_user)
     out["permanent_role"] = holder_role(cover_user)
     out["cover_role"] = role
+    out["cover"] = cover_context(cover_user)
+    out["cover_context"] = out["cover"]
     return ok(out, 201)
 
 
-def end_cover(assignment_id, actor):
+def end_cover(assignment_id, actor, expired=False):
     row = RoleAssignment.objects.filter(
         pk=assignment_id, is_current=True, is_cover=True).first() \
         if str(assignment_id).isdigit() else None
@@ -1205,13 +1372,26 @@ def end_cover(assignment_id, actor):
             revoke_access(holder.pk)
         if cover_user is not None:
             revoke_access(cover_user.pk)
-    _audit(actor, "role_cover_ended",
-           f"Cover ended for {row.role}", row.pk)
+    _audit(actor, "role_cover_expired" if expired else "role_cover_ended",
+           f"Cover {'expired' if expired else 'ended'} for {row.role}: "
+           f"{getattr(cover_user, 'full_name', '')} covered for "
+           f"{getattr(holder, 'full_name', '')}", row.pk)
+    for _target, _title, _body in (
+            (cover_user, "Cover ended",
+             f"Your cover of {ROLE_TITLES.get(row.role, row.role)} has ended."),
+            (holder, "Your role access is back",
+             "Cover has ended and your role access is restored.")):
+        if _target is not None and (actor is None or _target.pk != actor.pk):
+            _notify(_target, actor, _title, _body,
+                    f"api:roles-cover:{row.pk}")
     out = assignment_out(row)
     if cover_user is not None:
         out["roles"] = effective_roles(cover_user)
         out["permanent_role"] = holder_role(cover_user)
     out["cover_role"] = None
+    out["cover"] = None
+    out["cover_context"] = None
+    out["expired"] = expired
     return ok(out)
 
 
@@ -1279,6 +1459,13 @@ def handle_role_management(request, ep, user, role, params, data):
                        "Only the MD can approve, recount or reject.")
         if action in ("approve", "recount", "reject"):
             return decide_request(req, data, user, action)
+    if path in ("/api/v1/roles/cover/me/", "/api/v1/cover/me/",
+                "/api/v1/cover-context/") and method == "GET":
+        ctx = cover_context(user)
+        return ok({"cover": ctx, "cover_context": ctx,
+                   "is_covering": ctx is not None,
+                   "roles": effective_roles(user),
+                   "permanent_role": holder_role(user)})
     if path == "/api/v1/roles/cover/" and method == "POST":
         if role != "md":
             return err(403, "forbidden_role",

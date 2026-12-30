@@ -342,7 +342,7 @@ def gm_money_pools(gm):
     gross = {
         "direct_sales": sum(direct_gross.values(), Decimal("0")),
         "sales_manager_money": manager_received,
-        "bran_money": bran_cash,
+        "bran_money": bran_cash + bran_transfer,
     }
     # Accepted GM->MD sends, by recorded source; legacy proportional.
     sent = {k: Decimal("0") for k in gross}

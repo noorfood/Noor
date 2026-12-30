@@ -209,7 +209,9 @@ class ViewAsTests(Base):
         data = r.json()["data"]
         self.assertEqual(data["balances"], own["balances"])
         self.assertEqual(data["view_as"]["staff_id"], self.sm.pk)
-        self.assertTrue(data["read_only"])
+        # Act-as replaces view-only (2026-12-30 item 2).
+        self.assertFalse(data["read_only"])
+        self.assertTrue(data["act_as"])
         # Dashboard: staff path and MD path both give SM figures.
         for path in ("/api/v1/dashboards/sales-manager/",
                      "/api/v1/dashboards/md/"):
@@ -260,12 +262,13 @@ class ViewAsTests(Base):
         self.assertIsNone(self.note.read_at)
 
     def test_mutations_and_non_md_view_as_forbidden(self):
-        # MD mutation carrying view-as (query, body, header): 403.
+        # Notifications stay fenced in act-as (personal); duty
+        # mutations are allowed (see test_changes_20261230).
         r = self.post("md1",
                       f"/api/v1/notifications/read-all/"
                       f"?view_as={self.sm.pk}", {})
         self.assertEqual(r.status_code, 403)
-        self.assertEqual(r.json()["code"], "view_as_read_only")
+        self.assertEqual(r.json()["code"], "act_as_forbidden")
         r = self.post("md1", "/api/v1/notifications/read-all/",
                       {"view_as": self.sm.pk})
         self.assertEqual(r.status_code, 403)

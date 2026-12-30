@@ -388,6 +388,7 @@ class RoleAssignment(models.Model):
     # only the covered role's balances/work and preserves their own
     # permanent-role balances/work (owner 2026-12-27).
     cover_snapshot = models.JSONField(default=dict, blank=True)
+    cover_until = models.DateTimeField(null=True, blank=True, db_index=True)
     started_at = models.DateTimeField(auto_now_add=True, db_index=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     changed_by_id = models.IntegerField(null=True, blank=True)
@@ -415,3 +416,193 @@ class RoleAssignment(models.Model):
                     is_current=True, is_cover=False),
                 name="uniq_current_role_per_staff"),
         ]
+
+
+class WarehousePayment(models.Model):
+    """Money received from a warehouse for goods given out (2026-12-30).
+
+    Warehouse identity is the typed name on deliveries (no picker
+    record required); warehouse_key is the normalised name so
+    'Kano Warehouse' / 'kano  warehouse' are one account. Amount owed
+    is computed from delivery price snapshots minus these payments.
+    """
+    warehouse_name = models.CharField(max_length=200)
+    warehouse_key = models.CharField(max_length=200, db_index=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    payment_type = models.CharField(
+        max_length=10, choices=[("full", "Full"), ("partial", "Partial")])
+    method = models.CharField(max_length=30, blank=True, default="")
+    date = models.DateField(db_index=True)
+    note = models.TextField(blank=True, default="")
+    recorded_by_id = models.IntegerField(db_index=True)
+    recorded_by_name = models.CharField(max_length=200, blank=True)
+    recorded_by_role = models.CharField(max_length=40, blank=True)
+    acted_role = models.CharField(max_length=40, blank=True, default="")
+    on_behalf_of_id = models.IntegerField(null=True, blank=True)
+    on_behalf_of_name = models.CharField(max_length=200, blank=True)
+    warehouse_ref_id = models.IntegerField(null=True, blank=True, db_index=True)
+    material = models.CharField(max_length=10, blank=True, default="", db_index=True)
+    returned_packs = models.PositiveIntegerField(default=0)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2,
+                                     null=True, blank=True)
+    sold_packs = models.DecimalField(max_digits=14, decimal_places=4,
+                                     null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        indexes = [models.Index(fields=["warehouse_key", "date"])]
+
+
+class ActAsAttribution(models.Model):
+    """MD acted as a staff member (2026-12-30, replaces view-only).
+
+    Balances/workflow belong to the staff role; the record itself
+    shows the MD as recorder with the role he acted in. One row per
+    record created/acted on under act-as, keyed by resource+record id
+    (record_id blank for actions that create no single record)."""
+    resource = models.CharField(max_length=80, db_index=True)
+    record_id = models.CharField(max_length=80, blank=True, db_index=True)
+    action = models.CharField(max_length=80, blank=True)
+    actor_id = models.IntegerField(db_index=True)
+    actor_name = models.CharField(max_length=200, blank=True)
+    target_id = models.IntegerField(db_index=True)
+    target_name = models.CharField(max_length=200, blank=True)
+    acted_role = models.CharField(max_length=40)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["resource", "record_id"])]
+
+
+class MonthlySummary(models.Model):
+    """Month-end summary + opening balances carried forward (2026-12-30).
+
+    Records are never erased or moved: a summary row snapshots the
+    month's totals and the opening position (stock, money owed,
+    outstanding, Pending) for the next month."""
+    month = models.CharField(max_length=7, unique=True, db_index=True,
+                             help_text="YYYY-MM")
+    summary = models.JSONField(default=dict)
+    opening = models.JSONField(default=dict)
+    created_by_id = models.IntegerField(null=True, blank=True)
+    created_by_name = models.CharField(max_length=200, blank=True)
+    automatic = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-month"]
+
+
+class WarehouseReturn(models.Model):
+    """Packs a warehouse sends back; Pending until Finished Goods
+    accepts (all or part) or rejects with a reason (2026-12-30b)."""
+    warehouse_ref_id = models.IntegerField(null=True, blank=True, db_index=True)
+    warehouse_name = models.CharField(max_length=200)
+    warehouse_key = models.CharField(max_length=200, db_index=True)
+    material = models.CharField(max_length=10)
+    packs = models.PositiveIntegerField()
+    accepted_packs = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=20, default="pending", db_index=True,
+        choices=[("pending", "Pending"), ("partial", "Part accepted"),
+                 ("accepted", "Accepted"), ("rejected", "Rejected")])
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2,
+                                     null=True, blank=True)
+    result_id = models.IntegerField(null=True, blank=True, db_index=True)
+    recorded_by_id = models.IntegerField(db_index=True)
+    recorded_by_name = models.CharField(max_length=200, blank=True)
+    decided_by_id = models.IntegerField(null=True, blank=True)
+    decided_by_name = models.CharField(max_length=200, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True)
+    note = models.TextField(blank=True, default="")
+    date = models.DateField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-id"]
+
+
+class LabourRate(models.Model):
+    """One labour rate + one cleaner rate per raw bag, effective now.
+    History rows are the snapshot source for milling accrual."""
+    labour_per_bag = models.DecimalField(max_digits=14, decimal_places=2)
+    cleaner_per_bag = models.DecimalField(max_digits=14, decimal_places=2)
+    effective_at = models.DateTimeField(db_index=True)
+    created_by_id = models.IntegerField(null=True, blank=True)
+    created_by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-effective_at", "-id"]
+
+
+class LabourPayment(models.Model):
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    method = models.CharField(max_length=20, blank=True, default="")
+    note = models.TextField(blank=True, default="")
+    date = models.DateField(db_index=True)
+    recorded_by_id = models.IntegerField(db_index=True)
+    recorded_by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-date", "-id"]
+
+
+class RawMaterialCost(models.Model):
+    """MD raw-material cost per bag, maize/wheat separate (Control)."""
+    material = models.CharField(max_length=10, db_index=True)
+    cost_per_bag = models.DecimalField(max_digits=14, decimal_places=2)
+    effective_from = models.DateField(db_index=True)
+    created_by_id = models.IntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-effective_from", "-id"]
+
+
+class CommissionRate(models.Model):
+    """One commission % per Sales Manager, shared with his whole team
+    (promoters/drivers included). Stamped at goods-given/sale time."""
+    sales_manager_id = models.IntegerField(db_index=True)
+    percent = models.DecimalField(max_digits=5, decimal_places=2)
+    effective_at = models.DateTimeField(db_index=True)
+    created_by_id = models.IntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-effective_at", "-id"]
+
+
+class BranPayment(models.Model):
+    """Follow-up money for a bran collection (part payments)."""
+    collection_id = models.IntegerField(db_index=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    method = models.CharField(max_length=20, blank=True, default="")
+    payment_type = models.CharField(max_length=10, blank=True, default="")
+    note = models.TextField(blank=True, default="")
+    date = models.DateField(db_index=True)
+    recorded_by_id = models.IntegerField(db_index=True)
+    recorded_by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-date", "-id"]
+
+
+class ReverseAcceptanceRequest(models.Model):
+    """Receiver asks to reverse a wrong acceptance; nothing moves
+    until the MD approves (2026-12-30b)."""
+    resource = models.CharField(max_length=80, db_index=True)
+    record_id = models.IntegerField(db_index=True)
+    requested_by_id = models.IntegerField(db_index=True)
+    requested_by_name = models.CharField(max_length=200, blank=True)
+    reason = models.TextField()
+    status = models.CharField(max_length=16, default="pending", db_index=True,
+        choices=[("pending", "Waiting for MD"), ("approved", "Approved"),
+                 ("rejected", "Rejected")])
+    decided_by_id = models.IntegerField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ["-id"]

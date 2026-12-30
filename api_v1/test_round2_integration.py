@@ -36,9 +36,13 @@ class Round2IntegrationTests(TestCase):
         gm=self.login("gm2")
         r=self.post("/api/v1/money-handovers/",gm,{"method":"cash","amount":"150000","recipient_id":self.md.pk})
         self.assertEqual(r.status_code,422)
-        r=self.post("/api/v1/expenses/",gm,{"amount":"20000","category":"fuel"})
-        self.assertEqual(r.status_code,422)
+        # Sarah 2026-12-30: GM cannot record expenses at all.
         r=self.post("/api/v1/expenses/",gm,{"amount":"20000","category":"fuel","description":"Fuel","receipt_attachment_id":"att-1"})
+        self.assertEqual(r.status_code,403)
+        md=self.login("md2")
+        r=self.post("/api/v1/expenses/",md,{"amount":"20000","category":"fuel"})
+        self.assertEqual(r.status_code,422)
+        r=self.post("/api/v1/expenses/",md,{"amount":"20000","category":"fuel","description":"Fuel","receipt_attachment_id":"att-1"})
         self.assertIn(r.status_code,(200,201),r.content)
 
     def test_action_parent_not_found_and_invalid_transition(self):

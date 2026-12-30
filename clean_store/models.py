@@ -15,8 +15,7 @@ class CleanRawIssuance(models.Model):
     date = models.DateField()
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     num_bags = models.PositiveIntegerField()
-    issued_to = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_issued_to',
-                                  limit_choices_to={'role': 'production_officer'})
+    issued_to = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_issued_to')
     issued_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_issued_by')
     status = models.CharField(max_length=15, choices=ACKNOWLEDGEMENT_CHOICES, default='pending')
     rejection_note = models.TextField(blank=True, help_text='Reason for rejection')
@@ -37,8 +36,7 @@ class CleanRawReturn(models.Model):
     date = models.DateField()
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     num_bags = models.PositiveIntegerField()
-    returned_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_returned_by',
-                                    limit_choices_to={'role': 'production_officer'})
+    returned_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_returned_by')
     received_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='clean_raw_return_received',
                                     null=True, blank=True)
     status = models.CharField(max_length=15, choices=ACKNOWLEDGEMENT_CHOICES, default='pending')

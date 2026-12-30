@@ -218,9 +218,21 @@ class ApiWiringTests(WiringBase):
 
     def test_warehouse_create_waiting_verification_gm(self):
         from finished_store.models import Warehouse
-        warehouse = Warehouse.objects.create(name="Fictional Warehouse 2")
+        warehouse = Warehouse.objects.create(name="Fictional Warehouse 2",
+                                             state="Kano")
+        from bag_stock.models import FinishedStoreStock
+        FinishedStoreStock.objects.update_or_create(
+            material="maize", pack_size_kg=10, defaults={"packs": 100})
+        md = self.login("wire_md")
+        r0 = self.client.put(
+            "/api/v1/warehouse-prices/",
+            data='{"maize_price": "8000", "wheat_price": "8500"}',
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {md}")
+        self.assertEqual(r0.status_code, 200, r0.content)
         fin = self.login("wire_fin")
         r = self.post("/api/v1/warehouse-deliveries/", fin, {
+            "warehouse_id": warehouse.pk,
             "warehouse_name": "Fictional Warehouse 2", "state": "Kano",
             "driver_name": "Driver", "driver_phone": "0801",
             "delivery_name": "Fictional run",
@@ -323,13 +335,22 @@ class ApiWiringTests(WiringBase):
         self.assertIn("security_alert", kinds_for(self.md))
 
     def test_expense_threshold_via_api(self):
+        # Sarah 2026-12-30: MD records; GM history is notified, no
+        # approval-needed notification for the MD's own expense.
         gm = self.login("wire_gm")
         r = self.post("/api/v1/expenses/", gm, {
             "amount": "60000", "description": "Fictional big expense",
             "date": self.today.isoformat(),
             "receipt_attachment_id": "att-1"})
+        self.assertEqual(r.status_code, 403, r.content)
+        md = self.login("wire_md")
+        r = self.post("/api/v1/expenses/", md, {
+            "amount": "60000", "description": "Fictional big expense",
+            "date": self.today.isoformat(),
+            "receipt_attachment_id": "att-1"})
         self.assertIn(r.status_code, (200, 201), r.content)
-        self.assertIn("expense_approval_needed", kinds_for(self.md))
+        self.assertIn("expense_recorded", kinds_for(self.gm))
+        self.assertNotIn("expense_approval_needed", kinds_for(self.md))
 
     def test_target_via_api_config_and_sm_progress(self):
         md = self.login("wire_md")

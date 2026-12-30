@@ -628,8 +628,7 @@ def _md_pack_price(channel, material, size_kg=Decimal("10")):
         return None
     try:
         price = PriceConfig.get_active_price(
-            channel, material, label, timezone.localdate(),
-            allow_future=True)
+            channel, material, label, timezone.localdate())
     except Exception:
         return None
     return _dec(price) if price else None
@@ -1039,6 +1038,45 @@ def _dashboard_figures_impl(role, user):
             "customer_outstanding": customer_balances(role, user)["total_outstanding"]}
     elif role in ("gm", "md"):
         figures["oversight"] = oversight_counts(role, user)
+    # Month-scoped dashboard figures: current month starts fresh;
+    # balances/Pending/owed carry forward (custody rows above).
+    try:
+        from .changes_20261230 import current_month
+        _mstart = today.replace(day=1)
+        _rep = _m("commerce.ReportedSale")
+        _dir = _m("sales.DirectSalePayment")
+        _team = _m("sales.SalesResult")
+        _wp = _m("api_v1.WarehousePayment")
+        def _agg2(model, f1, f2, **flt):
+            if model is None:
+                return Decimal("0"), Decimal("0")
+            qs = model.objects.filter(date__gte=_mstart, date__lte=today, **flt)
+            if role not in ("md", "gm"):
+                qs = qs.filter(recorded_by_id=user.pk)
+            row = qs.aggregate(a=Sum(f1), b=Sum(f2))
+            return _dec(row["a"]), _dec(row["b"])
+        _rp, _ra = _agg2(_rep, "packs", "total")
+        _dp, _da = _agg2(_dir, "qty_sold", "total_sale_value")
+        _tp, _ta = _agg2(_team, "qty_sold", "gross_value", is_corrected=False)
+        _wpk, _wa = (_agg2(_wp, "sold_packs", "amount")
+                     if role in ("md", "gm")
+                     else (Decimal("0"), Decimal("0")))
+        _channels = {
+            "reported": {"packs": _s(_rp), "amount": _s(_ra)},
+            "direct": {"packs": _s(_dp), "amount": _s(_da)},
+            "team": {"packs": _s(_tp), "amount": _s(_ta)},
+            "warehouse": {"packs": _s(_wpk), "amount": _s(_wa)},
+        }
+        _mpacks = sum((_dec(c["packs"]) for c in _channels.values()), Decimal("0"))
+        _mamount = sum((_dec(c["amount"]) for c in _channels.values()), Decimal("0"))
+        figures["month"] = current_month(today)
+        figures["month_sales"] = {"packs": _s(_mpacks),
+                                  "amount": _s(_mamount),
+                                  "by_channel": _channels}
+        figures["month_sales_total"] = _s(_mamount)
+        figures["month_sales_packs"] = _s(_mpacks)
+    except Exception:
+        pass
     if role in ("md", "gm"):
         # 2026-12-29d 1/6: every MD/GM card figure in this one
         # response -- flattened to the top level (no card shows
@@ -1052,6 +1090,15 @@ def _dashboard_figures_impl(role, user):
 
 
 def _period_bounds(params, today, week_start):
+    # Month filter (2026-12-30): ?month=YYYY-MM wins, past months
+    # remain available with their own totals.
+    _month = (params or {}).get("month")
+    if _month:
+        from .changes_20261230 import parse_month
+        _b = parse_month(_month)
+        if _b:
+            return f"month:{_b[2]}", _b[0], min(_b[1], today) \
+                if _b[0] <= today <= _b[1] else _b[1]
     period = str((params or {}).get("period") or "today").lower()
     if period in ("daily", "today", "day"):
         return "today", today, today
@@ -1228,8 +1275,21 @@ def report_figures(path, user, role, params=None):
                 "sold_packs": _s(_packs_sold),
                 **_period_meta, **_extras(),
                 "targets": _my_targets(user, role)}
+    # Premium report pages (item 8): each dedicated endpoint returns
+    # its own curated, period/month-scoped payload from
+    # premium_reports; legacy keys are kept alongside for older
+    # clients. Company flow / money trail no longer fall through to
+    # the generic report summary.
+    if path.endswith("/reports/company-flow/"):
+        from .premium_reports import company_flow
+        return company_flow(params)
+    if path.endswith("/reports/money-trail/"):
+        from .premium_reports import money_trail
+        return money_trail(params)
     if path.endswith("/reports/sales/"):
-        return {"reported_sales_total": _s(_sum(Reported, "total")),
+        from .premium_reports import sales_report
+        return {**sales_report(params),
+                "reported_sales_total": _s(_sum(Reported, "total")),
                 "reported_sales_count": _count(Reported),
                 "direct_sales_total": _s(_sum(Direct, "total_sale_value")),
                 "direct_balance_owed": _s(_sum(Direct, "balance")),
@@ -1241,31 +1301,41 @@ def report_figures(path, user, role, params=None):
                 "sales_total": sales_channel_totals(
                     _p_start, _p_end)["total_amount"],
                 "sales_packs": sales_channel_totals(
-                    _p_start, _p_end)["total_packs"],
-                **_period_meta, **_extras()}
+                    _p_start, _p_end)["total_packs"]}
     if "production" in path:
-        return {"bags_milled": _s(_sum(Milling, "bags")), "powder_kg": _s(_sum(Milling, "powder_kg")),
+        from .premium_reports import production_report
+        return {**production_report(params),
+                "bags_milled": _s(_sum(Milling, "bags")), "powder_kg": _s(_sum(Milling, "powder_kg")),
                 "packs_produced": _s(_sum(Packaging, "packs")),
                 "milling_waiting_review": _count(Milling, review_status="needs_review"),
                 "packaging_waiting_review": 0,  # packaging tier removed: always normal
-                "stock": stock_balances(role, user).get("production", {}),
-                **_period_meta, **_extras()}
+                "stock": stock_balances(role, user).get("production", {})}
     if "deliveries" in path:
-        return {"pending": _count(Delivery, status="pending"),
+        from .premium_reports import deliveries_report
+        return {**deliveries_report(params),
+                "pending": _count(Delivery, status="pending"),
                 "accepted": _count(Delivery, status="accepted"),
                 "rejected": _count(Delivery, status="rejected"),
-                "quantity_accepted": _s(_sum(Delivery, "received_quantity")),
-                **_period_meta, **_extras()}
+                "quantity_accepted": _s(_sum(Delivery, "received_quantity"))}
     if "monthly" in path:
-        month_start = today.replace(day=1)
-        return {"month_start": month_start.isoformat(),
-                "reported_sales_total": _s(_sum(Reported, "total", date__gte=month_start)),
-                "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=month_start)),
-                "packs_produced": _s(_sum(Packaging, "packs", date__gte=month_start)),
+        from .changes_20261230 import (parse_month, current_month,
+                                       ensure_month_rollover,
+                                       month_summary)
+        ensure_month_rollover(today)
+        _b = parse_month(params.get("month")) or \
+            parse_month(current_month(today))
+        month_start, month_end, _mk = _b
+        _end = min(month_end, today) if month_start <= today else month_end
+        return {"month": _mk, "month_start": month_start.isoformat(),
+                "month_end": month_end.isoformat(),
+                "reported_sales_total": _s(_sum(Reported, "total", date__gte=month_start, date__lte=_end)),
+                "direct_sales_total": _s(_sum(Direct, "total_sale_value", date__gte=month_start, date__lte=_end)),
+                "packs_produced": _s(_sum(Packaging, "packs", date__gte=month_start, date__lte=_end)),
                 "expenses_approved": _s(_sum(_m("pricing.OperationalExpense"), "amount",
-                                              status="approved", date__gte=month_start)),
-                **period_handovers(month_start, today, user=user, role=role),
-                "factory": factory_activity(month_start, today,
+                                              status="approved", date__gte=month_start, date__lte=_end)),
+                "summary": month_summary(_mk),
+                **period_handovers(month_start, _end, user=user, role=role),
+                "factory": factory_activity(month_start, _end,
                                             user=user, role=role)}
     if "daily" in path:
         on = today
@@ -1307,6 +1377,22 @@ def report_figures(path, user, role, params=None):
     # Owner 2026-12-27: opens on today; week/month/custom options.
     # "all" stays available for older clients that ask for it.
     params = params or {}
+    if params.get("month"):
+        from .changes_20261230 import parse_month as _pm
+        _b = _pm(params["month"])
+        if _b:
+            summary = report_summary(_b[0], _b[1], user, role, params)
+            return {"period": f"month:{_b[2]}", "month": _b[2],
+                    "period_start": _b[0].isoformat(),
+                    "period_end": _b[1].isoformat(),
+                    "period_options": ["today", "week", "month",
+                                       "custom"],
+                    "stock": stock_balances(role, user),
+                    "money": money_summary(role, user),
+                    "aged_buckets": aged_handovers(role, user)["buckets"],
+                    **period_handovers(_b[0], _b[1], user=user,
+                                       role=role),
+                    **summary}
     period = str(params.get("period") or "today").lower()
     error = None
     if period in ("daily", "today", "day"):
@@ -1833,6 +1919,24 @@ def _report_extras(start, end, user, role):
         add_sale(s.date, s.material_type, s.qty_sold, s.gross_value,
                  ("team", s.sales_person_id),
                  getattr(person, "name", "") or "Unknown")
+    warehouse_rows = []
+    if not scope_own:
+        WP = _m("api_v1.WarehousePayment")
+        if WP is not None:
+            wqs = WP.objects.all()
+            if start:
+                wqs = wqs.filter(date__gte=start)
+            if end:
+                wqs = wqs.filter(date__lte=end)
+            warehouse_rows = list(wqs)
+            for w in warehouse_rows:
+                _packs = _dec(getattr(w, "sold_packs", None))
+                if not _packs and _dec(getattr(w, "unit_price", None)):
+                    _packs = _dec(w.amount) / _dec(w.unit_price)
+                add_sale(w.date, getattr(w, "material", "") or "unknown",
+                         _packs, w.amount,
+                         ("warehouse", getattr(w, "warehouse_name", "")),
+                         getattr(w, "warehouse_name", "") or "Warehouse")
 
     days = sorted(by_day)
     if start and end and (end - start).days <= 92:
@@ -2039,6 +2143,15 @@ def _report_extras(start, end, user, role):
                 "reported": _chan(reported, "total", "packs"),
                 "team": _chan(team, "gross_value", "qty_sold")},
             "direct": _chan(direct, "total_sale_value", "qty_sold"),
+            "warehouse": {
+                "packs": _s(sum((_dec(getattr(w, "sold_packs", None))
+                                 or (_dec(w.amount)
+                                     / _dec(w.unit_price)
+                                     if _dec(getattr(w, "unit_price", None))
+                                     else Decimal("0"))
+                                 for w in warehouse_rows), Decimal("0"))),
+                "amount": _s(sum((_dec(w.amount)
+                                  for w in warehouse_rows), Decimal("0")))},
             "team": _chan(team, "gross_value", "qty_sold"),
             "total": {"packs": _s(_sales_packs),
                       "amount": _s(_sales_total)}},
@@ -2065,7 +2178,7 @@ def _report_extras(start, end, user, role):
                 "wheat_amount": _s(sum(
                     (by_weekday[i]["wheat"][1] for i in range(7)),
                     Decimal("0"))),
-                "basis": "Reported + direct + team gross sales in the "
+                "basis": "Reported + direct + team + warehouse sales in the "
                          "selected period, grouped by weekday "
                          "(Monday-Sunday); same basis as the Sales card."},
             "share_by_material": share,
@@ -3037,6 +3150,70 @@ def _needs_action_rows_impl(user, role=None):
                     "milling-records", o, cache, o.officer_id, None,
                     o.material, o.bags, "bags")
                 rows.append(_enrich_row(row, "Review"))
+    # Warehouse returns waiting for Finished Goods.
+    if role == "finished_store":
+        WR = _m("api_v1.WarehouseReturn")
+        if WR is not None:
+            for o in WR.objects.filter(
+                    status__in=("pending", "partial")).order_by("-pk")[:500]:
+                if ("warehouse-returns", o.pk) in seen:
+                    continue
+                row = _handover_row(
+                    "warehouse-returns", o, cache, o.recorded_by_id,
+                    None, o.material,
+                    (o.packs or 0) - (o.accepted_packs or 0), "packs")
+                row["warehouse_name"] = o.warehouse_name
+                rows.append(_enrich_row(row, "Review"))
+                seen.add(("warehouse-returns", o.pk))
+    # Bran collections waiting for GM confirmation.
+    if role == "gm":
+        BC = _m("api_v1.BranCollection")
+        if BC is not None:
+            for o in BC.objects.filter(
+                    status__in=("pending_gm", "partial")).order_by("-pk")[:500]:
+                if ("bran-collections", o.pk) in seen:
+                    continue
+                row = _handover_row(
+                    "bran-collections", o, cache, o.recorded_by_id,
+                    user.pk, o.material,
+                    (o.bags or 0) - (o.confirmed_bags or 0), "bags")
+                rows.append(_enrich_row(row, "Review"))
+                seen.add(("bran-collections", o.pk))
+    # Reverse-acceptance requests waiting for MD.
+    if role == "md":
+        RR = _m("api_v1.ReverseAcceptanceRequest")
+        if RR is not None:
+            for o in RR.objects.filter(status="pending").order_by("-pk")[:500]:
+                if ("reverse-acceptance-requests", o.pk) in seen:
+                    continue
+                row = _handover_row(
+                    "reverse-acceptance-requests", o, cache,
+                    o.requested_by_id, user.pk, None, 0, "")
+                row["reason"] = o.reason
+                row["original_resource"] = o.resource
+                row["original_record_id"] = o.record_id
+                rows.append(_enrich_row(row, "Review"))
+                seen.add(("reverse-acceptance-requests", o.pk))
+    # Role counts: counter waits to count; MD waits to approve.
+    RC = _m("api_v1.RoleChangeRequest")
+    if RC is not None and role in ("gm", "md"):
+        for o in RC.objects.filter(status__in=(
+                "pending_count", "recount_requested",
+                "pending_md_review")).order_by("-pk")[:200]:
+            if ("role-changes", o.pk) in seen:
+                continue
+            _counter_is_md = o.role == "gm" or o.second_role == "gm"
+            _mine = (role == "md" and o.status == "pending_md_review") or (
+                o.status in ("pending_count", "recount_requested")
+                and ((role == "md") == _counter_is_md))
+            if not _mine:
+                continue
+            row = _handover_row(
+                "role-changes", o, cache, o.requested_by_id, user.pk,
+                None, 0, "")
+            row["role_change_role"] = o.role
+            rows.append(_enrich_row(row, "Review"))
+            seen.add(("role-changes", o.pk))
     for r in rows:
         r["needs_action"] = True
         r["decided"] = False

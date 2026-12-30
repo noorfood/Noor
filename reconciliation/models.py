@@ -6,8 +6,7 @@ from sales.models import SalesRecord
 class MoneyReceipt(models.Model):
     """Cash/transfer collected by sales manager from a sales person."""
     date = models.DateField()
-    sales_manager = models.ForeignKey(User, on_delete=models.PROTECT, related_name='money_receipts',
-                                      limit_choices_to={'role': 'sales_manager'})
+    sales_manager = models.ForeignKey(User, on_delete=models.PROTECT, related_name='money_receipts')
     sales_person = models.ForeignKey('sales.SalesPerson', on_delete=models.PROTECT, related_name='money_paid', null=True)
     cash_received = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     transfer_received = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -38,8 +37,7 @@ class ReconciliationFlag(models.Model):
     expected_amount = models.DecimalField(max_digits=14, decimal_places=2)
     actual_amount = models.DecimalField(max_digits=14, decimal_places=2)
     difference = models.DecimalField(max_digits=14, decimal_places=2)
-    flagged_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_flags',
-                                   limit_choices_to={'role': 'sales_manager'})
+    flagged_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_flags')
     notes = models.TextField(blank=True)
     resolved = models.BooleanField(default=False)
     resolved_notes = models.TextField(blank=True)

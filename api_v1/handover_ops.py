@@ -145,6 +145,11 @@ def validate_entry(remaining, qty, data, *, goods=True, field="quantity"):
              "expected": [str(remaining)], "requested": [str(qty)]})
     entry = entry_type_of(data)
     shortage = shortage_confirmed(data) if goods else False
+    if shortage and entry != "full":
+        raise E.ApiError(422, "validation_failed",
+                         "Shortage can only close a Full/Final entry.",
+                         {"entry_type": ["Choose Full/Final for a "
+                                         "shortage."]})
     if shortage and qty_d == remaining_d:
         raise E.ApiError(422, "validation_failed", "Check the fields.",
                          {"shortage_confirmed": [
@@ -371,7 +376,49 @@ def accept_goods(resource, pid, data, user, role):
 
 
 # ---------------------------------------------------- reverse-accept -----
-def reverse_acceptance(resource, pid, data, user, role):
+def _validate_reversible(resource, pid, user, role):
+    if resource == "money-handovers":
+        Handover = _model("commerce.MoneyHandover")
+        obj = Handover.objects.filter(pk=pid).first() \
+            if str(pid).isdigit() else None
+        if obj is None:
+            raise E.ApiError(404, "not_found", "Record not found.")
+        if obj.recipient_id != user.pk:
+            raise E.ApiError(403, "wrong_receiver",
+                             "Only the receiver can reverse this handover.")
+        if obj.status not in ("confirmed", "review"):
+            raise E.ApiError(409, "invalid_transition",
+                             f"This handover is {obj.status}; only an "
+                             "accepted handover can be reversed.",
+                             {"current_status": [obj.status]})
+        return obj
+    if resource not in GOODS:
+        raise E.ApiError(422, "validation_failed",
+                         "This record cannot be reversed here.",
+                         {"resource": ["Not reversible."]})
+    label, _s, _r, _x, _sender, receiver_attr, _done = GOODS[resource]
+    Model = _model(label)
+    obj = Model.objects.filter(pk=pid).first() \
+        if str(pid).isdigit() else None
+    if obj is None:
+        raise E.ApiError(404, "not_found", "Record not found.")
+    if receiver_attr and getattr(obj, receiver_attr) != user.pk:
+        raise E.ApiError(403, "wrong_receiver",
+                         "Only the receiver can reverse this handover.")
+    if resource == "warehouse-deliveries" and role != "gm":
+        raise E.ApiError(403, "forbidden_role",
+                         "Only the General Manager reverses warehouse "
+                         "deliveries.")
+    if obj.status not in ("accepted", "received", "partial",
+                          SHORTAGE_CLOSED_STATUS):
+        raise E.ApiError(409, "invalid_transition",
+                         f"This handover is {obj.status}; only an "
+                         "accepted handover can be reversed.",
+                         {"current_status": [obj.status]})
+    return obj
+
+
+def reverse_acceptance(resource, pid, data, user, role, md_approved=False):
     """Receiver reverses an acceptance and rejects: goods/money return
     to the sender (sender then confirm-return closes it). Reason
     required; refuses rather than going negative if used onward."""
@@ -380,6 +427,15 @@ def reverse_acceptance(resource, pid, data, user, role):
         raise E.ApiError(422, "reason_required",
                          "Write the reason for reversing.",
                          {"reason": ["Reason is required."]})
+    if not md_approved:
+        # Reverse acceptance is a request waiting for the MD: validate
+        # the receiver/status, create the request, move nothing.
+        obj = _validate_reversible(resource, pid, user, role)
+        from .contract_b import request_reverse
+        req, _created = request_reverse(resource, int(pid), reason, user)
+        obj._reverse_request = req
+        obj._reverse_waiting_md = True
+        return obj
     if resource == "money-handovers":
         return _reverse_money(pid, reason, user)
     if resource not in GOODS:
@@ -430,7 +486,7 @@ def reverse_acceptance(resource, pid, data, user, role):
         obj.save()
     sender = _user(getattr(obj, sender_attr, None))
     _notify("handover_returned", actor=user, sender=sender, receiver=sender,
-            extra_users=(sender,) if sender else (), extra_roles=("md",),
+            extra_users=(sender,) if sender else (),
             reference=f"api:{resource}:{obj.pk}",
             dedupe_suffix="reverse_acceptance",
             payload={"resource": resource, "record_id": obj.pk,
@@ -480,7 +536,7 @@ def _reverse_money(pid, reason, user):
                                 "decided_at", "edit_history", "version"])
     sender = _user(obj.sender_id)
     _notify("handover_returned", actor=user, sender=sender, receiver=sender,
-            extra_users=(sender,) if sender else (), extra_roles=("md",),
+            extra_users=(sender,) if sender else (),
             reference=f"api:money-handovers:{obj.pk}",
             dedupe_suffix="reverse_acceptance",
             payload={"resource": "money-handovers", "record_id": obj.pk,
@@ -719,6 +775,9 @@ SHORTAGE_RESOURCES = {
     "warehouse-deliveries": "finished_store.WarehouseDelivery",
     "bran-collections": "api_v1.BranCollection",
     "bran/collections": "api_v1.BranCollection",
+    "team-results": "sales.SalesResult",
+    "team-sales": "sales.SalesResult",
+    "sales-results": "sales.SalesResult",
 }
 
 
@@ -765,6 +824,8 @@ def _reopened_status(resource, obj):
         return "in_progress"
     if resource == "bran-collections":
         return "partial" if (obj.confirmed_bags or 0) > 0 else "pending_gm"
+    if resource in ("team-results", "team-sales", "sales-results"):
+        return "recorded"
     received = int(getattr(obj, "received_packs", 0)
                    or getattr(obj, "received_bags", 0)
                    or getattr(obj, "received_quantity", 0) or 0)

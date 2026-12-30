@@ -264,19 +264,23 @@ class UnreadAttentionTests(TestCase):
         self.assertEqual(r.json()["data"], [])
         self.assertEqual(r.json()["unread_count"], 0)
 
-    def test_expense_create_notifies_md_not_gm_sender(self):
-        gm_token = self.login(self.gm).json()["data"]["access"]
+    def test_md_expense_notifies_gm_not_md_sender(self):
+        # Sarah 2026-12-30: only MD records expenses; GM is told for
+        # history, MD is not notified about his own record and no
+        # approval-needed notification is raised.
+        md_token = self.login(self.md).json()["data"]["access"]
         r = self.client.post("/api/v1/expenses/", data=json.dumps(
             {"amount": "60000", "description": "Fictional expense",
              "date": timezone.localdate().isoformat(),
              "receipt_attachment_id": "att-1"}),
-            content_type="application/json", **self.hdr(gm_token))
+            content_type="application/json", **self.hdr(md_token))
         self.assertIn(r.status_code, (200, 201), r.content)
         self.assertTrue(Notification.objects.filter(
-            user_id=self.md.pk, kind="expense_approval_needed").exists())
+            user_id=self.gm.pk, kind="expense_recorded").exists())
         self.assertFalse(Notification.objects.filter(
-            user_id=self.gm.pk, kind="expense_approval_needed").exists())
-
+            kind="expense_approval_needed").exists())
+        self.assertFalse(Notification.objects.filter(
+            user_id=self.md.pk, kind="expense_recorded").exists())
 
 class CatchUpPushTests(TestCase):
     def setUp(self):

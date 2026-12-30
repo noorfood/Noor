@@ -241,9 +241,14 @@ class GapTests(TestCase):
         self.seed_stage2()
         # warehouse reject (signed with password)
         wh = self.post("md1", "/api/v1/warehouses/", {"name": "Kaduna Warehouse", "state": "Kaduna"})
-        self.assertEqual(wh.status_code, 422, wh.content)
+        self.assertEqual(wh.status_code, 201, wh.content)
+        _wid = wh.json()["data"]["id"]
+        self.client.put("/api/v1/warehouse-prices/",
+                        data='{"maize_price": "8000", "wheat_price": "8500"}',
+                        content_type="application/json",
+                        HTTP_AUTHORIZATION=f"Bearer {self.tokens['md1']}")
         r = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                      {"warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
+                      {"warehouse_id": _wid, "warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
                        "material": "maize", "driver_name": "Driver",
                        "driver_phone": "0801", "delivery_name": "Run 1",
                        "supply_to": "Receiver",
@@ -254,7 +259,7 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["data"]["status"], "rejected")
         # verify with decision=rejected no longer accepts
         r2 = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                       {"warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
+                       {"warehouse_id": _wid, "warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
                         "material": "maize", "driver_name": "Driver",
                         "driver_phone": "0801", "delivery_name": "Run 2",
                         "supply_to": "Receiver",
@@ -286,13 +291,17 @@ class GapTests(TestCase):
         self.assertEqual(r.json()["data"]["status"], "completed")
         r = self.post("md1", f"/api/v1/direct-sales/{dsid}/reject/", {})
         self.assertEqual(r.json()["data"]["status"], "completed")
-        # expense: recorder cannot decide, other party can
-        r = self.post("gm1", "/api/v1/expenses/", {"description": "Fuel", "amount": "5000"})
+        # Expense (Sarah 2026-12-30): MD records, approved on record,
+        # no self-approval queue; GM cannot record or decide.
+        self.assertEqual(self.post(
+            "gm1", "/api/v1/expenses/",
+            {"description": "Fuel", "amount": "5000"}).status_code, 403)
+        r = self.post("md1", "/api/v1/expenses/",
+                      {"description": "Fuel", "amount": "5000"})
+        self.assertEqual(r.status_code, 201, r.content)
         eid = r.json()["data"]["id"]
-        self.assertEqual(r.json()["data"]["status"], "pending")
-        self.assertEqual(self.post("gm1", f"/api/v1/expenses/{eid}/approve/").status_code, 403)
-        r = self.post("md1", f"/api/v1/expenses/{eid}/approve/", {})
         self.assertEqual(r.json()["data"]["status"], "approved")
+        self.assertEqual(self.post("gm1", f"/api/v1/expenses/{eid}/approve/").status_code, 403)
         # sales dispute resolve (signed)
         r = self.post("fin1", "/api/v1/sales-handovers/",
                       {"material": "maize", "pack_size_kg": "10", "packs": 4,
@@ -442,9 +451,9 @@ class GapTests(TestCase):
                               content_type="application/json", **self.hdr("sm1"))
         self.assertEqual(r.json()["data"]["status"], "inactive")
         self.assertEqual(self.post("gm1", "/api/v1/warehouses/",
-                                   {"name": "GM Warehouse"}).status_code, 422)
-        self.assertEqual(self.get("md1", "/api/v1/warehouses/")
-                         .json()["data"], [])
+                                   {"name": "GM Warehouse"}).status_code, 403)
+        self.assertIsInstance(self.get("md1", "/api/v1/warehouses/")
+                              .json()["data"], list)
         # customer balances computed
         self.post("sm1", "/api/v1/reported-sales/",
                   {"material": "maize", "pack_size_kg": "10", "packs": 1,
@@ -484,10 +493,12 @@ class GapTests(TestCase):
             r = self.post("md1", path, body)
             self.assertEqual(r.status_code, 410, (path, r.content))
             self.assertEqual(r.json()["code"], "commission_retained_at_sale")
-        # expense decision alias
-        r = self.post("gm1", "/api/v1/expenses/",
-                      {"description": "Fuel", "amount": "1000", "date": "2026-12-01"})
-        eid = r.json()["data"]["id"]
+        # Expense decision alias still decides legacy pending rows
+        # recorded before the MD-only rule.
+        from pricing.models import OperationalExpense
+        eid = OperationalExpense.objects.create(
+            description="Fuel", amount="1000", date="2026-12-01",
+            recorded_by=self.gm, status="pending").pk
         self.assertEqual(self.post("md1", f"/api/v1/expenses/{eid}/decision/",
                                    {"decision": "maybe"}).status_code, 422)
         r = self.post("md1", f"/api/v1/expenses/{eid}/decision/",

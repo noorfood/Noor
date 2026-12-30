@@ -1,0 +1,907 @@
+"""Sarah changes 2026-12-30: warehouse owed/payments, MD costs +
+financial performance, monthly records, act-as attribution helpers.
+
+Server is authoritative. Figures here are computed from records only;
+unknown (unpriced) is None, never an invented zero.
+"""
+import calendar
+import re
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+
+from django.apps import apps
+from django.db.models import Sum
+from django.utils import timezone
+
+D0 = Decimal("0")
+
+
+def _m(label):
+    try:
+        return apps.get_model(label)
+    except Exception:
+        return None
+
+
+def dec(value, default=None):
+    try:
+        if value is None or value == "":
+            return default
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return default
+
+
+def s(value):
+    """Decimal -> string, None stays None (unknown, not zero)."""
+    if value is None:
+        return None
+    return format(Decimal(value).normalize(), "f") \
+        if Decimal(value) == Decimal(value).to_integral_value() \
+        else str(Decimal(value).quantize(Decimal("0.01")))
+
+
+def money_s(value):
+    if value is None:
+        return None
+    return str(Decimal(value).quantize(Decimal("0.01")))
+
+
+# ------------------------------------------------------------------ month
+_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def parse_month(raw):
+    """'YYYY-MM' -> (start_date, end_date, 'YYYY-MM') or None."""
+    if not raw:
+        return None
+    m = _MONTH_RE.match(str(raw).strip())
+    if not m:
+        return None
+    year, month = int(m.group(1)), int(m.group(2))
+    if not (1 <= month <= 12 and 2000 <= year <= 2100):
+        return None
+    start = date(year, month, 1)
+    end = date(year, month, calendar.monthrange(year, month)[1])
+    return start, end, f"{year:04d}-{month:02d}"
+
+
+def current_month(today=None):
+    today = today or timezone.localdate()
+    return f"{today.year:04d}-{today.month:02d}"
+
+
+def month_of(d):
+    if d is None:
+        return None
+    if hasattr(d, "date"):
+        d = d.date()
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def shift_month(month, delta):
+    start, _end, _key = parse_month(month)
+    y = start.year + (start.month - 1 + delta) // 12
+    mo = (start.month - 1 + delta) % 12 + 1
+    return f"{y:04d}-{mo:02d}"
+
+
+def month_options(today=None, back=24):
+    """Selectable months: current + past months with any summary or
+    simply the last `back` months (past months remain available)."""
+    cur = current_month(today)
+    return [shift_month(cur, -i) for i in range(back + 1)]
+
+
+# -------------------------------------------------------------- warehouse
+def warehouse_key(name):
+    return re.sub(r"\s+", " ", str(name or "").strip().lower())
+
+
+def warehouse_price(material, on=None):
+    """Current MD warehouse price per 10kg pack, or None if unset.
+    Never falls back to the Sales Manager/company price."""
+    PriceConfig = _m("pricing.PriceConfig")
+    if PriceConfig is None:
+        return None
+    return PriceConfig.get_active_price(
+        "warehouse", material, "10kg", on or timezone.localdate())
+
+
+def warehouse_prices(on=None):
+    out = {}
+    for mat in ("maize", "wheat"):
+        price = warehouse_price(mat, on)
+        out[mat] = {"material": mat, "price_per_10kg_pack": money_s(price),
+                    "price_set": price is not None}
+    return out
+
+
+def snapshot_delivery_price(delivery):
+    """Freeze the warehouse price on a delivery when goods go out.
+    Called at creation; later price changes never touch it."""
+    if getattr(delivery, "unit_price", None) is not None:
+        return delivery.unit_price
+    price = warehouse_price(delivery.material_type,
+                            getattr(delivery, "date", None))
+    delivery.unit_price = price
+    delivery.price_set_at = timezone.now() if price is not None else None
+    return price
+
+
+def _delivery_owed(delivery):
+    """(packs_received, amount_owed or None if unpriced)."""
+    received = int(getattr(delivery, "received_quantity", 0) or 0)
+    if delivery.status in ("accepted", "partial",
+                           "closed_with_shortage",
+                           "shortage_waiting_md") and received == 0 \
+            and delivery.status == "accepted":
+        received = int(delivery.quantity or 0)
+    price = getattr(delivery, "unit_price", None)
+    if price is None:
+        return received, None
+    # Snapshot is per 10kg pack; scale for a 1kg delivery.
+    size = dec(str(delivery.product_size).replace("kg", ""), Decimal("10"))
+    per_pack = Decimal(price) * (size / Decimal("10"))
+    return received, (per_pack * received).quantize(Decimal("0.01"))
+
+
+def warehouse_accounts(month=None):
+    """One account per warehouse (typed name): goods given out,
+    amount owed at snapshot prices, paid, outstanding. Optional
+    month scopes deliveries/payments to that month; outstanding is
+    always all-time unless month given (then month activity plus
+    opening outstanding carried from before the month)."""
+    Delivery = _m("finished_store.WarehouseDelivery")
+    Payment = _m("api_v1.WarehousePayment")
+    accounts = {}
+    if Delivery is None:
+        return []
+    bounds = parse_month(month) if month else None
+
+    def acct(name, state=""):
+        key = warehouse_key(name)
+        if key not in accounts:
+            accounts[key] = {
+                "warehouse_name": name, "warehouse_key": key,
+                "state": state or "",
+                "packs_sent": 0, "packs_received": 0,
+                "packs_pending": 0,
+                "by_material": {m: {"packs_sent": 0, "packs_received": 0,
+                                    "amount_owed": D0, "unpriced_packs": 0}
+                                for m in ("maize", "wheat")},
+                "_owed": D0, "_paid": D0, "_opening_owed": D0,
+                "unpriced_packs": 0, "deliveries": 0,
+                "last_delivery_date": None,
+            }
+        if state and not accounts[key]["state"]:
+            accounts[key]["state"] = state
+        return accounts[key]
+
+    for d in Delivery.objects.all().order_by("date", "id"):
+        name = d.display_warehouse_name or "Warehouse"
+        a = acct(name, getattr(d, "state", ""))
+        received, owed = _delivery_owed(d)
+        in_month = True
+        before = False
+        if bounds:
+            in_month = bounds[0] <= d.date <= bounds[1]
+            before = d.date < bounds[0]
+        if before:
+            if owed is not None:
+                a["_opening_owed"] += owed
+            continue
+        if not in_month:
+            continue
+        a["deliveries"] += 1
+        a["packs_sent"] += int(d.quantity or 0)
+        a["packs_received"] += received
+        if d.status in ("pending", "partial"):
+            a["packs_pending"] += max(
+                0, int(d.quantity or 0) - received)
+        mat = d.material_type if d.material_type in ("maize", "wheat") \
+            else "maize"
+        bm = a["by_material"][mat]
+        bm["packs_sent"] += int(d.quantity or 0)
+        bm["packs_received"] += received
+        if owed is None:
+            if received:
+                a["unpriced_packs"] += received
+                bm["unpriced_packs"] += received
+        else:
+            a["_owed"] += owed
+            bm["amount_owed"] += owed
+        if a["last_delivery_date"] is None or \
+                d.date.isoformat() > a["last_delivery_date"]:
+            a["last_delivery_date"] = d.date.isoformat()
+
+    if Payment is not None:
+        for p in Payment.objects.all().order_by("date", "id"):
+            a = acct(p.warehouse_name)
+            if bounds:
+                if p.date < bounds[0]:
+                    a["_opening_owed"] -= p.amount
+                    continue
+                if p.date > bounds[1]:
+                    continue
+            a["_paid"] += p.amount
+
+    out = []
+    for a in accounts.values():
+        owed_total = a["_opening_owed"] + a["_owed"]
+        outstanding = owed_total - a["_paid"]
+        if outstanding < 0:
+            outstanding = D0  # payments are capped; legacy safety
+        row = {k: v for k, v in a.items() if not k.startswith("_")}
+        row["by_material"] = {
+            m: {**v, "amount_owed": money_s(v["amount_owed"])}
+            for m, v in a["by_material"].items()}
+        row.update({
+            "amount_owed": money_s(a["_owed"]),
+            "opening_outstanding": money_s(max(a["_opening_owed"], D0)),
+            "amount_paid": money_s(a["_paid"]),
+            "outstanding": money_s(outstanding),
+            "fully_paid": outstanding == 0 and a["unpriced_packs"] == 0,
+            "price_unknown": a["unpriced_packs"] > 0,
+        })
+        out.append(row)
+    out.sort(key=lambda r: (-(dec(r["outstanding"], D0)),
+                            r["warehouse_name"].lower()))
+    return out
+
+
+def warehouse_account(name, month=None):
+    key = warehouse_key(name)
+    for row in warehouse_accounts(month=month):
+        if row["warehouse_key"] == key:
+            return row
+    return None
+
+
+# ------------------------------------------------------------------ costs
+def cost_rates(on=None):
+    """MD cost rates in force. No staff cost exists. Cleaner is ONE
+    rate per raw bag (not maize/wheat). Raw material cost per bag is
+    maize/wheat separate. Empty sack cost is per pack sold."""
+    on = on or timezone.localdate()
+    Packaging = _m("pricing.PackagingCostConfig")
+    pack = Packaging.get_active_config(on) if Packaging else None
+    from .contract_b import current_labour_rate
+    labour, cleaner = current_labour_rate(on)
+    raw = {m: money_s(_raw_cost_per_bag(m, on)) for m in ("maize", "wheat")}
+    sack = money_s(pack.cost_per_sack) if pack else None
+    return {
+        "packaging_cost_per_pack": sack,
+        "empty_sack_cost_per_pack": sack,
+        "empty_sack_cost": sack,
+        "cost_per_sack": sack,
+        "nylon_cost_per_piece": money_s(pack.nylon_cost_per_piece) if pack else None,
+        "cleaner_per_bag": money_s(cleaner),
+        "cleaner_cost_per_bag": money_s(cleaner),
+        "cleaning_cost_per_bag": money_s(cleaner),
+        "labour_cost_per_bag": money_s(labour),
+        "labour_per_bag": money_s(labour),
+        "raw_material_cost_per_bag": raw,
+        "raw_cost_per_bag": raw,
+        "effective_on": on.isoformat(),
+    }
+
+
+_COST_CATEGORY_WORDS = ("labour", "labor", "cleaning", "cleaner",
+                        "staff cost", "staff wages", "salaries", "salary",
+                        "packaging", "nylon", "sacks", "empty sack")
+
+
+def _is_cost_category(expense):
+    text = f"{expense.category} {expense.description}".lower()
+    return any(w in text for w in _COST_CATEGORY_WORDS)
+
+
+PACKS_PER_BAG = Decimal("8.3")  # 1 raw bag = 83kg flour = 8.3 x 10kg
+
+
+def _raw_cost_per_bag(material, as_of):
+    """MD raw cost per bag for material as of a date: Control cost
+    first, else weighted average of priced receipts. None if unset."""
+    Config = _m("api_v1.RawMaterialCost")
+    if Config is not None:
+        row = Config.objects.filter(
+            material=material, effective_from__lte=as_of).first()
+        if row is not None:
+            return row.cost_per_bag
+    Raw = _m("procurement.RawMaterialReceipt")
+    if Raw is None:
+        return None
+    qs = Raw.objects.filter(material_type=material, date__lte=as_of,
+                            cost_per_bag__isnull=False)
+    agg = qs.aggregate(cost=Sum("total_cost"), bags=Sum("num_bags"))
+    if agg["bags"] and agg["cost"] is not None:
+        return (agg["cost"] / agg["bags"]).quantize(Decimal("0.01"))
+    row = qs.order_by("-date", "-id").first()
+    return row.cost_per_bag if row else None
+
+
+def _bonus_for_period(start, end, gross_sales_revenue):
+    """Target bonus: none | percentage of gross sales revenue in the
+    target period | fixed. Paid rewards are not counted twice."""
+    Target = _m("pricing.SalesTarget")
+    if Target is None:
+        return D0, []
+    total = D0
+    refs = []
+    for t in Target.objects.all():
+        t_start, t_end = t.period_bounds()
+        if t_end < start or t_start > end:
+            continue
+        kind = getattr(t, "bonus_kind", "none") or "none"
+        if kind == "none" and not (t.reward_amount or D0):
+            continue
+        # Hit check uses real packs sold (own + team) in its period.
+        try:
+            hit = bool(t.target_qty) and t.actual_qty >= t.target_qty
+        except Exception:
+            hit = False
+        if t.target_amount:
+            # Amount target: gross revenue in target period.
+            rev = _gross_sales_revenue(t_start, t_end,
+                                       t.sales_manager_id)
+            hit = hit or rev >= t.target_amount
+        paid_in_period = (
+            t.reward_status == "paid" and t.reward_paid_at
+            and start <= t.reward_paid_at.date() <= end)
+        if paid_in_period:
+            total += Decimal(t.reward_amount or D0)
+            refs.append(t.pk)
+            continue
+        if not hit:
+            continue
+        if kind == "percentage" and t.bonus_percent:
+            rev = _gross_sales_revenue(t_start, t_end, t.sales_manager_id)
+            total += (rev * Decimal(t.bonus_percent) / Decimal("100")
+                      ).quantize(Decimal("0.01"))
+            refs.append(t.pk)
+        elif kind == "fixed" and t.reward_amount:
+            total += Decimal(t.reward_amount)
+            refs.append(t.pk)
+        elif kind == "none" and t.reward_amount:
+            total += Decimal(t.reward_amount)  # legacy fixed bonus
+            refs.append(t.pk)
+    return total, refs
+
+
+def _gross_sales_revenue(start, end, sm_id=None):
+    Reported = _m("commerce.ReportedSale")
+    Team = _m("sales.SalesResult")
+    total = D0
+    if Reported is not None:
+        qs = Reported.objects.filter(date__gte=start, date__lte=end)
+        if sm_id:
+            qs = qs.filter(recorded_by_id=sm_id)
+        total += qs.aggregate(t=Sum("total"))["t"] or D0
+    if Team is not None:
+        qs = Team.objects.filter(date__gte=start, date__lte=end,
+                                 is_corrected=False)
+        if sm_id:
+            qs = qs.filter(recorded_by_id=sm_id)
+        total += qs.aggregate(t=Sum("gross_value"))["t"] or D0
+    return total
+
+
+def _fp_period(start, end, key):
+    """Financial Performance (contract 2026-12-30b).
+
+    Revenue: direct + Sales Manager/team packs sold, warehouse money
+    actually recorded on results (packs sold = money / price), bran
+    money actually received. Goods sent out are not sales.
+    Production cost: packs sold / 8.3 bags per material x raw,
+    labour and single cleaner rates effective on each sale date
+    (snapshot, never repriced), plus empty sack cost x packs sold.
+    No staff cost. Expenses card includes commission + bonus +
+    MD expenses, never twice."""
+    Reported = _m("commerce.ReportedSale")
+    Team = _m("sales.SalesResult")
+    Direct = _m("sales.DirectSalePayment")
+    BranSale = _m("production.BrandSale")
+    Expense = _m("pricing.OperationalExpense")
+    Payment = _m("api_v1.WarehousePayment")
+    Packaging = _m("pricing.PackagingCostConfig")
+    from .contract_b import current_labour_rate
+
+    def rows(model, **flt):
+        if model is None:
+            return []
+        return list(model.objects.filter(
+            date__gte=start, date__lte=end, **flt).order_by("date", "id"))
+
+    direct_rows = rows(Direct)
+    reported_rows = rows(Reported)
+    team_rows = rows(Team, is_corrected=False)
+    wh_rows = rows(Payment)
+    bran_rows = rows(BranSale)
+
+    # Sale events per material: (date, packs) for snapshot costing.
+    events = {m: [] for m in ("maize", "wheat")}
+    by_material = {}
+    revenue_total = D0
+    production_total = D0
+    production_known = True
+    commission_total = D0
+    missing = []
+    collected_by = {"direct": D0, "sales_managers": D0,
+                    "warehouse": D0, "bran": D0}
+    owed_by = {"direct": D0, "sales_managers": D0,
+               "warehouse": D0, "bran": D0}
+
+    for mat in ("maize", "wheat"):
+        d_rows = [r for r in direct_rows if r.material_type == mat]
+        r_rows = [r for r in reported_rows if r.material == mat]
+        t_rows = [r for r in team_rows if r.material_type == mat]
+        w_rows = [r for r in wh_rows if (r.material or "") == mat]
+        direct_packs = sum((Decimal(r.qty_sold or 0) for r in d_rows), D0)
+        direct_rev = sum((Decimal(r.total_sale_value or 0) for r in d_rows), D0)
+        sm_packs = sum((Decimal(r.packs or 0) for r in r_rows), D0) + \
+            sum((Decimal(r.qty_sold or 0) for r in t_rows), D0)
+        sm_rev = sum((Decimal(r.total or 0) for r in r_rows), D0) + \
+            sum((Decimal(r.gross_value or 0) for r in t_rows), D0)
+        commission_total += sum(
+            (Decimal(r.commission_amount or 0) for r in r_rows), D0) + sum(
+            (Decimal(r.commission_amount or 0) for r in t_rows), D0)
+        wh_rev = sum((Decimal(r.amount or 0) for r in w_rows), D0)
+        wh_packs = D0
+        for r in w_rows:
+            if r.sold_packs is not None:
+                wh_packs += Decimal(r.sold_packs)
+            elif r.unit_price:
+                wh_packs += Decimal(r.amount or 0) / Decimal(r.unit_price)
+        packs_sold = direct_packs + sm_packs + wh_packs
+        revenue = direct_rev + sm_rev + wh_rev
+        revenue_total += revenue
+        for r in d_rows:
+            events[mat].append((r.date, Decimal(r.qty_sold or 0)))
+            collected_by["direct"] += Decimal(
+                r.amount_received_cash or 0) + Decimal(
+                r.amount_received_transfer or 0)
+            owed_by["direct"] += max(D0, Decimal(r.total_sale_value or 0)
+                                     - Decimal(r.amount_received_cash or 0)
+                                     - Decimal(r.amount_received_transfer or 0))
+        for r in r_rows:
+            events[mat].append((r.date, Decimal(r.packs or 0)))
+            collected_by["sales_managers"] += Decimal(r.amount_paid or 0)
+            owed_by["sales_managers"] += max(
+                D0, Decimal(r.expected_company_amount or 0)
+                - Decimal(r.amount_paid or 0))
+        for r in t_rows:
+            events[mat].append((r.date, Decimal(r.qty_sold or 0)))
+            collected_by["sales_managers"] += Decimal(r.amount_returned or 0)
+            owed_by["sales_managers"] += max(
+                D0, Decimal(r.net_due_to_company or 0)
+                - Decimal(r.amount_returned or 0))
+        for r in w_rows:
+            packs = Decimal(r.sold_packs) if r.sold_packs is not None else (
+                Decimal(r.amount or 0) / Decimal(r.unit_price)
+                if r.unit_price else D0)
+            events[mat].append((r.date, packs))
+            collected_by["warehouse"] += Decimal(r.amount or 0)
+        # Snapshot costing per sale date.
+        parts = {"raw_material": D0, "labour": D0, "cleaner": D0,
+                 "cleaning": D0, "empty_sacks": D0, "packaging": D0}
+        known = True
+        if packs_sold > 0:
+            for on, packs in events[mat]:
+                if packs <= 0:
+                    continue
+                bags = packs / PACKS_PER_BAG
+                raw_rate = _raw_cost_per_bag(mat, on)
+                labour_rate, cleaner_rate = current_labour_rate(on)
+                pack_cfg = Packaging.get_active_config(on) if Packaging else None
+                sack_rate = pack_cfg.cost_per_sack if pack_cfg else None
+                for label, rate_value in (
+                        (f"raw material cost per bag ({mat})", raw_rate),
+                        ("labour cost per bag", labour_rate),
+                        ("cleaner cost per bag", cleaner_rate),
+                        ("empty sack cost per pack", sack_rate)):
+                    if rate_value is None:
+                        missing.append(label)
+                        known = False
+                if raw_rate is not None:
+                    parts["raw_material"] += bags * raw_rate
+                if labour_rate is not None:
+                    parts["labour"] += bags * labour_rate
+                if cleaner_rate is not None:
+                    parts["cleaner"] += bags * cleaner_rate
+                    parts["cleaning"] += bags * cleaner_rate
+                if sack_rate is not None:
+                    parts["empty_sacks"] += packs * sack_rate
+                    parts["packaging"] += packs * sack_rate
+        bags_equiv = packs_sold / PACKS_PER_BAG if packs_sold else D0
+        if packs_sold > 0 and not known:
+            mat_production = None
+            production_known = False
+        else:
+            mat_production = (parts["raw_material"] + parts["labour"]
+                              + parts["cleaner"] + parts["empty_sacks"]
+                              ).quantize(Decimal("0.01"))
+            production_total += mat_production
+        rates_now = cost_rates(end)
+        by_material[mat] = {
+            "packs_sold": {
+                "direct": s(direct_packs),
+                "sales_managers": s(sm_packs),
+                "warehouse": s(wh_packs),
+                "total": s(packs_sold),
+            },
+            "revenue": {
+                "direct": money_s(direct_rev),
+                "sales_managers": money_s(sm_rev),
+                "warehouse": money_s(wh_rev),
+                "total": money_s(revenue),
+            },
+            "raw_bags_equivalent": str(
+                bags_equiv.quantize(Decimal("0.0001"))),
+            "bags_used": str(bags_equiv.quantize(Decimal("0.0001"))),
+            "sacks_used": s(packs_sold),
+            "packaging_sacks_used": s(packs_sold),
+            "production_costs": {
+                k: money_s(v.quantize(Decimal("0.01"))
+                           if packs_sold == 0 or known else None)
+                for k, v in parts.items()},
+            "production_cost_total": money_s(mat_production),
+            "rates": {
+                "raw_material_per_bag": rates_now["raw_material_cost_per_bag"][mat],
+                "labour_per_bag": rates_now["labour_per_bag"],
+                "cleaner_per_bag": rates_now["cleaner_per_bag"],
+                "cleaning_per_bag": rates_now["cleaner_per_bag"],
+                "empty_sack_per_pack": rates_now["empty_sack_cost_per_pack"],
+                "packaging_per_pack": rates_now["empty_sack_cost_per_pack"],
+            },
+            "records": {
+                "direct_sales": [r.pk for r in d_rows],
+                "reported_sales": [r.pk for r in r_rows],
+                "team_sales": [r.pk for r in t_rows],
+                "warehouse_results": [r.pk for r in w_rows],
+            },
+        }
+    # Legacy warehouse payments with no material: revenue + collected
+    # count in totals, never double-counted in a material.
+    legacy_wh = [r for r in wh_rows if (r.material or "") not in ("maize", "wheat")]
+    legacy_wh_rev = sum((Decimal(r.amount or 0) for r in legacy_wh), D0)
+    revenue_total += legacy_wh_rev
+    collected_by["warehouse"] += legacy_wh_rev
+    # Warehouse still owed (all-time account) allocated as owed.
+    try:
+        from .contract_b import warehouse_account_rows
+        owed_by["warehouse"] = sum(
+            (dec(a["owe"], D0) for a in warehouse_account_rows()), D0)
+    except Exception:
+        pass
+    bran_received = sum(
+        (Decimal(r.amount_cash or 0) + Decimal(r.amount_transfer or 0)
+         for r in bran_rows), D0)
+    bran_total = sum((Decimal(r.total_amount or 0) for r in bran_rows), D0)
+    revenue_total += bran_received
+    collected_by["bran"] += bran_received
+    owed_by["bran"] += max(D0, bran_total - bran_received)
+    gross_sales_revenue = revenue_total - bran_received
+    bonus_total, bonus_refs = _bonus_for_period(
+        start, end, gross_sales_revenue)
+    expenses_total = D0
+    expenses_excluded = D0
+    expense_refs = []
+    if Expense is not None:
+        for e in Expense.objects.filter(
+                date__gte=start, date__lte=end, status="approved"):
+            if _is_cost_category(e):
+                expenses_excluded += e.amount
+            else:
+                expenses_total += e.amount
+                expense_refs.append(e.pk)
+    expenses_card = commission_total + bonus_total + expenses_total
+    production_costs = production_total if production_known else None
+    gross = revenue_total - production_costs \
+        if production_costs is not None else None
+    net = gross - expenses_card if gross is not None else None
+    collected = sum(collected_by.values(), D0)
+    still_owed = sum(owed_by.values(), D0)
+    missing = sorted(set(missing))
+    net_label = ("Break-even" if net is not None and net == 0
+                 else "Net Loss" if net is not None and net < 0
+                 else "Net Profit")
+    return {
+        "month": key,
+        "period_start": start.isoformat(), "period_end": end.isoformat(),
+        "cards": {
+            "total_revenue": money_s(revenue_total),
+            "production_costs": money_s(production_costs),
+            "expenses": money_s(expenses_card),
+            "other_expenses": money_s(expenses_card),
+            "net_profit": money_s(net),
+            "net_label": net_label,
+        },
+        "revenue": {
+            "direct": money_s(sum(
+                (dec(by_material[m]["revenue"]["direct"], D0)
+                 for m in by_material), D0)),
+            "sales_managers": money_s(sum(
+                (dec(by_material[m]["revenue"]["sales_managers"], D0)
+                 for m in by_material), D0)),
+            "warehouse": money_s(sum(
+                (dec(by_material[m]["revenue"]["warehouse"], D0)
+                 for m in by_material), D0) + legacy_wh_rev),
+            "bran": money_s(bran_received),
+            "total": money_s(revenue_total),
+        },
+        "by_material": by_material,
+        "bran_revenue": money_s(bran_received),
+        "gross_profit": money_s(gross),
+        "commission": money_s(commission_total),
+        "bonus": money_s(bonus_total),
+        "expenses": money_s(expenses_total),
+        "expenses_card": money_s(expenses_card),
+        "expenses_excluded_as_cost_rates": money_s(expenses_excluded),
+        "other_expenses": money_s(expenses_card),
+        "production_costs": money_s(production_costs),
+        "net_profit": money_s(net),
+        "net_label": net_label,
+        "money_collected": money_s(collected),
+        "money_still_owed": money_s(still_owed),
+        "collected_by_source": {k: money_s(v) for k, v in collected_by.items()},
+        "owed_by_source": {k: money_s(v) for k, v in owed_by.items()},
+        "rates": cost_rates(end),
+        "missing_rates": missing,
+        "missing_cost_prompt": (
+            "Set the missing cost in Control > Costs: "
+            + ", ".join(missing) if missing else None),
+        "records": {
+            "direct_sales": [r.pk for r in direct_rows],
+            "reported_sales": [r.pk for r in reported_rows],
+            "team_sales": [r.pk for r in team_rows],
+            "warehouse_results": [r.pk for r in wh_rows],
+            "bran_sales": [r.pk for r in bran_rows],
+            "expenses": expense_refs,
+            "bonus_targets": bonus_refs,
+        },
+        "basis": ("1 raw bag = 83 kg flour = 8.3 packs of 10 kg. "
+                  "Bags used = packs sold / 8.3 per material. "
+                  "Warehouse revenue is money recorded on results; "
+                  "packs sold = money / price. Bran revenue is money "
+                  "received. No staff cost. Goods sent out are not "
+                  "sales."),
+    }
+
+def financial_performance(month=None):
+    """MD Financial Performance (item 9): month=current|last|all|
+    YYYY-MM (default current). Closed months return their stored
+    snapshot so later cost changes never alter past months."""
+    today = timezone.localdate()
+    raw = str(month or "current").lower()
+    if raw == "all":
+        # Each month with recorded sales + grand total.
+        months = set()
+        for label in ("commerce.ReportedSale", "sales.DirectSalePayment",
+                      "sales.SalesResult", "production.BrandSale",
+                      "api_v1.WarehousePayment",
+                      "finished_store.WarehouseDelivery",
+                      "pricing.OperationalExpense",
+                      "bag_stock.MillingRecord"):
+            model = _m(label)
+            if model is None:
+                continue
+            for d in model.objects.values_list("date", flat=True):
+                months.add(month_of(d))
+        rows = []
+        for key in sorted(months)[-60:]:
+            start, end, _k = parse_month(key)
+            rows.append(_fp_period(start, end, key))
+        def _sum_rows(field):
+            vals = [dec(r["cards"][field]) for r in rows]
+            if any(v is None for v in vals):
+                return None
+            return money_s(sum(vals, D0))
+        return {
+            "month": "all", "period": "all",
+            "months": rows,
+            "cards": {
+                "total_revenue": _sum_rows("total_revenue"),
+                "production_costs": _sum_rows("production_costs"),
+                "expenses": _sum_rows("other_expenses"),
+                "other_expenses": _sum_rows("other_expenses"),
+                "net_profit": _sum_rows("net_profit"),
+                "net_label": ("Break-even" if dec(_sum_rows("net_profit")) == 0
+                    else "Net Loss" if (
+                    dec(_sum_rows("net_profit")) is not None and
+                    dec(_sum_rows("net_profit")) < 0)
+                    else "Net Profit"),
+            },
+            "grand_total": {
+                "revenue": _sum_rows("total_revenue"),
+                "production_costs": _sum_rows("production_costs"),
+                "other_expenses": _sum_rows("other_expenses"),
+                "net_profit": _sum_rows("net_profit"),
+            },
+            "missing_rates": sorted({
+                m for r in rows for m in r["missing_rates"]}),
+        }
+    if raw == "current":
+        key = current_month(today)
+    elif raw == "last":
+        key = shift_month(current_month(today), -1)
+    else:
+        bounds = parse_month(raw)
+        if not bounds:
+            return {"error": "Choose a valid month (YYYY-MM).",
+                    "month": raw}
+        key = bounds[2]
+    Summary = _m("api_v1.MonthlySummary")
+    if Summary is not None and key < current_month(today):
+        obj = Summary.objects.filter(month=key).first()
+        if obj is not None and (obj.summary or {}).get(
+                "financial_performance"):
+            return obj.summary["financial_performance"]
+    start, end, _k = parse_month(key)
+    return _fp_period(start, end, key)
+
+
+# ---------------------------------------------------------------- monthly
+def _opening_position(as_of=None):
+    """Stock / owed / outstanding / Pending carried into a new month.
+    Computed live from records; never erases anything."""
+    opening = {"as_of": as_of.isoformat() if as_of else None}
+    try:
+        from .balances import stock_by_location, bran_balances
+        opening["stock_by_location"] = stock_by_location()
+        opening["bran"] = bran_balances()
+    except Exception:
+        opening["stock_by_location"] = {}
+    try:
+        from .aggregates import owed_to_company, aged_handovers
+        opening["owed_to_company"] = owed_to_company()
+        aged = aged_handovers("md", None)
+        opening["pending_handovers"] = {
+            k: aged.get(k) for k in ("total", "buckets") if k in aged}
+    except Exception:
+        pass
+    wh = warehouse_accounts()
+    opening["warehouse_outstanding"] = money_s(
+        sum((dec(a["outstanding"], D0) for a in wh), D0))
+    opening["warehouses"] = [
+        {"warehouse_name": a["warehouse_name"],
+         "outstanding": a["outstanding"],
+         "packs_received": a["packs_received"]} for a in wh]
+    return opening
+
+
+def month_summary(month):
+    """Totals for one month + opening carried into the next."""
+    bounds = parse_month(month)
+    if not bounds:
+        return None
+    start, end, key = bounds
+    perf = financial_performance(key)
+    summary = {
+        "month": key,
+        "period_start": start.isoformat(), "period_end": end.isoformat(),
+        "revenue_total": perf["cards"]["total_revenue"],
+        "revenue": perf["revenue"],
+        "production_costs": perf["production_costs"],
+        "other_expenses": perf["other_expenses"],
+        "profit": perf["net_profit"],
+        "net_profit": perf["net_profit"],
+        "gross_profit": perf["gross_profit"],
+        "financial_performance": perf,
+    }
+    return summary
+
+
+def close_month(month, user=None, automatic=False):
+    """Close `month` once: summary + opening as of the 1st of the
+    next month are snapshotted and immutable afterwards."""
+    Summary = _m("api_v1.MonthlySummary")
+    bounds = parse_month(month)
+    if Summary is None or not bounds:
+        return None
+    existing = Summary.objects.filter(month=bounds[2]).first()
+    if existing is not None:
+        return existing
+    summary = month_summary(month)
+    opening = _opening_position(as_of=bounds[1] + timedelta(days=1))
+    obj, _created = Summary.objects.get_or_create(
+        month=bounds[2],
+        defaults={"summary": summary, "opening": opening,
+                  "created_by_id": getattr(user, "pk", None),
+                  "created_by_name": getattr(user, "full_name", "") or "",
+                  "automatic": automatic})
+    return obj
+
+
+def ensure_month_rollover(today=None):
+    """Close every elapsed month not yet closed (up to 36), oldest
+    first, so skipping months never loses a summary/opening."""
+    today = today or timezone.localdate()
+    prev = shift_month(current_month(today), -1)
+    Summary = _m("api_v1.MonthlySummary")
+    if Summary is None:
+        return None
+    done = set(Summary.objects.values_list("month", flat=True))
+    if prev in done and done:
+        # Still fill any earlier gap.
+        pass
+    # No summaries yet: close last month only (cheap, and opening
+    # carries everything forward). With summaries, fill gaps from
+    # the first closed month onward, at most 36 months back.
+    start_month = prev
+    if done:
+        start_month = max(shift_month(prev, -35), min(done))
+    closed = []
+    month = start_month
+    while month <= prev:
+        if month not in done:
+            # Only close months from the first month with records or
+            # an existing summary onward; empty pre-history is skipped
+            # unless it is last month.
+            if month == prev or done:
+                closed.append(close_month(month, automatic=True))
+                done.add(month)
+        month = shift_month(month, 1)
+    return closed[-1] if closed else None
+
+
+def _month_has_records(month):
+    bounds = parse_month(month)
+    if not bounds:
+        return False
+    start, end, _key = bounds
+    for label in ("commerce.ReportedSale", "sales.DirectSalePayment",
+                  "sales.SalesResult", "api_v1.WarehousePayment",
+                  "finished_store.WarehouseDelivery",
+                  "bag_stock.MillingRecord",
+                  "pricing.OperationalExpense"):
+        model = _m(label)
+        if model is not None and model.objects.filter(
+                date__gte=start, date__lte=end).exists():
+            return True
+    return False
+
+
+# ----------------------------------------------------------------- act-as
+ROLE_LABELS = {
+    "raw_store": "Procurement Officer",
+    "production": "Production Officer",
+    "finished_store": "Finished Goods Store Officer",
+    "sales_manager": "Sales Manager",
+    "gm": "General Manager (GM)",
+    "md": "Managing Director (MD)",
+}
+
+
+def record_act_as(resource, record_id, action, actor, target, acted_role):
+    Attribution = _m("api_v1.ActAsAttribution")
+    if Attribution is None or actor is None or target is None:
+        return None
+    return Attribution.objects.create(
+        resource=resource or "", record_id=str(record_id or ""),
+        action=action or "", actor_id=actor.pk,
+        actor_name=getattr(actor, "full_name", "") or
+        getattr(actor, "username", ""),
+        target_id=target.pk,
+        target_name=getattr(target, "full_name", "") or
+        getattr(target, "username", ""),
+        acted_role=acted_role or "")
+
+
+def attribution_for(resource, record_id):
+    Attribution = _m("api_v1.ActAsAttribution")
+    if Attribution is None or record_id in (None, ""):
+        return None
+    row = Attribution.objects.filter(
+        resource=resource, record_id=str(record_id)).order_by("-id").first()
+    if row is None:
+        return None
+    return {
+        "recorded_by": row.actor_name,
+        "recorded_by_id": row.actor_id,
+        "acted_role": row.acted_role,
+        "acted_role_label": ROLE_LABELS.get(row.acted_role, row.acted_role),
+        "on_behalf_of": row.target_name,
+        "on_behalf_of_id": row.target_id,
+        "act_as": True,
+    }

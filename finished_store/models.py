@@ -10,6 +10,7 @@ PRODUCT_SIZE_CHOICES = [
 CHANNEL_CHOICES = [
     ('company', 'Company Direct'),
     ('sales_manager', 'Sales Manager'),
+    ('warehouse', 'Warehouse'),
     # Legacy: promoter / driver kept for historical records only
     ('promoter', 'Sales Promoter (Legacy)'),
     ('driver', 'Vehicle Driver (Legacy)'),
@@ -224,6 +225,14 @@ class WarehouseDelivery(models.Model):
     shortage_md_decided_by_name=models.CharField(max_length=200,blank=True)
     shortage_md_decided_at=models.DateTimeField(null=True,blank=True)
     shortage_md_decision_note=models.CharField(max_length=500,blank=True)
+    # Warehouse price snapshot (Sarah 2026-12-30): MD warehouse price
+    # per 10kg pack for this material, frozen when goods are given
+    # out. Later price changes never affect this delivery. Null =
+    # no warehouse price was set when the goods went out (legacy /
+    # unpriced): owed is unknown, never invented from a later price.
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2,
+                                     null=True, blank=True)
+    price_set_at = models.DateTimeField(null=True, blank=True)
     version = models.PositiveIntegerField(default=1)
     edit_history = models.JSONField(default=list, blank=True)
     confirmed_by_name = models.CharField(max_length=200, blank=True)

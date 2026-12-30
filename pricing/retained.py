@@ -58,7 +58,7 @@ def active_pct(material, product_size="10kg", sale_date=None):
 
 
 def split_sale(gross, material, product_size="10kg", sale_date=None,
-               pack_size_kg=None):
+               pack_size_kg=None, pct_override=None):
     """Return (pct, commission_retained, expected_company_amount).
 
     Server-side only: client-supplied commission figures are never used.
@@ -66,7 +66,7 @@ def split_sale(gross, material, product_size="10kg", sale_date=None,
     gross = _dec(gross).quantize(CENT, rounding=ROUND_HALF_UP)
     if pack_size_kg is not None and not product_size:
         product_size = size_label(pack_size_kg=pack_size_kg)
-    pct = active_pct(material, product_size or "10kg", sale_date)
+    pct = _dec(pct_override) if pct_override is not None else active_pct(material, product_size or "10kg", sale_date)
     if pct < 0:
         pct = Decimal("0")
     if pct > 100:

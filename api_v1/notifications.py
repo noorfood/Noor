@@ -131,10 +131,10 @@ MATRIX = {
         "A correction was requested and needs a decision.",
         "correction_detail"),
     "correction_decided": _e(
-        ["sender", "receiver"], False, "review", "Correction decided",
+        ["sender"], True, "review", "Correction decided",
         "A correction request was decided.", "correction_detail"),
     "correction_applied": _e(
-        ["receiver", "md"], False, "review", "Correction applied",
+        ["receiver"], False, "review", "Correction applied",
         "A correction was applied to a record you are part of.",
         "correction_detail"),
     # -- Money: receiver + GM while waiting, sender + MD when confirmed ----
@@ -257,6 +257,9 @@ MATRIX = {
     "expense_decided": _e(
         ["sender"], False, "expense", "Expense decided",
         "An expense request was decided.", "expenses"),
+    "expense_recorded": _e(
+        ["gm"], False, "expense", "Expense recorded",
+        "The Managing Director recorded an expense.", "expenses"),
     "daily_cash_reminder": _e(
         ["gm"], False, "cash", "Daily cash reminder",
         "Please complete the daily cash record.", "daily_cash"),
@@ -337,7 +340,7 @@ WAITING_KINDS = frozenset({
     "damaged_decision_needed", "discrepancy", "merge_suggestion",
     "cleaning_count_difference", "cleaning_return_waiting",
     "returns_waiting", "ageing_reminder", "ageing_escalation",
-    "shortage_waiting_md",
+    "shortage_waiting_md", "correction_decided",
 })
 # resource -> (model, undecided statuses). Anything else = decided.
 _UNDECIDED = {
@@ -360,6 +363,14 @@ _UNDECIDED = {
     # Direct sales are Completed on save: no status is undecided.
     "direct-sales": ("sales.DirectSalePayment", set()),
     "direct_sale": ("sales.DirectSalePayment", set()),
+    "warehouse-returns": ("api_v1.WarehouseReturn",
+                          {"pending", "partial"}),
+    "reverse-acceptance-requests": ("api_v1.ReverseAcceptanceRequest",
+                                    {"pending"}),
+    "role-changes": ("api_v1.RoleChangeRequest",
+                     {"pending_count", "pending_md_review",
+                      "recount_requested"}),
+    "roles-cover": ("api_v1.RoleAssignment", {"current"}),
 }
 
 def _record_ref(notification):
@@ -415,6 +426,17 @@ def notification_needs_action(notification):
     if notification.kind == "shortage_waiting_md" or \
             payload.get("status") == "shortage_waiting_md":
         return status == "shortage_waiting_md"
+    if notification.kind == "correction_decided":
+        # Stays as action for the requester while approved (they must
+        # edit/resubmit); rejected/applied is an outcome only.
+        _cid = payload.get("correction_id")
+        if _cid:
+            from django.apps import apps as _apps2
+            _C = _apps2.get_model("api_v1.RecordCorrection")
+            _c = _C.objects.filter(pk=_cid).first()
+            if _c is not None:
+                return _c.status == "approved"
+        return status == "approved"
     if notification.kind == "cleaning_count_difference":
         return status in ("in_progress", "needs_review", "pending",
                           "received")
@@ -440,7 +462,7 @@ def notification_needs_action(notification):
 
 def needs_action_notifications(user_id):
     """Attention notifications whose record still awaits this user."""
-    return [n for n in attention_notifications(user_id)[:500]
+    return [n for n in attention_notifications(user_id)[:2000]
             if notification_needs_action(n)]
 
 
@@ -454,22 +476,11 @@ def needs_action_count(user_id):
                  lambda: len(needs_action_notifications(user_id)))
 
 def resolve_decided_notifications(user_id):
-    """Mark waiting notifications whose record is already decided as
-    read, so Needs-action lists and the unread badge drop them at once.
-    Undecided items are untouched. Returns how many were resolved."""
-    if user_id is None:
-        return 0
-    resolved = 0
-    qs = Notification.objects.filter(
-        user_id=user_id, kind__in=WAITING_KINDS, is_read=False)
-    for n in qs.iterator():
-        if not notification_needs_action(n):
-            n.is_read = True
-            if n.read_at is None:
-                n.read_at = timezone.now()
-            n.save(update_fields=["is_read", "read_at"])
-            resolved += 1
-    return resolved
+    """Decided items are NOT auto-read: unread stays until the person
+    reads it. Needs-action is computed from record status separately.
+    Kept as a no-op for callers; returns 0."""
+    return 0
+
 
 def mark_notification_read(notification):
     """Opening a notification marks only it read. No decision is made."""
@@ -614,7 +625,28 @@ def users_for_role(role_key):
     except (KeyError, TypeError):
         raise ValueError(f"unknown role token: {role_key!r}") from None
     from accounts.models import User
-    return list(User.objects.filter(status="active", **filters).order_by("id"))
+    users = list(User.objects.filter(status="active", **filters).order_by("id"))
+    # Covering staff receive the covered role's notifications; the
+    # absent holder does not (their access is paused).
+    try:
+        from .role_management import RoleAssignment
+        _token = {"manager": "gm", "raw_store": "raw_store",
+                  "finished_store": "finished_store",
+                  "production": "production",
+                  "sales_manager": "sales_manager", "gm": "gm",
+                  "md": "md"}.get(role_key)
+        if _token:
+            cover = RoleAssignment.objects.filter(
+                role=_token, is_current=True, is_cover=True).first()
+            if cover:
+                users = [u for u in users if u.pk != cover.covers_user_id]
+                cover_user = User.objects.filter(
+                    pk=cover.user_id, status="active").first()
+                if cover_user and cover_user not in users:
+                    users.append(cover_user)
+    except Exception:
+        pass
+    return users
 
 
 def _uid_of(user):
@@ -778,6 +810,15 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
             reviewers = set(_U.objects.filter(
                 pk__in=recipient_ids, role__in=_roles,
                 status="active").values_list("pk", flat=True))
+            try:
+                from .models import RoleAssignment as _RA
+                _cover_roles = [r for r in _tokens if r in ("md", "gm")]
+                reviewers |= set(_RA.objects.filter(
+                    role__in=_cover_roles, is_current=True,
+                    is_cover=True, user_id__in=recipient_ids)
+                    .values_list("user_id", flat=True))
+            except Exception:
+                pass
             recipient_ids = [i for i in recipient_ids if i in reviewers]
     if not recipient_ids:
         return []
@@ -807,6 +848,11 @@ def notify_event(event, *, actor=None, sender=None, receiver=None,
             payload.setdefault("record_id", int(_parts[-1]))
     if payload.get("record_id") is None and reference.rsplit(":", 1)[-1].isdigit():
         payload["record_id"] = int(reference.rsplit(":", 1)[-1])
+    if not payload.get("resource"):
+        payload["resource"] = eff_screen or event
+    if payload.get("record_id") is None:
+        _tail = reference.rsplit(":", 1)[-1] if reference else ""
+        payload["record_id"] = int(_tail) if _tail.isdigit() else 0
     payload.setdefault("action", dedupe_suffix or event)
     if event == "needs_review":
         _labels = {"milling-records": "Milling needs review",
@@ -923,7 +969,7 @@ def notify_roles(roles, event, **kw):
     return notify_event(event, _only_users=users, **kw)
 
 
-def resend_unread_push(user, *, transport=None, device=None, limit=20,
+def resend_unread_push(user, *, transport=None, device=None, limit=200,
                        days=30, include_sent=False):
     """Offline catch-up push: re-send recent unread attention rows.
 

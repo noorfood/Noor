@@ -297,8 +297,14 @@ class AvailablePendingTests(Base):
         # 4 of the store packs are Pending to the SM).
         _store = FinishedStoreStock.objects.get(material="maize")
         _store.packs += 4; _store.save(update_fields=["packs"])
+        r = self.post("md1", "/api/v1/warehouses/",
+                      {"name": "Kano depot", "state": "Kano"})
+        _wid = r.json()["data"]["id"]
+        self._call("put", "md1", "/api/v1/warehouse-prices/",
+                   {"maize_price": "8000", "wheat_price": "8500"})
         r = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                      {"warehouse_name": "Kano depot", "state": "Kano",
+                      {"warehouse_id": _wid,
+                       "warehouse_name": "Kano depot", "state": "Kano",
                        "delivery_name": "Supply", "supply_to": "Receiver",
                        "supply_to_phone": "0800", "driver_name": "Driver",
                        "driver_phone": "0801", "quantity": 2,
@@ -314,7 +320,7 @@ class AvailablePendingTests(Base):
                                    qty_sacks=20, received_by=self.raw)
         r = self.post("raw1", "/api/v1/bran/collections/",
                       {"material": "maize", "customer_name": "Buyer",
-                       "bags": 10})
+                       "customer_phone": "0800", "bags": 10})
         self.assertEqual(r.status_code, 201, r.content)
         cid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
@@ -771,6 +777,15 @@ class CorrectionTests(Base):
                       {"stance": "reverse",
                        "reason": "Returning all bags"})
         self.assertEqual(r.status_code, 200, r.content)
+        # Reverse waits for MD: nothing moves yet.
+        self.assertEqual(ProductionHolding.objects.get(
+            officer=self.prod, material="maize").bags, 10)
+        r = self.get("md1", "/api/v1/reverse-acceptance-requests/")
+        req = r.json()["data"][0]
+        r = self.post("md1",
+                      f"/api/v1/reverse-acceptance-requests/{req['id']}/decision/",
+                      {"decision": "approve"})
+        self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(ProductionHolding.objects.get(
             officer=self.prod, material="maize").bags, 0)
         self.assertEqual(BagPosition.objects.get(
@@ -841,6 +856,14 @@ class CorrectionTests(Base):
         r = self.post("gm1",
                       f"/api/v1/record-corrections/{cid2}/receiver-stance/",
                       {"stance": "reverse", "reason": "Returning money"})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertNotEqual(MoneyHandover.objects.get(pk=mid).status,
+                            "returned")
+        r = self.get("md1", "/api/v1/reverse-acceptance-requests/")
+        req = r.json()["data"][0]
+        r = self.post("md1",
+                      f"/api/v1/reverse-acceptance-requests/{req['id']}/decision/",
+                      {"decision": "approve"})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(MoneyHandover.objects.get(pk=mid).status,
                          "returned")

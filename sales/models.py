@@ -57,7 +57,6 @@ class SalesRecord(models.Model):
     date = models.DateField()
     recorded_by = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name='recorded_sales',
-        limit_choices_to={'role': 'sales_manager'},
         null=True, blank=True  # null for legacy records
     )
     sales_person = models.ForeignKey(
@@ -93,7 +92,7 @@ class SalesRecord(models.Model):
     # Acknowledgment fields (kept for legacy; new flow uses SalesPayment)
     acknowledged_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.PROTECT,
-        related_name='acknowledged_sales', limit_choices_to={'role': 'sales_manager'}
+        related_name='acknowledged_sales'
     )
     acknowledged_at = models.DateTimeField(null=True, blank=True)
     # Expected company money = net_payable (gross - retained commission).
@@ -236,13 +235,11 @@ class SalesManagerCollection(models.Model):
 
     # The store officer who recorded this collection
     store_officer = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='sm_collections_recorded',
-        limit_choices_to={'role': 'store_officer'}
+        User, on_delete=models.PROTECT, related_name='sm_collections_recorded'
     )
     # The Sales Manager who collected the goods
     sales_manager = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='sm_collections',
-        limit_choices_to={'role': 'sales_manager'}
+        User, on_delete=models.PROTECT, related_name='sm_collections'
     )
 
     # Price at time of collection (from MD's PriceConfig for sales_manager channel)
@@ -325,8 +322,7 @@ class SalesDistributionRecord(models.Model):
     material_type = models.CharField(max_length=10, choices=MATERIAL_CHOICES)
     qty_given = models.PositiveIntegerField(help_text='Number of 10kg sacks given to this person')
     recorded_by = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='distributions_recorded',
-        limit_choices_to={'role': 'sales_manager'}
+        User, on_delete=models.PROTECT, related_name='distributions_recorded'
     )
     
     # Financial Projections (captured at time of distribution)
@@ -410,8 +406,7 @@ class SalesResult(models.Model):
                                           help_text='Actual money handed over by the SalesPerson to the SM')
 
     recorded_by = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='sales_results_recorded',
-        limit_choices_to={'role': 'sales_manager'}
+        User, on_delete=models.PROTECT, related_name='sales_results_recorded'
     )
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -422,6 +417,19 @@ class SalesResult(models.Model):
     # entered without double-counting. Amounts are never edited in place.
     is_corrected = models.BooleanField(default=False)
     correction_note = models.TextField(blank=True)
+    status = models.CharField(max_length=24, default="recorded", db_index=True)
+    shortage_qty = models.PositiveIntegerField(default=0)
+    shortage_reason = models.CharField(max_length=500, blank=True)
+    shortage_by_id = models.IntegerField(null=True, blank=True)
+    shortage_by_name = models.CharField(max_length=200, blank=True)
+    shortage_at = models.DateTimeField(null=True, blank=True)
+    shortage_md_decision = models.CharField(max_length=20, blank=True, default="")
+    shortage_md_decided_by_id = models.IntegerField(null=True, blank=True)
+    shortage_md_decided_by_name = models.CharField(max_length=200, blank=True)
+    shortage_md_decided_at = models.DateTimeField(null=True, blank=True)
+    shortage_md_decision_note = models.CharField(max_length=500, blank=True)
+    edit_history = models.JSONField(default=list, blank=True)
+    version = models.PositiveIntegerField(default=1)
 
     class Meta:
         db_table = 'sales_result'
@@ -479,8 +487,7 @@ class SalesManagerPayment(models.Model):
 
     date = models.DateField()
     sales_manager = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='sm_payments',
-        limit_choices_to={'role': 'sales_manager'}
+        User, on_delete=models.PROTECT, related_name='sm_payments'
     )
     amount_cash = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount_transfer = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -495,7 +502,7 @@ class SalesManagerPayment(models.Model):
     status = models.CharField(max_length=15, choices=PAYMENT_STATUS, default='pending_gm')
     confirmed_by = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name='sm_payments_confirmed',
-        null=True, blank=True, limit_choices_to={'role': 'manager'}
+        null=True, blank=True
     )
     confirmed_at = models.DateTimeField(null=True, blank=True)
     gm_notes = models.TextField(blank=True)
@@ -572,7 +579,6 @@ class DirectSalePayment(models.Model):
     # Who recorded this sale
     recorded_by = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name='direct_sales_recorded',
-        limit_choices_to={'role': 'manager'},
     )
     notes = models.TextField(blank=True)
 
@@ -581,7 +587,6 @@ class DirectSalePayment(models.Model):
     confirmed_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='direct_sales_confirmed',
-        limit_choices_to={'role': 'md'},
     )
     confirmed_at = models.DateTimeField(null=True, blank=True)
     md_notes = models.TextField(blank=True)
@@ -660,7 +665,6 @@ class DirectSaleFollowUpPayment(models.Model):
     recorded_by = models.ForeignKey(
         User, on_delete=models.PROTECT,
         related_name='direct_sale_follow_up_payments',
-        limit_choices_to={'role': 'manager'},
     )
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -690,8 +694,7 @@ class GMRemittance(models.Model):
 
     # GM records this remittance
     recorded_by = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='gm_remittances_recorded',
-        limit_choices_to={'role': 'manager'}
+        User, on_delete=models.PROTECT, related_name='gm_remittances_recorded'
     )
     notes = models.TextField(blank=True)
 
@@ -699,8 +702,7 @@ class GMRemittance(models.Model):
     status = models.CharField(max_length=15, choices=REMITTANCE_STATUS, default='pending_md')
     confirmed_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
-        related_name='gm_remittances_confirmed',
-        limit_choices_to={'role': 'md'}
+        related_name='gm_remittances_confirmed'
     )
     confirmed_at = models.DateTimeField(null=True, blank=True)
     md_notes = models.TextField(blank=True)

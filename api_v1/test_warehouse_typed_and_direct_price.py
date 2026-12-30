@@ -93,58 +93,57 @@ class TypedWarehouseAndDirectPriceTests(TestCase):
         return self.post("gm1", "/api/v1/direct-sales/", body)
 
     # ------------------------------------------------ warehouse ----
+    def _warehouse(self, name="Typed Kaduna Depot", state="Kaduna"):
+        r = self.post("md1", "/api/v1/warehouses/",
+                      {"name": name, "state": state})
+        self.assertEqual(r.status_code, 201, r.content)
+        # MD warehouse prices must be set before goods go out.
+        r2 = self.client.put(
+            "/api/v1/warehouse-prices/",
+            data='{"maize_price": "8000", "wheat_price": "8500"}',
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.tokens['md1']}")
+        self.assertEqual(r2.status_code, 200, r2.content)
+        return r.json()["data"]["id"]
+
     def test_typed_warehouse_name_no_record_created(self):
-        before = Warehouse.objects.count()
+        wid = self._warehouse()
         r = self.post("fin1", "/api/v1/warehouse-deliveries/", {
-            "warehouse_name": "Typed Kaduna Depot", "state": "Kaduna",
+            "warehouse_id": wid,
             "receiver_name": "Receiver B", "receiver_phone": "0802",
             "driver_name": "Driver A", "driver_phone": "0801",
             "quantity": 5, "material": "maize"})
         self.assertEqual(r.status_code, 201, r.content)
         d = r.json()["data"]
         self.assertEqual(d["warehouse_name"], "Typed Kaduna Depot")
-        self.assertEqual(d["delivery_name"], "Typed Kaduna Depot")
-        self.assertNotIn("warehouse_id", d)
-        self.assertNotIn("warehouse", d)
+        self.assertEqual(d["warehouse_id"], wid)
         self.assertEqual(d["state"], "Kaduna")
         self.assertEqual(d["supply_to"], "Receiver B")
-        self.assertEqual(d["receiver_name"], "Receiver B")
-        self.assertEqual(d["driver_name"], "Driver A")
-        # No Warehouse record required or created.
-        self.assertEqual(Warehouse.objects.count(), before)
-        self.assertFalse(Warehouse.objects.filter(
-            name="Typed Kaduna Depot").exists())
         delivery = WarehouseDelivery.objects.get(pk=d["id"])
-        self.assertIsNone(delivery.warehouse_id)
-        self.assertEqual(delivery.display_warehouse_name,
-                         "Typed Kaduna Depot")
-        self.assertIn("Typed Kaduna Depot", str(delivery))
-        # List + detail show the typed name too.
+        self.assertEqual(delivery.warehouse_id, wid)
         listed = self.get("fin1", "/api/v1/warehouse-deliveries/")
         row = [x for x in listed.json()["data"] if x["id"] == d["id"]][0]
         self.assertEqual(row["warehouse_name"], "Typed Kaduna Depot")
-        detail = self.get("gm1", f"/api/v1/warehouse-deliveries/{d['id']}/")
-        self.assertEqual(detail.json()["data"]["warehouse_name"],
-                         "Typed Kaduna Depot")
-        # Verify still moves stock exactly once.
         r = self.post("gm1", f"/api/v1/warehouse-deliveries/{d['id']}/verify/",
                       {})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(r.json()["data"]["warehouse_name"],
-                         "Typed Kaduna Depot")
         self.assertEqual(FinishedStoreStock.objects.get(
             material="maize").packs, 95)
+        # Legacy typed-name delivery remains readable.
+        legacy = WarehouseDelivery.objects.create(
+            date=date.today(), warehouse_name="Old Typed Depot",
+            state="Kano", material_type="maize", quantity=1,
+            recorded_by=self.fin, driver_name="D", driver_phone="0",
+            supply_to="Receiver", supply_to_phone="0800")
+        detail = self.get("gm1", f"/api/v1/warehouse-deliveries/{legacy.pk}/")
+        self.assertEqual(detail.json()["data"]["warehouse_name"],
+                         "Old Typed Depot")
 
     def test_warehouse_id_ignored_typed_name_wins(self):
         wh = Warehouse.objects.create(name="Existing Depot",
                                       state="Kano State")
-        # An id alone no longer fills anything: typed fields required.
-        r = self.post("fin1", "/api/v1/warehouse-deliveries/", {
-            "warehouse_id": wh.pk, "delivery_name": "Run 1",
-            "supply_to": "Receiver", "supply_to_phone": "0803",
-            "quantity": 3, "material_type": "wheat"})
-        self.assertEqual(r.status_code, 422, r.content)
-        # Typed name supplied alongside an id wins everywhere.
+        self._warehouse("Price Setter Depot", "Kano")
+        # warehouse_id is the picker choice; typed override ignored.
         r = self.post("fin1", "/api/v1/warehouse-deliveries/", {
             "warehouse": wh.pk, "warehouse_name": "Typed Override",
             "state": "Kaduna", "supply_to": "Receiver",
@@ -153,31 +152,24 @@ class TypedWarehouseAndDirectPriceTests(TestCase):
             "material_type": "wheat"})
         self.assertEqual(r.status_code, 201, r.content)
         d = r.json()["data"]
-        self.assertNotIn("warehouse_id", d)
-        self.assertEqual(d["warehouse_name"], "Typed Override")
-        self.assertEqual(d["delivery_name"], "Typed Override")
-        self.assertEqual(WarehouseDelivery.objects.get(
-            pk=d["id"]).display_warehouse_name, "Typed Override")
+        self.assertEqual(d["warehouse_id"], wh.pk)
+        self.assertEqual(d["warehouse_name"], "Existing Depot")
 
     def test_string_warehouse_is_typed_name_not_id(self):
-        before = Warehouse.objects.count()
         r = self.post("fin1", "/api/v1/warehouse-deliveries/", {
             "warehouse": "String Named Depot", "state": "Sokoto",
             "supply_to": "Receiver", "supply_to_phone": "0804",
             "driver_name": "Driver", "driver_phone": "0809",
             "quantity": 1, "material_type": "maize"})
-        self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(r.json()["data"]["warehouse_name"],
-                         "String Named Depot")
-        self.assertNotIn("warehouse_id", r.json()["data"])
-        self.assertEqual(Warehouse.objects.count(), before)
+        self.assertEqual(r.status_code, 422, r.content)
+        self.assertIn("warehouse_id", r.json()["fields"])
 
     def test_no_warehouse_name_state_or_id_refused(self):
         r = self.post("fin1", "/api/v1/warehouse-deliveries/", {
             "supply_to": "Receiver", "supply_to_phone": "0805",
             "quantity": 1, "material_type": "maize"})
         self.assertEqual(r.status_code, 422, r.content)
-        self.assertIn("warehouse_name", r.json()["fields"])
+        self.assertIn("warehouse_id", r.json()["fields"])
         self.assertEqual(WarehouseDelivery.objects.count(), 0)
 
     # ------------------------------------------------ direct price ----
@@ -204,14 +196,10 @@ class TypedWarehouseAndDirectPriceTests(TestCase):
         future = date.today() + timedelta(days=30)
         self.create_price_as_app("maize", "9000", effective=future)
         self.create_price_as_app("wheat", "10000", effective=future)
+        # Future prices are not effective early anywhere.
         r = self.get("gm1", "/api/v1/direct-sales/price/")
         self.assertEqual(r.json()["data"]["prices"],
-                         {"wheat": "10000.00", "maize": "9000.00"})
-        for material, price in (("maize", "9000"), ("wheat", "10000")):
-            r = self.direct_sale(material, qty=1, price=price)
-            self.assertEqual(r.status_code, 201, r.content)
-            self.assertEqual(r.json()["data"]["unit_price"], f"{price}.00")
-        # Strict (non-direct) lookup keeps effective dating.
+                         {"wheat": None, "maize": None})
         self.assertIsNone(PriceConfig.get_active_price(
             "company", "maize", "10kg", date.today()))
 

@@ -92,12 +92,15 @@ class NameAddingTests(TestCase):
             self.assertEqual(r.status_code, 201, (kind, r.content))
             self.assertEqual(r.json()["data"]["name"], name)
             self.assertIn(name, self.names(who, f"/api/v1/{kind}/?limit=100"))
-        # Warehouses are typed on each delivery: no picker create/list.
+        # Warehouses are MD master data; all roles can list.
         r = self.post("fin1", "/api/v1/warehouses/",
                       {"name": "Kaduna Warehouse"})
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(self.names("fin1", "/api/v1/warehouses/?limit=100"),
-                         [])
+        self.assertEqual(r.status_code, 403, r.content)
+        r = self.post("md1", "/api/v1/warehouses/",
+                      {"name": "Kaduna Warehouse", "state": "Kaduna"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertIn("Kaduna Warehouse",
+                      self.names("fin1", "/api/v1/warehouses/?limit=100"))
 
     def test_aliases_and_blank_name(self):
         r = self.post("raw1", "/api/v1/suppliers/",

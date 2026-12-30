@@ -155,15 +155,15 @@ class TierTests(AuditBase):
 class ExplicitChoiceTests(AuditBase):
     def test_warehouse_picker_retired_and_delivery_explicit(self):
         r = self.post("a_fin", "/api/v1/warehouses/", {"name": "Depot"})
-        self.assertEqual(r.status_code, 422, r.content)
-        self.assertEqual(self.get("a_fin", "/api/v1/warehouses/")
-                         .json()["data"], [])
+        self.assertEqual(r.status_code, 403, r.content)
+        self.assertIsInstance(self.get("a_fin", "/api/v1/warehouses/")
+                              .json()["data"], list)
         r = self.post("a_fin", "/api/v1/warehouse-deliveries/",
-                      {"warehouse_id": 1, "quantity": 5})
+                      {"quantity": 5})
         self.assertEqual(r.status_code, 422, r.content)
         fields = r.json()["fields"]
-        for key in ("material", "warehouse_name", "state", "driver_name",
-                    "receiver_name"):
+        for key in ("material", "warehouse_id", "driver_name",
+                    "driver_phone"):
             self.assertIn(key, fields)
 
     def test_direct_team_cleaning_bran_explicit(self):

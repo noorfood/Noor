@@ -182,20 +182,21 @@ class CustodyBatchTests(TestCase):
         custody = self.get("raw1", "/api/v1/custody/me/").json()["data"]
         self.assertEqual(self.balance(custody, "bran_bags", "maize"), 14)
 
-    def test_gm_expense_create_and_list_own_md_sees_all(self):
+    def test_md_records_expense_gm_history_only(self):
+        # Sarah 2026-12-30 item 3 replaces GM-records/MD-approves:
+        # only MD records expenses; GM sees history.
         r = self.post("gm1", "/api/v1/expenses/",
                       {"description": "Fuel", "amount": "5000"})
-        self.assertEqual(r.status_code, 201, r.content)
-        gid = r.json()["data"]["id"]
-        # Stage 3: MD approves expenses, never creates them.
+        self.assertEqual(r.status_code, 403, r.content)
         r = self.post("md1", "/api/v1/expenses/",
                       {"description": "MD expense", "amount": "7000"})
-        self.assertEqual(r.status_code, 403, r.content)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["data"]["status"], "approved")
+        gid = r.json()["data"]["id"]
         gm_list = [x["id"] for x in self.get("gm1", "/api/v1/expenses/").json()["data"]]
         self.assertEqual(gm_list, [gid])
         md_list = [x["id"] for x in self.get("md1", "/api/v1/expenses/").json()["data"]]
-        self.assertIn(gid, md_list)
-        self.assertEqual(len(md_list), 1)
+        self.assertEqual(md_list, [gid])
 
     def test_correction_approve_then_apply_old_and_new(self):
         ProductionHolding.objects.create(officer=self.prod, material="maize", bags=5)
@@ -238,7 +239,7 @@ class CustodyBatchTests(TestCase):
         self.assertEqual(detail["old_values"]["powder_kg"], "415.00")
         self.assertIn("record", detail)
 
-    def test_view_as_md_only_audited_read_only(self):
+    def test_view_staff_md_only_audited_act_as(self):
         ProductionHolding.objects.create(officer=self.prod, material="wheat", bags=3)
         self.assertEqual(self.get(
             "gm1", f"/api/v1/staff/{self.prod.pk}/view-as/").status_code, 403)
@@ -248,7 +249,9 @@ class CustodyBatchTests(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()["data"]
         self.assertTrue(data["view_as"])
-        self.assertTrue(data["read_only"])
+        # Sarah 2026-12-30 item 2: act-as replaces view-only.
+        self.assertTrue(data["act_as"])
+        self.assertFalse(data["read_only"])
         self.assertEqual(data["home_screen_id"], 24)
         self.assertEqual(self.balance(data, "clean_bags_in_hand", "wheat"), 3)
         self.assertIn("notifications_unread", data)

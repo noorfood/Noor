@@ -537,8 +537,16 @@ class HandoverWorkflowTests(TestCase):
     def test_warehouse_delivery_fields_and_stock_on_verify(self):
         FinishedStoreStock.objects.create(
             material="maize", pack_size_kg=10, packs=15)
+        r = self.post("md1", "/api/v1/warehouses/",
+                      {"name": "Kaduna Warehouse", "state": "Kaduna"})
+        _wid = r.json()["data"]["id"]
+        self.client.put("/api/v1/warehouse-prices/",
+                        data='{"maize_price": "8000", "wheat_price": "8500"}',
+                        content_type="application/json",
+                        HTTP_AUTHORIZATION=f"Bearer {self.tokens['md1']}")
         r = self.post("fin1", "/api/v1/warehouse-deliveries/",
-                      {"driver_name": "Driver A", "driver_phone": "0801",
+                      {"warehouse_id": _wid,
+                       "driver_name": "Driver A", "driver_phone": "0801",
                        "quantity": 5, "material": "maize",
                        "warehouse_name": "Kaduna Warehouse", "state": "Kaduna",
                        "receiver_name": "Receiver B",
@@ -550,13 +558,8 @@ class HandoverWorkflowTests(TestCase):
         self.assertEqual(d["state"], "Kaduna")
         self.assertEqual(d["supply_to"], "Receiver B")
         self.assertEqual(d["supply_to_phone"], "0802")
-        # Typed warehouse_name everywhere; no Warehouse record created.
         self.assertEqual(d["warehouse_name"], "Kaduna Warehouse")
-        self.assertEqual(d["delivery_name"], "Kaduna Warehouse")
-        self.assertNotIn("warehouse_id", d)
-        self.assertFalse(Warehouse.objects.filter(
-            name="Kaduna Warehouse").exists(),
-            list(Warehouse.objects.values()))
+        self.assertEqual(d["warehouse_id"], _wid)
         # Pending: goods remain in finished-store stock.
         self.assertEqual(FinishedStoreStock.objects.get(
             material="maize").packs, 15)

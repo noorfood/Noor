@@ -219,7 +219,7 @@ def direct_sale_decision(user, role, data, pid, approve):
 def expense_decision(user, role, data, pid, approve):
     if role != "md":
         return err(403, "forbidden_role",
-                   "Only the MD decides expenses. The GM records his own.")
+                   "Only the MD decides legacy expenses. Only the MD records expenses; the GM sees history.")
     model = _model("pricing.OperationalExpense")
     obj = model.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if obj is None:
@@ -1074,7 +1074,7 @@ def handle_v2(request, ep, user, role, params, data):
         mats = [material] if material in ("wheat", "maize") else ["wheat", "maize"]
         for mat in mats:
             price = PriceConfig.get_active_price(
-                channel, mat, size, on, allow_future=True)
+                channel, mat, size, on)
             prices[mat] = (format(price.quantize(Decimal("0.01")), "f")
                            if price is not None else None)
         _both = {}
@@ -1082,7 +1082,7 @@ def handle_v2(request, ep, user, role, params, data):
             _both[_ch] = {}
             for mat in ("wheat", "maize"):
                 _p = PriceConfig.get_active_price(
-                    _ch, mat, size, on, allow_future=True)
+                    _ch, mat, size, on)
                 _both[_ch][mat] = (
                     format(_p.quantize(Decimal("0.01")), "f")
                     if _p is not None else None)

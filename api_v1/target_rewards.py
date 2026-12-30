@@ -94,6 +94,22 @@ def target_progress(target):
     }
 
 
+def bonus_amount(target, prog=None):
+    """Bonus owed if hit: none=0, percentage=% of gross sales revenue
+    in the target period, fixed=reward_amount. Legacy targets with a
+    reward but no kind keep the fixed reward."""
+    kind = getattr(target, "bonus_kind", "none") or "none"
+    if kind == "none":
+        # Explicit none is enforced at create (reward zeroed); a
+        # legacy target with a reward and no kind is a fixed bonus.
+        return _dec(target.reward_amount)
+    if kind == "percentage":
+        prog = prog or target_progress(target)
+        return (_dec(prog["gross_amount"]) * _dec(target.bonus_percent)
+                / Decimal("100")).quantize(Decimal("0.01"))
+    return _dec(target.reward_amount)
+
+
 def target_out(target, role=None):
     from .serializers import serialize
     out = serialize(target, role)
@@ -106,8 +122,13 @@ def target_out(target, role=None):
     out["status_label"] = out["reward_status_label"]
     out["material_label"] = plain_label(
         getattr(target, "material_type", ""))
+    _bonus = bonus_amount(target, prog)
+    out["bonus_kind"] = getattr(target, "bonus_kind", "none") or "none"
+    out["bonus_percent"] = (format(_dec(target.bonus_percent).normalize(), "f")
+                            if target.bonus_percent is not None else None)
+    out["bonus_amount"] = _money(_bonus)
     out["reward_pending"] = bool(
-        prog["target_hit"] and _dec(target.reward_amount) > 0
+        prog["target_hit"] and _bonus > 0
         and target.reward_status == "pending")
     return out
 
@@ -136,8 +157,11 @@ def check_target_hits(seller_id, sale_date=None):
                 extra_roles=("md",),
                 reference=f"pricing:sales_target:{target.pk}",
                 dedupe_suffix="hit",
-                payload={"target_id": target.pk,
-                         "reward_amount": _money(target.reward_amount)})
+                payload={"resource": "targets", "record_id": target.pk,
+                         "target_id": target.pk,
+                         "bonus_kind": getattr(target, "bonus_kind", "none"),
+                         "bonus_amount": _money(bonus_amount(target)),
+                         "reward_amount": _money(bonus_amount(target))})
     return hit
 
 

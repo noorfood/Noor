@@ -56,7 +56,7 @@ class IntegrationFixesTests(TestCase):
             {"category": "Fuel", "description": "Fuel", "amount": "5000",
              "paid_to": "Petrol station", "tender": "bank",
              "date": str(timezone.localdate())}),
-            content_type="application/json", **self.hdr["gm1"])
+            content_type="application/json", **self.hdr["md1"])  # MD records expenses (2026-12-30)
         self.assertEqual(r.status_code, 201, r.content)
         data = r.json()["data"]
         self.assertEqual(data["category"], "Fuel")

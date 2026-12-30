@@ -25,6 +25,7 @@ _CHANNEL_ALIASES = {
     # Owner 2026-12-27: promoters/drivers use the sales-manager price;
     # no separate promoter/driver price exists or is stored.
     "promoter": "sales_manager", "driver": "sales_manager",
+    "warehouse": "warehouse", "warehouses": "warehouse",
     "team": "sales_manager", "team_member": "sales_manager",
 }
 _MATERIAL_ALIASES = {
@@ -285,6 +286,13 @@ class SalesTarget(models.Model):
     target_amount = models.DecimalField(
         max_digits=14, decimal_places=2, null=True, blank=True,
         help_text='Optional target as a sales amount instead of/in addition to packs')
+    bonus_kind = models.CharField(
+        max_length=12, default='none',
+        choices=[('none', 'No bonus'), ('percentage', 'Percentage of gross sales'),
+                 ('fixed', 'Fixed amount')])
+    bonus_percent = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True,
+        help_text='Bonus % of gross sales revenue in the target period')
     reward_amount = models.DecimalField(
         max_digits=14, decimal_places=2, default=0,
         help_text='Reward the MD may pay when the target is hit in the period')
@@ -453,6 +461,37 @@ class LabourCostConfig(models.Model):
             effective_from__lte=date
         ).order_by('-effective_from').first()
 
+class StaffCostConfig(models.Model):
+    """MD-only staff cost per raw bag (Sarah 2026-12-30), set
+    separately alongside labour, cleaning and packaging costs."""
+    staff_cost_per_bag = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0,
+        help_text='Staff cost per 100kg raw bag')
+    effective_from = models.DateField()
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role': 'md'})
+    created_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        db_table = 'pricing_staff_cost'
+        ordering = ['-effective_from']
+
+    def __str__(self):
+        return f"Staff Cost | \u20a6{self.staff_cost_per_bag} | From {self.effective_from}"
+
+    def save(self, *args, **kwargs):
+        if self.staff_cost_per_bag is None or _Decimal(str(self.staff_cost_per_bag)) < 0:
+            raise ValidationError('Enter a staff cost of zero or more.')
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_active_config(cls, date):
+        if not date:
+            return None
+        return cls.objects.filter(
+            effective_from__lte=date).order_by('-effective_from').first()
+
+
 class OperationalExpense(models.Model):
     """General operational expenses recorded by the MD for P&L tracking."""
     date = models.DateField()
@@ -465,7 +504,7 @@ class OperationalExpense(models.Model):
     paid_to = models.CharField(max_length=200, blank=True, default='')
     tender = models.CharField(max_length=20, blank=True, default='')
     attachment_id = models.CharField(max_length=64, blank=True, default='')
-    recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role__in': ['md', 'manager']})
+    recorded_by = models.ForeignKey(User, on_delete=models.PROTECT, limit_choices_to={'role__in': ['md', 'manager']})  # legacy GM rows kept; new API records MD only
     # Decision flow (v2): recorder cannot decide own expense; MD/GM other party decides.
     status = models.CharField(max_length=16, choices=[('pending','Waiting decision'),('approved','Approved'),('rejected','Rejected')], default='pending')
     decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='expenses_decided')

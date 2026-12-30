@@ -382,6 +382,15 @@ ENDPOINTS += [
               resource="role-cover"),
     _roles_ep("POST", "/api/v1/roles/cover/{id}/end/", ["md"],
               resource="role-cover"),
+    _roles_ep("GET", "/api/v1/roles/cover/me/",
+              ["md", "gm", "raw_store", "production", "finished_store",
+               "sales_manager"], resource="role-cover"),
+    _roles_ep("GET", "/api/v1/cover/me/",
+              ["md", "gm", "raw_store", "production", "finished_store",
+               "sales_manager"], resource="role-cover"),
+    _roles_ep("GET", "/api/v1/cover-context/",
+              ["md", "gm", "raw_store", "production", "finished_store",
+               "sales_manager"], resource="role-cover"),
     _roles_ep("POST", "/api/v1/role-changes/", ["md"],
               resource="role-changes"),
     _roles_ep("GET", "/api/v1/role-changes/", ["gm", "md"],
@@ -511,7 +520,9 @@ for _res, _model_label in (
         ("sales-handovers", "bag_stock.SalesGoodsHandover"),
         ("direct-sales-issues", "bag_stock.SalesGoodsHandover"),
         ("warehouse-deliveries", "finished_store.WarehouseDelivery"),
-        ("bran-collections", "api_v1.BranCollection")):
+        ("bran-collections", "api_v1.BranCollection"),
+        ("team-results", "sales.SalesResult"),
+        ("team-sales", "sales.SalesResult")):
     ENDPOINTS.append(_flow(
         "POST", f"/api/v1/{_res}/{{id}}/shortage-decision/",
         "MD", ["md"], "action", _res, _model_label))
@@ -532,6 +543,104 @@ ENDPOINTS += [
           "detail", "attachments", "api_v1.Attachment"),
     _flow("GET", "/api/v1/evidence/{id}/", "Shared", _ALL,
           "detail", "attachments", "api_v1.Attachment"),
+]
+
+# Sarah changes 2026-12-30: warehouse prices/accounts/payments,
+# financial performance, monthly records. Expenses: only MD records
+# (GM history only) -- override the catalogue create role.
+for _ep in ENDPOINTS:
+    if _ep["method"] == "POST" and _ep["path"] == "/api/v1/expenses/":
+        _ep["roles"] = ["md"]
+ENDPOINTS += [
+    _flow("GET", "/api/v1/warehouse-prices/", "MD",
+          ["md", "gm", "finished_store"], "aggregate",
+          "warehouse-prices", None),
+    _flow("PUT", "/api/v1/warehouse-prices/", "MD", ["md"],
+          "config_write", "warehouse-prices", None),
+    _flow("POST", "/api/v1/warehouse-prices/", "MD", ["md"],
+          "config_write", "warehouse-prices", None),
+    _flow("GET", "/api/v1/warehouse-accounts/", "MD", ["md", "gm"],
+          "aggregate", "warehouse-accounts", None),
+    _flow("GET", "/api/v1/warehouse-payments/", "MD", ["md", "gm"],
+          "list", "warehouse-payments", "api_v1.WarehousePayment"),
+    _flow("POST", "/api/v1/warehouse-payments/", "MD", ["md", "gm"],
+          "create", "warehouse-payments", "api_v1.WarehousePayment"),
+    _flow("GET", "/api/v1/financial-performance/", "MD", ["md"],
+          "aggregate", "financial-performance", None),
+    _flow("GET", "/api/v1/monthly/", "Shared", _ALL,
+          "aggregate", "monthly", None),
+    _flow("POST", "/api/v1/monthly/close/", "MD", ["md"],
+          "action", "monthly", None),
+    _flow("GET", "/api/v1/monthly/{id}/", "Shared", _ALL,
+          "aggregate", "monthly", None),
+    # Premium report pages (item 8): money trail aggregate for the
+    # rebuilt Money trail page (GM/MD, like other factory reports).
+    _flow("GET", "/api/v1/reports/money-trail/", "Reports",
+          ["gm", "md"], "aggregate", "reports", None),
+]
+
+
+# Contract 2026-12-30b: warehouses picker/results/returns, labour,
+# one commission % per Sales Manager, bran follow-up payments,
+# Records History, reverse-acceptance requests waiting for MD.
+for _ep in ENDPOINTS:
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/warehouses/":
+        _ep["roles"] = list(_ALL)
+    if _ep["resource"] == "warehouses" and _ep["method"] in ("POST", "PATCH"):
+        _ep["roles"] = ["md"]
+    if _ep["method"] == "GET" and _ep["path"] == "/api/v1/warehouses/{id}/":
+        _ep["roles"] = list(_ALL)
+ENDPOINTS += [
+    _flow("POST", "/api/v1/warehouse-results/", "MD", ["md", "gm"],
+          "create", "warehouse-results", "api_v1.WarehousePayment"),
+    _flow("GET", "/api/v1/warehouse-results/", "MD", ["md", "gm"],
+          "list", "warehouse-results", "api_v1.WarehousePayment"),
+    _flow("GET", "/api/v1/warehouse-returns/", "Finished store",
+          ["finished_store", "gm", "md"], "list", "warehouse-returns",
+          "api_v1.WarehouseReturn"),
+    _flow("GET", "/api/v1/warehouse-returns/{id}/", "Finished store",
+          ["finished_store", "gm", "md"], "detail", "warehouse-returns",
+          "api_v1.WarehouseReturn"),
+    _flow("POST", "/api/v1/warehouse-returns/{id}/accept/",
+          "Finished store", ["finished_store"], "action",
+          "warehouse-returns", "api_v1.WarehouseReturn"),
+    _flow("POST", "/api/v1/warehouse-returns/{id}/reject/",
+          "Finished store", ["finished_store"], "action",
+          "warehouse-returns", "api_v1.WarehouseReturn"),
+    _flow("GET", "/api/v1/labour/", "MD", ["md"], "aggregate",
+          "labour", None),
+    _flow("POST", "/api/v1/labour/rates/", "MD", ["md"], "create",
+          "labour", "api_v1.LabourRate"),
+    _flow("POST", "/api/v1/labour/payments/", "MD", ["md"], "create",
+          "labour", "api_v1.LabourPayment"),
+    _flow("GET", "/api/v1/commission/", "MD", ["md", "gm", "sales_manager"],
+          "aggregate", "commission", None),
+    _flow("POST", "/api/v1/commission/", "MD", ["md"], "create",
+          "commission", "api_v1.CommissionRate"),
+    _custody("POST", "/api/v1/bran-collections/{id}/payments/", "Bran",
+             ["gm"], "action", "bran-payments", "api_v1.BranPayment"),
+    _custody("GET", "/api/v1/bran-collections/{id}/payments/", "Bran",
+             ["raw_store", "gm", "md"], "list", "bran-payments",
+             "api_v1.BranPayment"),
+    _custody("POST", "/api/v1/bran/collections/{id}/payments/", "Bran",
+             ["gm"], "action", "bran-payments", "api_v1.BranPayment"),
+    _flow("GET", "/api/v1/records-history/", "MD", ["md"], "aggregate",
+          "records-history", None),
+    _flow("GET", "/api/v1/reverse-acceptance-requests/", "MD",
+          _ALL, "list", "reverse-acceptance-requests",
+          "api_v1.ReverseAcceptanceRequest"),
+    _flow("GET", "/api/v1/reverse-acceptance-requests/{id}/", "MD",
+          _ALL, "detail", "reverse-acceptance-requests",
+          "api_v1.ReverseAcceptanceRequest"),
+    _flow("POST", "/api/v1/reverse-acceptance-requests/{id}/decision/",
+          "MD", ["md"], "action", "reverse-acceptance-requests",
+          "api_v1.ReverseAcceptanceRequest"),
+    _flow("POST", "/api/v1/reverse-acceptance-requests/{id}/approve/",
+          "MD", ["md"], "action", "reverse-acceptance-requests",
+          "api_v1.ReverseAcceptanceRequest"),
+    _flow("POST", "/api/v1/reverse-acceptance-requests/{id}/reject/",
+          "MD", ["md"], "action", "reverse-acceptance-requests",
+          "api_v1.ReverseAcceptanceRequest"),
 ]
 
 # Dedupe (2026-12-26): receipt-detail rows repeated three handover detail

@@ -559,8 +559,7 @@ class AppContractTests(Base):
                        "receiver_phone": "0801"})
         self.assertEqual(r.status_code, 422, r.content)
         fields = r.json()["fields"]
-        self.assertIn("state", fields)
-        self.assertIn("delivery_state", fields)
+        self.assertIn("warehouse_id", fields)
 
     def test_owed_breakdown_non_overlapping(self):
         SalesManagerStock.objects.create(officer=self.sm,

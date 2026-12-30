@@ -39,7 +39,15 @@ class ReportedSale(models.Model):
             self.total=Decimal(str(self.unit_price or 0))*int(self.packs or 0)
         self.total=Decimal(str(self.total)).quantize(Decimal('0.01'))
         from pricing.retained import split_sale
-        pct,commission,expected=split_sale(self.total,self.material,sale_date=self.date,pack_size_kg=self.pack_size_kg)
+        _pct=None
+        try:
+            from api_v1.contract_b import commission_pct_for
+            from api_v1.models import CommissionRate
+            if CommissionRate.objects.filter(sales_manager_id=self.recorded_by_id).exists():
+                _pct=commission_pct_for(self.recorded_by_id,self.material,self.date)
+        except Exception:
+            _pct=None
+        pct,commission,expected=split_sale(self.total,self.material,sale_date=self.date,pack_size_kg=self.pack_size_kg,pct_override=_pct)
         self.commission_pct=pct;self.commission_amount=commission;self.expected_company_amount=expected
         return super().save(*args,**kwargs)
     def delete(self,*args,**kwargs):raise ValueError('Sale reports cannot be deleted.')
@@ -72,7 +80,7 @@ class MoneyHandover(models.Model):
     amount=models.DecimalField(max_digits=14,decimal_places=2)
     reference=models.CharField(max_length=150,blank=True)
     note=models.CharField(max_length=500,blank=True)
-    status=models.CharField(db_index=True, max_length=20,choices=[('pending','Pending'),('confirmed','Confirmed'),('review','Needs review'),('returned','Returned'),('returned_confirmed','Return confirmed')],default='pending')
+    status=models.CharField(db_index=True, max_length=20,choices=[('pending','Pending'),('partial','Partial'),('confirmed','Confirmed'),('review','Needs review'),('returned','Returned'),('returned_confirmed','Return confirmed')],default='pending')
     return_confirmed_qty=models.DecimalField(max_digits=14,decimal_places=2,null=True,blank=True)
     return_confirmed_by=models.ForeignKey(User,on_delete=models.PROTECT,null=True,blank=True,related_name='money_handover_return_confirmed')
     return_confirmed_at=models.DateTimeField(null=True,blank=True)
@@ -99,7 +107,7 @@ class MoneyHandover(models.Model):
             models.CheckConstraint(condition=~Q(sender=models.F('recipient')),name='money_handover_distinct_people'),
             models.CheckConstraint(condition=Q(method__in=['cash','transfer']),name='money_handover_method_valid'),
             models.CheckConstraint(condition=Q(route__in=['sales_to_gm','gm_to_md']),name='money_handover_route_valid'),
-            models.CheckConstraint(condition=(Q(status='pending',decided_at__isnull=True,decided_by__isnull=True)|Q(status__in=['review','confirmed','returned','returned_confirmed'],decided_at__isnull=False,decided_by__isnull=False)),name='money_handover_decision_consistent'),
+            models.CheckConstraint(condition=(Q(status='pending',decided_at__isnull=True,decided_by__isnull=True)|Q(status__in=['partial','review','confirmed','returned','returned_confirmed'],decided_at__isnull=False,decided_by__isnull=False)),name='money_handover_decision_consistent'),
         ]
     def expected_outstanding_before(self):
         from decimal import Decimal

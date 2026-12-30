@@ -58,6 +58,15 @@ class AppPathAliasTests(Base):
                       f"/api/v1/production-handovers/{hid}/reverse-reject/",
                       {"note": "Wrong bags", "reason": "Wrong bags"})
         self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["data"]["reverse_status"],
+                         "waiting_for_md")
+        self.assertEqual(ProductionHolding.objects.get(
+            officer=self.prod, material="maize").bags, 10)
+        req = self.get("md1", "/api/v1/reverse-acceptance-requests/").json()["data"][0]
+        r = self.post("md1",
+                      f"/api/v1/reverse-acceptance-requests/{req['id']}/decision/",
+                      {"decision": "approve"})
+        self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(ProductionHolding.objects.get(
             officer=self.prod, material="maize").bags, 0)
         # Bran: GM confirms, then reverse-rejects via app resource path.
@@ -65,7 +74,7 @@ class AppPathAliasTests(Base):
                                    qty_sacks=20, received_by=self.raw)
         r = self.post("raw1", "/api/v1/bran/collections/",
                       {"material": "maize", "customer_name": "Buyer",
-                       "bags": 5})
+                       "customer_phone": "0800", "bags": 5})
         cid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
                       {"amount_paid": "5000", "payment_status": "full",
@@ -76,6 +85,14 @@ class AppPathAliasTests(Base):
                       {"note": "Customer returned bran",
                        "reason": "Customer returned bran"})
         self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["data"]["reverse_status"],
+                         "waiting_for_md")
+        req = self.get("md1", "/api/v1/reverse-acceptance-requests/").json()["data"][0]
+        r = self.post("md1",
+                      f"/api/v1/reverse-acceptance-requests/{req['id']}/decision/",
+                      {"decision": "approve"})
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.get("gm1", f"/api/v1/bran-collections/{cid}/")
         self.assertEqual(r.json()["data"]["status"], "rejected")
 
 
@@ -251,7 +268,7 @@ class ShortageTeamStockTests(Base):
                                    qty_sacks=20, received_by=self.raw)
         r = self.post("raw1", "/api/v1/bran/collections/",
                       {"material": "maize", "customer_name": "Buyer",
-                       "bags": 10})
+                       "customer_phone": "0800", "bags": 10})
         cid = r.json()["data"]["id"]
         r = self.post("gm1", f"/api/v1/bran/collections/{cid}/confirm/",
                       {"confirmed_bags": 7, "entry_type": "full",

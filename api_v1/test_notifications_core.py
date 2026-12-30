@@ -239,8 +239,10 @@ class NotifyEventTests(TestCase):
             self.assertEqual(sent["data"]["deep_link"], "noor://money/MNY-9")
         # In-app row keeps caller text + payload for the authenticated app.
         row = [r for r in rows if r.user_id == self.sender.pk][0]
-        self.assertEqual(row.payload, {"amount": 50000, "name": "Secret Name",
-                                       "action": "money_confirmed"})
+        self.assertEqual(row.payload["amount"], 50000)
+        self.assertEqual(row.payload["action"], "money_confirmed")
+        self.assertIn("resource", row.payload)
+        self.assertIn("record_id", row.payload)
         self.assertIn("50000", row.body)
 
     @override_settings(NOOR_PUSH_TRANSPORT=None)
