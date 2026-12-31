@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Accept Collection — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Accept Collection{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">COLLECTION</div><h1>Accept collection</h1></div></div>
@@ -8,8 +8,8 @@
 <div class="record-row"><span>Date</span><strong>{{ collection.date }}</strong></div>
 <div class="record-row"><span>Material</span><strong>{{ collection.get_material_type_display }}</strong></div>
 <div class="record-row"><span>Quantity</span><strong>{{ collection.qty_sacks }} 10 kg packs</strong></div>
-<div class="record-row"><span>Price / pack</span><strong>{% if collection.price_per_sack %}₦{{ collection.price_per_sack|floatformat:0 }}{% else %}—{% endif %}</strong></div>
-<div class="record-row"><span>Total value</span><strong>₦{{ collection.total_value|floatformat:0 }}</strong></div>
+<div class="record-row"><span>Price / pack</span><strong>{% if collection.price_per_sack %}₦{{ collection.price_per_sack|floatformat:0|intcomma }}{% else %}—{% endif %}</strong></div>
+<div class="record-row"><span>Total value</span><strong>₦{{ collection.total_value|floatformat:0|intcomma }}</strong></div>
 <div class="record-row"><span>Recorded by</span><strong>{{ collection.store_officer.full_name }}</strong></div>
 <div class="record-row"><span>Notes</span><strong>{{ collection.notes|default:"None" }}</strong></div>
 </div></section>

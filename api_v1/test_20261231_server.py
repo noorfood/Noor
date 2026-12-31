@@ -1,7 +1,7 @@
 """Noor server fixes 2026-12-31.
 
 1 Owed to company single source: Sales Managers (+team/customers),
-  Warehouses outstanding, GM not yet sent to MD; components sum to
+  Warehouses unpaid packs, GM not yet sent to MD; components sum to
   total; SM->GM confirmation moves the component; GM->MD send is
   Pending (not GM debt, never MD owing), MD confirmation clears it;
   warehouse result payment reduces warehouse + total; same figures
@@ -71,13 +71,18 @@ class OwedToCompanyTests(Base):
                          D("8100"))
         self.assertEqual(D(owed["components"]["warehouses"]),
                          D("80000"))
-        # GM: direct held 10000 + unpaid 5000, nothing sent yet.
+        # GM: direct-sale money received 10000 not sent to MD.
+        # Customer unpaid 5000 is not GM debt.
         self.assertEqual(D(owed["components"]["general_manager"]),
-                         D("15000"))
+                         D("10000"))
+        self.assertEqual(D(owed["direct_not_yet_sent_to_md"]),
+                         D("10000"))
+        self.assertEqual(D(owed["direct_customer_unpaid"]),
+                         D("5000"))
         self.assertEqual(
             sum(D(v) for v in owed["components"].values()),
             D(owed["owed_total"]))
-        self.assertEqual(D(owed["owed_total"]), D("103100"))
+        self.assertEqual(D(owed["owed_total"]), D("98100"))
         self.assertEqual(D(owed["md_owing"]), D("0"))
 
         # SM sends to GM: pending send stays with Sales Managers.
@@ -87,7 +92,7 @@ class OwedToCompanyTests(Base):
         mid = r.json()["data"]["id"]
         owed = self.owed()
         self.assertEqual(D(owed["with_sales_managers"]), D("8100"))
-        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("15000"))
+        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("10000"))
 
         # GM confirms: component moves SM -> GM, total unchanged.
         r = self.post("gm1", f"/api/v1/money-handovers/{mid}/confirm/",
@@ -95,8 +100,8 @@ class OwedToCompanyTests(Base):
         self.assertEqual(r.status_code, 200, r.content)
         owed = self.owed()
         self.assertEqual(D(owed["with_sales_managers"]), D("0"))
-        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("23100"))
-        self.assertEqual(D(owed["owed_total"]), D("103100"))
+        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("18100"))
+        self.assertEqual(D(owed["owed_total"]), D("98100"))
 
         # GM sends SM money to MD: Pending at once, leaves GM debt
         # and the total; never MD owing.
@@ -106,10 +111,10 @@ class OwedToCompanyTests(Base):
         self.assertEqual(r.status_code, 201, r.content)
         mid2 = r.json()["data"]["id"]
         owed = self.owed()
-        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("15000"))
+        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("10000"))
         self.assertEqual(D(owed["gm_to_md_pending"]), D("8100"))
         self.assertEqual(D(owed["md_owing"]), D("0"))
-        self.assertEqual(D(owed["owed_total"]), D("95000"))
+        self.assertEqual(D(owed["owed_total"]), D("90000"))
 
         # MD confirms: Pending clears, GM/total do not move again.
         r = self.post("md1", f"/api/v1/money-handovers/{mid2}/confirm/",
@@ -118,8 +123,8 @@ class OwedToCompanyTests(Base):
         owed = self.owed()
         self.assertEqual(D(owed["gm_to_md_pending"]), D("0"))
         self.assertEqual(D(owed["gm_to_md_confirmed"]), D("8100"))
-        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("15000"))
-        self.assertEqual(D(owed["owed_total"]), D("95000"))
+        self.assertEqual(D(owed["gm_not_yet_sent_to_md"]), D("10000"))
+        self.assertEqual(D(owed["owed_total"]), D("90000"))
 
     def test_warehouse_result_payment_reduces_warehouse_and_total(self):
         self.seed()
@@ -150,7 +155,7 @@ class OwedToCompanyTests(Base):
             D(cards["owed_with_warehouses"]["value"]), D("80000"))
         self.assertEqual(
             D(cards["owed_gm_not_yet_sent_to_md"]["value"]),
-            D("15000"))
+            D("10000"))
         r = self.get("md1", "/api/v1/reports/?period=all")
         self.assertEqual(r.status_code, 200, r.content)
         report = r.json()["data"]["figures"]

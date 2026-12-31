@@ -966,24 +966,91 @@ def _sales_channel_totals_impl(start=None, end=None):
     }
 
 
+def _sm_unsold(as_of=None):
+    """Unsold Sales Manager + team packs and their expected company
+    value (SM price net of retained commission -- the same money
+    basis as sold expected company money, so a pack moving from
+    unsold to sold does not change the SM debt by the commission).
+
+    Live: the custody stock rows for Sales Manager officers plus
+    packs still with team members. GM officer packs are never
+    included. At ``as_of``: packs received by Sales Managers up to
+    that date, less packs sold (own reported + team) up to that
+    date, per material, never below zero.
+    Returns (value, {material: packs})."""
+    from .custody import _expected_pack_value
+    D0 = Decimal("0")
+    packs = {"maize": D0, "wheat": D0}
+    value = D0
+    if as_of is None:
+        from .balances import officer_ids_for_role
+        Stock = _m("bag_stock.SalesManagerStock")
+        if Stock is not None:
+            for row in Stock.objects.filter(
+                    officer_id__in=officer_ids_for_role(
+                        "sales_manager")):
+                if row.material not in packs:
+                    continue
+                held = _dec(row.packs)
+                packs[row.material] += held
+                value += held * _expected_pack_value(
+                    "sales_manager", row.material, row.pack_size_kg)
+        try:
+            from .team_sales import all_team_goods
+            team = all_team_goods()
+        except Exception:
+            team = {}
+        for mat in packs:
+            held = _dec(team.get(mat))
+            packs[mat] += held
+            value += held * _expected_pack_value(
+                "sales_manager", mat, Decimal("10"))
+        return value, packs
+    from .balances import officer_ids_for_role
+    Goods = _m("bag_stock.SalesGoodsHandover")
+    Reported = _m("commerce.ReportedSale")
+    Team = _m("sales.SalesResult")
+    sm_ids = officer_ids_for_role("sales_manager")
+    for mat in packs:
+        received = _sum(Goods, "received_packs", material=mat,
+                        recipient_id__in=sm_ids, date__lte=as_of)
+        sold = _sum(Reported, "packs", material=mat,
+                    date__lte=as_of)
+        team_sold = _sum(Team, "qty_sold", material_type=mat,
+                         is_corrected=False, date__lte=as_of) \
+            + _sum(Team, "qty_pieces_sold", material_type=mat,
+                   is_corrected=False, date__lte=as_of) / Decimal("10")
+        packs[mat] = max(D0, received - sold - team_sold)
+        value += packs[mat] * _expected_pack_value(
+            "sales_manager", mat, Decimal("10"))
+    return value, packs
+
+
 def owed_to_company(month=None, as_of=None):
-    """Single source for OWED TO COMPANY (2026-12-31).
+    """Single source for OWED TO COMPANY (Sarah 2026-12-31).
 
     Three disjoint components sum to the total:
-    * sales_managers -- expected company money from Sales Manager
-      own + team sales (customer unpaid is inside this, never added
-      again) less SM money the GM has CONFIRMED receiving. A pending
-      SM->GM send still sits here; GM confirmation moves it.
-    * warehouses -- warehouse outstanding (snapshot value of packs
-      received, less result payments and accepted returns).
-    * general_manager -- direct-sale money held + direct customer
-      unpaid, plus SM money confirmed to the GM, less everything
-      the GM has SENT to the MD. A GM->MD send is Pending the moment
-      it is sent: it leaves the GM component (not GM debt) and is
-      never MD owing; MD confirmation only clears the Pending.
-    Unsold goods expected value and bran are NOT in this total.
-    ``month`` (past month) / ``as_of`` give the outstanding position
-    at that month/period end; no month is the live position.
+    * sales_managers -- sold money not yet sent to the GM
+      (expected company money from own + team sales, customer
+      unpaid inside it, less SM money the GM has CONFIRMED
+      receiving; a pending SM->GM send still sits here until the
+      GM confirms) PLUS the expected company value of unsold
+      packs with the Sales Manager and his team.
+    * warehouses -- unpaid packs still with warehouses at the MD
+      warehouse price (snapshot value received, less result
+      payments and accepted returns).
+    * general_manager -- direct-sale money balance not sent to
+      the MD plus Sales Manager money with the GM not sent to
+      the MD. Each part is exactly that Send-to-MD source's
+      Available figure. Unsold GM packs are NEVER GM debt, and
+      direct customer unpaid is not GM debt either (the GM cannot
+      send money he has not received). A GM->MD send is Pending
+      the moment it is sent: separate, not GM debt, never MD
+      owing; MD confirmation deducts it for good and only clears
+      the Pending (it never moves the GM figure a second time).
+    Bran is not in this total. ``month`` (past month) / ``as_of``
+    give the outstanding position at that month/period end; no
+    month is the live position.
     """
     return _memo(("agg", "owed_to_company",
                   (month, as_of.isoformat() if as_of else None)),
@@ -1047,10 +1114,17 @@ def _owed_to_company_impl(month=None, as_of=None):
                 corrections__status="approved").aggregate(
                     t=Sum("amount"))["t"])
 
-    # SM money moves to the GM component only on GM confirmation.
-    sm_confirmed_to_gm = receipts(route="sales_to_gm")
+    # SM money moves to the GM component only on GM confirmation
+    # (MoneyHandover receipts plus website SM payments confirmed
+    # by the GM -- the same movement recorded on the website).
+    from .balances import legacy_gm_confirmed, legacy_gm_pending, \
+        legacy_sm_confirmed
+    sm_confirmed_to_gm = receipts(route="sales_to_gm") \
+        + legacy_sm_confirmed(as_of=as_of)
 
-    # --- Direct sales (GM): money held + customer unpaid ---
+    # --- Direct sales (GM): money actually received and held.
+    # Customer unpaid is tracked separately below; it is never GM
+    # debt and never part of the GM component. ---
     direct_held = D0
     direct_unpaid = D0
     direct_total = D0
@@ -1072,9 +1146,10 @@ def _owed_to_company_impl(month=None, as_of=None):
             direct_total += _dec(total)
             if _dec(total) > held:
                 direct_unpaid += _dec(total) - held
-    direct_base = direct_held + direct_unpaid
-
-    # --- GM -> MD: sent = Pending + MD-confirmed; both leave GM ---
+    # --- GM -> MD: sent = Pending + MD-confirmed; both leave GM.
+    # Pending is a send still waiting for the MD (pending/review).
+    # A part-confirmed send's shortfall stays owing on the GM, so
+    # it is back in his not-yet-sent balance, not Pending. ---
     # Bran-source sends are not part of owed to company and never
     # deduct from these components.
     sent_sources = ("direct_sales", "sales_manager_money", "")
@@ -1102,9 +1177,15 @@ def _owed_to_company_impl(month=None, as_of=None):
             decided_after = bool(
                 as_of and h.decided_at
                 and h.decided_at.date() > as_of)
-            if h.status in ("pending", "review", "partial") \
+            if h.status in ("pending", "review") \
                     or decided_after:
                 pending_by_source[h.source or ""] += remainder
+    # Website GM remittances are direct-source sends: pending_md
+    # is Pending separate, confirmed deducts for good.
+    pending_by_source["direct_sales"] += legacy_gm_pending(as_of=as_of)
+    confirmed_by_source["direct_sales"] += legacy_gm_confirmed(
+        as_of=as_of)
+    gm_confirmed_by_md += legacy_gm_confirmed(as_of=as_of)
     gm_pending_to_md = sum(pending_by_source.values(), D0)
     gm_sent_to_md = gm_pending_to_md + gm_confirmed_by_md
     sent_by_source = {src: pending_by_source[src]
@@ -1140,10 +1221,37 @@ def _owed_to_company_impl(month=None, as_of=None):
     except Exception:
         wh_rows = []
 
-    sm_owing = sm_expected + opening["sales_manager"] \
+    # --- Sales Manager debt: sold money not sent to the GM plus
+    # the expected company value of unsold SM/team packs. ---
+    sm_sold_not_sent = sm_expected + opening["sales_manager"] \
         - sm_confirmed_to_gm
-    gm_owing = direct_base + opening["gm"] + sm_confirmed_to_gm \
-        - gm_sent_to_md
+    sm_unsold_value, sm_unsold_packs = _sm_unsold(as_of)
+    sm_owing = sm_sold_not_sent + sm_unsold_value
+
+    # --- GM debt: each Send-to-MD source's Available figure.
+    # Direct = direct-sale money received, less direct-source
+    # sends (Pending and MD-confirmed alike). Manager = SM money
+    # the GM confirmed receiving, less manager-source sends.
+    # Legacy sends with no source are attributed across the GM's
+    # direct / manager / bran pools in proportion, exactly as
+    # balances.gm_money_pools does, so each not-yet-sent figure
+    # here equals that source's Available on Send to MD. Unsold
+    # GM packs and direct customer unpaid never enter this. ---
+    BranSale = _m("production.BrandSale")
+    bran_gross = _sum(BranSale, "amount_cash", **dflt()) \
+        + _sum(BranSale, "amount_transfer", **dflt())
+    legacy_sent = sent_by_source[""]
+    pool_gross = direct_held + sm_confirmed_to_gm + bran_gross
+    legacy_direct = (legacy_sent * direct_held / pool_gross
+                     if pool_gross > 0 else D0)
+    legacy_manager = (legacy_sent * sm_confirmed_to_gm / pool_gross
+                      if pool_gross > 0 else D0)
+    direct_not_yet_sent = direct_held \
+        - sent_by_source["direct_sales"] - legacy_direct
+    manager_not_yet_sent = sm_confirmed_to_gm \
+        - sent_by_source["sales_manager_money"] - legacy_manager
+    gm_owing = direct_not_yet_sent + manager_not_yet_sent \
+        + opening["gm"]
     total = sm_owing + warehouse_owing + gm_owing
     with_customers = sm_customer_owed + direct_unpaid
     basis_label = ("outstanding_at_month_end" if as_of and month
@@ -1162,9 +1270,11 @@ def _owed_to_company_impl(month=None, as_of=None):
         },
         "component_rows": [
             {"key": "sales_managers",
-             "label": "Sales Managers (with team and customers)",
+             "label": "Sales Managers (sold money not sent to GM "
+                      "+ unsold packs)",
              "amount": _s(sm_owing)},
-            {"key": "warehouses", "label": "Warehouses outstanding",
+            {"key": "warehouses",
+             "label": "Warehouses (unpaid packs at MD price)",
              "amount": _s(warehouse_owing)},
             {"key": "general_manager",
              "label": "General Manager (not yet sent to MD)",
@@ -1179,6 +1289,13 @@ def _owed_to_company_impl(month=None, as_of=None):
         "sm_owing": _s(sm_owing),
         "sales_manager_owing": _s(sm_owing),
         "sm_expected_company_money": _s(sm_expected),
+        "sm_sold_money_not_sent_to_gm": _s(sm_sold_not_sent),
+        "sm_sold_not_sent": _s(sm_sold_not_sent),
+        "sm_unsold_packs_value": _s(sm_unsold_value),
+        "sm_unsold_value": _s(sm_unsold_value),
+        "sm_unsold_packs": _s(sum(sm_unsold_packs.values(), D0)),
+        "sm_unsold_packs_by_material": {
+            m: _s(v) for m, v in sm_unsold_packs.items()},
         "sm_customer_owed": _s(sm_customer_owed),
         "team_customer_owed": _s(team_customer_owed),
         "sm_confirmed_to_gm": _s(sm_confirmed_to_gm),
@@ -1199,15 +1316,19 @@ def _owed_to_company_impl(month=None, as_of=None):
         "direct_customer_unpaid": _s(direct_unpaid),
         "direct_customer_owed": _s(direct_unpaid),
         "direct_sales_total": _s(direct_total),
-        # Direct sub-part of the GM component (direct held/unpaid
-        # less direct-source sends to MD); the rest of the GM
-        # component is confirmed SM money not yet sent, less any
-        # legacy unsourced sends.
-        "direct_owing": _s(direct_base
-                           - sent_by_source["direct_sales"]),
-        "gm_held_confirmed_sm_money": _s(
-            sm_confirmed_to_gm - sent_by_source["sales_manager_money"]),
+        # The two GM sub-parts. Each equals that Send-to-MD
+        # source's Available figure; together (plus any opening
+        # money baseline) they are the GM component. Unsold GM
+        # packs are never in either part.
+        "direct_owing": _s(direct_not_yet_sent),
+        "direct_not_yet_sent_to_md": _s(direct_not_yet_sent),
+        "direct_sales_not_yet_sent": _s(direct_not_yet_sent),
+        "manager_not_yet_sent_to_md": _s(manager_not_yet_sent),
+        "sales_manager_money_not_yet_sent": _s(manager_not_yet_sent),
+        "gm_held_confirmed_sm_money": _s(manager_not_yet_sent),
         "gm_confirmed_sm_money": _s(sm_confirmed_to_gm),
+        "gm_opening_money": _s(opening["gm"]),
+        "sm_opening_money": _s(opening["sales_manager"]),
         # GM -> MD Pending: sent, not GM debt, never MD owing.
         "gm_to_md_pending": _s(gm_pending_to_md),
         "pending_to_md": _s(gm_pending_to_md),
@@ -1221,25 +1342,31 @@ def _owed_to_company_impl(month=None, as_of=None):
             k or "unsourced": _s(v)
             for k, v in confirmed_by_source.items()},
         "md_owing": "0.00",
-        # Customer unpaid is a subset of the SM + GM components,
-        # shown separately and never added again.
+        # Customer unpaid shown separately, never added again:
+        # SM customer unpaid sits inside the SM sold-money part;
+        # direct customer unpaid is owed by customers, not by
+        # the GM, and is outside the GM component.
         "with_customers": _s(with_customers),
         "customer_owed_total": _s(with_customers),
         "basis": (
-            "Owed to company = Sales Managers + Warehouses "
-            "outstanding + General Manager not yet sent to MD. "
-            "Sales Managers = expected company money from own and "
-            "team sales (customer unpaid inside it) less SM money "
+            "Owed to company = Sales Managers + Warehouses + "
+            "General Manager. Sales Managers = sold money not "
+            "sent to the GM (expected company money from own and "
+            "team sales, customer unpaid inside it, less SM money "
             "the GM confirmed receiving; a pending SM to GM send "
-            "stays with Sales Managers until the GM confirms. "
-            "Warehouses = snapshot value received less warehouse "
-            "result payments and accepted returns. General Manager "
-            "= direct-sale money held plus direct customer unpaid "
-            "plus SM money confirmed to the GM, less all GM money "
-            "sent to the MD; a GM to MD send is Pending from when "
-            "it is sent (not GM debt, never MD owing) and MD "
-            "confirmation only clears that Pending. Unsold goods "
-            "and bran are not in this total."
+            "stays with Sales Managers until the GM confirms) "
+            "plus the expected company value of unsold packs "
+            "with the Sales Manager and his team. Warehouses = "
+            "unpaid packs still with warehouses at the MD "
+            "warehouse price. General Manager = direct-sale "
+            "money balance not sent to the MD plus Sales Manager "
+            "money with the GM not sent to the MD, each equal to "
+            "that Send-to-MD source's Available figure; unsold "
+            "GM packs are never GM debt. A GM to MD send is "
+            "Pending from when it is sent (separate, not GM "
+            "debt, never MD owing); MD confirmation deducts it "
+            "for good and only clears that Pending. Bran is not "
+            "in this total."
             + (" Position at the end of the selected month/period."
                if as_of else " Live position.")),
     }
@@ -1502,6 +1629,9 @@ def _dashboard_figures_impl(role, user, month=None):
         else:
             figures["sm_liability"] = _sm_liability(user)
         _tot = figures.get("totals") or {}
+        if not _month and _tot.get("owes_company") is not None:
+            # SM debt definition: sold money not sent + unsold packs.
+            figures["sm_liability"]["amount"] = _tot.get("owes_company")
         figures["sm_figures"] = {
             "gross_sold": _tot.get("gross_sold_money"),
             "sold_still_held": _tot.get("sold_still_held"),
@@ -2913,15 +3043,20 @@ def _report_extras(start, end, user, role):
                       _owed["gm_not_yet_sent_to_md"],
                   "gm_to_md_pending": _owed["gm_to_md_pending"],
                   "direct_owing": _owed["direct_owing"],
+                  "direct_not_yet_sent_to_md":
+                      _owed["direct_not_yet_sent_to_md"],
+                  "manager_not_yet_sent_to_md":
+                      _owed["manager_not_yet_sent_to_md"],
+                  "sm_sold_money_not_sent_to_gm":
+                      _owed["sm_sold_money_not_sent_to_gm"],
+                  "sm_unsold_packs_value":
+                      _owed["sm_unsold_packs_value"],
                   "with_customers": _owed["with_customers"],
                   "customer_total": _s(owed_total),
                   "period_customer_owed": _s(owed_total),
                   "customers": owed_customers,
                   "count": len(owed_rows),
-                  "basis": "owed total = Sales Managers + "
-                           "Warehouses outstanding + General "
-                           "Manager not yet sent to MD, outstanding "
-                           "at the period end. customer_total is "
+                  "basis": _owed["basis"] + " customer_total is "
                            "the unpaid balance on reported/direct "
                            "sales dated in the selected period, "
                            "shown separately."}

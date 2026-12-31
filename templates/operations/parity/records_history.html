@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}{% block title %}Records History{% endblock %}{% block breadcrumb %}Records History{% endblock %}
+{% extends 'rebuild/base.html' %}{% load humanize %}{% block title %}Records History{% endblock %}{% block breadcrumb %}Records History{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Records History</h1></div>
 <a class="button button-primary" href="?month={{ month }}&search={{ search|urlencode }}&format=csv">Export CSV</a></div>
@@ -8,7 +8,7 @@
 <button class="button button-secondary btn-sm" type="submit">Filter</button></form>
 <section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">{{ month }}</span><h2>{{ total }} record{{ total|pluralize }}</h2></div></div>
 <div class="table-scroll"><table><thead><tr><th>Date</th><th>Receipt</th><th>Who</th><th>Action</th><th>To</th><th>Material</th><th class="number">Qty</th><th class="number">Amount</th><th>Status</th></tr></thead><tbody>
-{% for r in page %}<tr><td>{{ r.date }}</td><td>{{ r.reference }}</td><td>{{ r.who }}</td><td>{{ r.what }}</td><td>{{ r.whom }}</td><td>{{ r.material }}</td><td class="number">{{ r.quantity }}</td><td class="number">{% if r.amount %}₦{{ r.amount }}{% endif %}</td><td><span class="status-pill">{{ r.status }}</span></td></tr>
+{% for r in page %}<tr><td>{{ r.date }}</td><td>{{ r.reference }}</td><td>{{ r.who }}</td><td>{{ r.what }}</td><td>{{ r.whom }}</td><td>{{ r.material }}</td><td class="number">{{ r.quantity }}</td><td class="number">{% if r.amount %}₦{{ r.amount|intcomma }}{% endif %}</td><td><span class="status-pill">{{ r.status }}</span></td></tr>
 {% empty %}<tr><td colspan="9" class="empty-state">No records for this month.</td></tr>{% endfor %}
 </tbody></table></div>
 {% if page.has_other_pages %}<div class="form-actions">{% if page.has_previous %}<a class="button button-secondary" href="?month={{ month }}&search={{ search|urlencode }}&page={{ page.previous_page_number }}">Previous</a>{% endif %}<span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% if page.has_next %}<a class="button button-secondary" href="?month={{ month }}&search={{ search|urlencode }}&page={{ page.next_page_number }}">Next</a>{% endif %}</div>{% endif %}

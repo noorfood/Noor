@@ -1,8 +1,8 @@
-{% extends 'rebuild/base.html' %}{% block title %}Record warehouse result{% endblock %}{% block breadcrumb %}Record warehouse result{% endblock %}
+{% extends 'rebuild/base.html' %}{% load humanize %}{% block title %}Record warehouse result{% endblock %}{% block breadcrumb %}Record warehouse result{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">WAREHOUSE</div><h1>Record warehouse result</h1></div></div>
 <section class="panel form-panel"><div class="form-heading"><h2>{% if locked %}{{ locked.warehouse_name }}{% else %}Record result{% endif %}</h2>
-{% if locked %}<p class="field-hint">Maize: {{ locked.by_material.maize.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.maize.owe }} &nbsp;·&nbsp; Wheat: {{ locked.by_material.wheat.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.wheat.owe }}</p>{% endif %}</div>
+{% if locked %}<p class="field-hint">Maize: {{ locked.by_material.maize.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.maize.owe|intcomma }} &nbsp;·&nbsp; Wheat: {{ locked.by_material.wheat.packs_with_warehouse }} packs with warehouse · owed ₦{{ locked.by_material.wheat.owe|intcomma }}</p>{% endif %}</div>
 <form method="post">{% csrf_token %}
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <div class="form-grid">
@@ -23,6 +23,6 @@
 <a class="button button-secondary" href="{% url 'operations:warehouse_accounts' %}">Cancel</a></div>
 </form></section>
 <script>
-(function(){var sel=document.getElementById('warehouse_name'),out=document.getElementById('packs-with-warehouse');if(!sel||!out)return;function show(){var o=sel.options[sel.selectedIndex];if(!o||!o.value){out.textContent='';return;}out.textContent='Maize: '+o.dataset.maizePacks+' packs with warehouse · owed ₦'+o.dataset.maizeOwe+' · Wheat: '+o.dataset.wheatPacks+' packs with warehouse · owed ₦'+o.dataset.wheatOwe;}sel.addEventListener('change',show);show();})();
+(function(){var sel=document.getElementById('warehouse_name'),out=document.getElementById('packs-with-warehouse');if(!sel||!out)return;function money(v){var n=Number(v);return isNaN(n)?v:n.toLocaleString('en-NG',{minimumFractionDigits:2,maximumFractionDigits:2});}function show(){var o=sel.options[sel.selectedIndex];if(!o||!o.value){out.textContent='';return;}out.textContent='Maize: '+o.dataset.maizePacks+' packs with warehouse · owed ₦'+money(o.dataset.maizeOwe)+' · Wheat: '+o.dataset.wheatPacks+' packs with warehouse · owed ₦'+money(o.dataset.wheatOwe);}sel.addEventListener('change',show);show();})();
 </script>
 {% endblock %}

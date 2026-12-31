@@ -1,15 +1,15 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Verify GM Remittance — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Verify GM Remittance{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">REMITTANCE</div><h1>Confirm GM remittance</h1></div></div>
 <div class="notice">MD verification required. Confirm only after verifying receipt of this amount.</div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">REMITTANCE</span><h2>Remittance details</h2></div></div>
-<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Total</span></div><span class="metric-value">₦{{ remittance.total|floatformat:0 }}</span></div></div>
+<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Total</span></div><span class="metric-value">₦{{ remittance.total|floatformat:0|intcomma }}</span></div></div>
 <div class="record-list">
 <div class="record-row"><span>GM / manager</span><strong>{{ remittance.recorded_by.full_name }}</strong></div>
 <div class="record-row"><span>Payment date</span><strong>{{ remittance.date }}</strong></div>
-<div class="record-row"><span>Cash component</span><strong>₦{{ remittance.amount_cash|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Transfer component</span><strong>₦{{ remittance.amount_transfer|floatformat:0 }}</strong></div>
+<div class="record-row"><span>Cash component</span><strong>₦{{ remittance.amount_cash|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Transfer component</span><strong>₦{{ remittance.amount_transfer|floatformat:0|intcomma }}</strong></div>
 <div class="record-row"><span>GM notes</span><strong>{{ remittance.notes|default:"—" }}</strong></div>
 </div></section>
 <section class="panel form-panel"><div class="form-heading"><h2>Decision</h2></div>

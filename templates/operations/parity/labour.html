@@ -1,8 +1,8 @@
-{% extends 'rebuild/base.html' %}{% block title %}Labour{% endblock %}{% block breadcrumb %}Labour{% endblock %}
+{% extends 'rebuild/base.html' %}{% load humanize %}{% block title %}Labour{% endblock %}{% block breadcrumb %}Labour{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGING DIRECTOR</div><h1>Labour</h1></div></div>
 <div class="metric-grid">
-<div class="metric-card"><strong class="metric-value">₦{{ data.total }}</strong><span class="metric-label">Labour money added up (accrued) · {{ data.bags_milled }} bags milled</span></div>
+<div class="metric-card"><strong class="metric-value">₦{{ data.total|intcomma }}</strong><span class="metric-label">Labour money added up (accrued) · {{ data.bags_milled }} bags milled</span></div>
 </div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Labour rates</h2></div>

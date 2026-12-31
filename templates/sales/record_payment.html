@@ -1,12 +1,12 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Record Payment — Sale #{{ sale.pk }}{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Record Payment — Sale #{{ sale.pk }}{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PAYMENT</div><h1>Record payment — Sale #{{ sale.pk }}</h1></div></div>
 <p>Payment from {{ sale.display_person }} ({% if sale.channel == 'company' %}Company direct sale{% elif sale.channel == 'sales_manager' %}Sales manager{% elif sale.channel == 'promoter' %}Sales promoter{% elif sale.channel == 'driver' %}Vehicle driver{% else %}{{ sale.get_channel_display }}{% endif %}).</p>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Net payable</span></div><span class="metric-value">₦{{ sale.net_payable|floatformat:0 }}</span><span class="metric-label">After commission</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Already received</span></div><span class="metric-value">₦{{ sale.total_paid|floatformat:0 }}</span><span class="metric-label">Confirmed payments</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding now</span></div><span class="metric-value">₦{{ sale.amount_outstanding|floatformat:0 }}</span>{% if sale.amount_outstanding <= 0 %}<span class="metric-label">Fully settled</span>{% else %}<span class="metric-label">Pending balance</span>{% endif %}</div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Net payable</span></div><span class="metric-value">₦{{ sale.net_payable|floatformat:0|intcomma }}</span><span class="metric-label">After commission</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Already received</span></div><span class="metric-value">₦{{ sale.total_paid|floatformat:0|intcomma }}</span><span class="metric-label">Confirmed payments</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding now</span></div><span class="metric-value">₦{{ sale.amount_outstanding|floatformat:0|intcomma }}</span>{% if sale.amount_outstanding <= 0 %}<span class="metric-label">Fully settled</span>{% else %}<span class="metric-label">Pending balance</span>{% endif %}</div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Sale status</span></div><span class="metric-value">{% if sale.status == 'pending' %}Goods not yet given{% elif sale.status == 'issued' %}Goods given{% elif sale.status == 'paid' %}Fully paid{% elif sale.status == 'partial' %}Part paid{% else %}{{ sale.get_status_display }}{% endif %}</span></div>
 </div>
 {% if sale.amount_outstanding <= 0 %}
@@ -34,9 +34,9 @@
 {% for pmt in payments %}
 <tr>
 <td><strong>{{ pmt.date }}</strong></td>
-<td class="number">{{ pmt.amount_cash|floatformat:0 }}</td>
-<td class="number">{{ pmt.amount_transfer|floatformat:0 }}</td>
-<td class="number"><strong>₦{{ pmt.total|floatformat:0 }}</strong></td>
+<td class="number">{{ pmt.amount_cash|floatformat:0|intcomma }}</td>
+<td class="number">{{ pmt.amount_transfer|floatformat:0|intcomma }}</td>
+<td class="number"><strong>₦{{ pmt.total|floatformat:0|intcomma }}</strong></td>
 <td>{{ pmt.recorded_by.full_name }}</td>
 <td>{{ pmt.notes|default:"—" }}</td>
 </tr>

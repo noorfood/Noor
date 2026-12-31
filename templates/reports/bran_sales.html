@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Bran Sales History — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Bran Sales History{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">BRAN SALES</div><h1>Bran sales</h1></div>{% if current_user.role == 'store_officer' %}<div><a class="button button-primary" href="{% url 'sales:record_bran_receipt' %}">Record bran received</a> <a class="button button-secondary" href="{% url 'sales:record_bran_sale' %}">Record bran sale</a></div>{% endif %}</div>
@@ -17,9 +17,9 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bran on hand</span></div><span class="metric-value">{{ balance_maize }} bags</span><span class="metric-label">Received minus sold</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bran on hand</span></div><span class="metric-value">{{ balance_wheat }} bags</span><span class="metric-label">Received minus sold</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Bags sold</span></div><span class="metric-value">{{ summary.total_sacks|default:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Total value</span></div><span class="metric-value">₦{{ summary.total_value|floatformat:0|default:"0" }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Cash received</span></div><span class="metric-value">₦{{ summary.total_cash|floatformat:0|default:"0" }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Transfer received</span></div><span class="metric-value">₦{{ summary.total_transfer|floatformat:0|default:"0" }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Total value</span></div><span class="metric-value">₦{{ summary.total_value|floatformat:0|default:"0"|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Cash received</span></div><span class="metric-value">₦{{ summary.total_cash|floatformat:0|default:"0"|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Transfer received</span></div><span class="metric-value">₦{{ summary.total_transfer|floatformat:0|default:"0"|intcomma }}</span></div>
 </div>
 {% if bran_receipts %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">BRAN RECEIVED</span><h2>Bran received from milling</h2></div><span>{{ received_total }} bags</span></div><div class="table-scroll"><table>
@@ -36,7 +36,7 @@
 <thead><tr><th>Date</th><th>Buyer</th><th>Material</th><th class="number">Bags</th><th class="number">Price per bag (₦)</th><th class="number">Total (₦)</th><th>Recorded by</th><th>Notes</th></tr></thead>
 <tbody>
 {% for b in bran_sales %}
-<tr><td>{{ b.date|date:"M d, Y" }}</td><td><strong>{{ b.buyer_name }}</strong></td><td><span class="status-pill">{{ b.get_material_type_display }}</span></td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.price_per_sack|floatformat:0 }}</td><td class="number">{{ b.total_amount|floatformat:0 }}</td><td>{{ b.recorded_by.full_name }}</td><td>{{ b.notes|default:"—" }}</td></tr>
+<tr><td>{{ b.date|date:"M d, Y" }}</td><td><strong>{{ b.buyer_name }}</strong></td><td><span class="status-pill">{{ b.get_material_type_display }}</span></td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.price_per_sack|floatformat:0|intcomma }}</td><td class="number">{{ b.total_amount|floatformat:0|intcomma }}</td><td>{{ b.recorded_by.full_name }}</td><td>{{ b.notes|default:"—" }}</td></tr>
 {% empty %}
 <tr><td colspan="8" class="empty-state">No bran sales match the current filter.</td></tr>
 {% endfor %}

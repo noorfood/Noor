@@ -1,13 +1,13 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Record Payment to Company — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Record Payment to Company{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PAYMENT</div><h1>Record payment to company</h1></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ outstanding|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Money from team</span></div><span class="metric-value">₦{{ money_from_team|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Money paid to company</span></div><span class="metric-value">₦{{ money_paid_to_company|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Money pending</span></div><span class="metric-value">₦{{ money_pending|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Cash in hand</span></div><span class="metric-value">₦{{ cash_in_hand|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ outstanding|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money from team</span></div><span class="metric-value">₦{{ money_from_team|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money paid to company</span></div><span class="metric-value">₦{{ money_paid_to_company|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money pending</span></div><span class="metric-value">₦{{ money_pending|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Cash in hand</span></div><span class="metric-value">₦{{ cash_in_hand|floatformat:0|intcomma }}</span></div>
 </div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Payment</h2></div>
@@ -26,7 +26,7 @@
 <thead><tr><th>S/N</th><th>Date</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>GM notes</th></tr></thead>
 <tbody>
 {% for p in payments %}
-<tr><td>{{ forloop.counter }}</td><td>{{ p.date }}</td><td class="number">₦{{ p.amount_cash|floatformat:0 }}</td><td class="number">₦{{ p.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ p.total|floatformat:0 }}</strong></td><td>{{ p.gm_notes|default:"—" }}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ p.date }}</td><td class="number">₦{{ p.amount_cash|floatformat:0|intcomma }}</td><td class="number">₦{{ p.amount_transfer|floatformat:0|intcomma }}</td><td class="number"><strong>₦{{ p.total|floatformat:0|intcomma }}</strong></td><td>{{ p.gm_notes|default:"—" }}</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}

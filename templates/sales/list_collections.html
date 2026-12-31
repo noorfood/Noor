@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}My Bags from Store — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}My Bags from Store{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">COLLECTIONS</div><h1>Bags collected from store</h1></div></div>
@@ -6,7 +6,7 @@
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags with me</span></div><span class="metric-value">{{ maize_holding }} bags</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags with me</span></div><span class="metric-value">{{ wheat_holding }} bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Money owed to company</span></div><span class="metric-value">₦{{ money_outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money owed to company</span></div><span class="metric-value">₦{{ money_outstanding|floatformat:0|intcomma }}</span></div>
 </div>
 {% endif %}
 <div class="form-actions">{% if current_user.role == 'sales_manager' %}<a class="button button-primary" href="{% url 'sales:record_sm_payment' %}">Record payment to company</a>{% endif %}<a class="button button-secondary" href="{% url 'sales:dashboard' %}">Back to dashboard</a></div>
@@ -16,7 +16,7 @@
 <tbody>
 {% for c in collections %}
 <tr>
-<td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td><span class="status-pill">{{ c.get_material_type_display }}</span></td><td class="number"><strong>{{ c.qty_sacks }}</strong></td><td class="number">{% if c.price_per_sack %}₦{{ c.price_per_sack|floatformat:0 }}{% else %}—{% endif %}</td><td class="number">{% if c.total_value %}₦{{ c.total_value|floatformat:0 }}{% else %}—{% endif %}</td>
+<td>{{ forloop.counter }}</td><td>{{ c.date }}</td><td><span class="status-pill">{{ c.get_material_type_display }}</span></td><td class="number"><strong>{{ c.qty_sacks }}</strong></td><td class="number">{% if c.price_per_sack %}₦{{ c.price_per_sack|floatformat:0|intcomma }}{% else %}—{% endif %}</td><td class="number">{% if c.total_value %}₦{{ c.total_value|floatformat:0|intcomma }}{% else %}—{% endif %}</td>
 <td>{% if c.status == 'pending' %}<span class="status-pill">{% if current_user.role == 'sales_manager' %}Waiting{% else %}Pending{% endif %}</span>{% elif c.status == 'accepted' %}<span class="status-pill">Accepted</span>{% else %}<span class="status-pill">Rejected</span>{% endif %}</td>
 {% if current_user.role != 'sales_manager' %}<td>{{ c.sales_manager.full_name }}</td>{% endif %}
 <td>{{ c.store_officer.full_name }}</td>

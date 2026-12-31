@@ -928,10 +928,16 @@ def _fp_period(start, end, key):
             "warehouses": _owed["components"]["warehouses"],
             "general_manager":
                 _owed["components"]["general_manager"]},
-        # Period-sale detail kept separate (not the owed total):
-        # unpaid on this period's direct/SM/bran sales.
+        # Period-sale detail kept separate (not the owed total,
+        # and not GM/SM debt): customer unpaid on this period's
+        # direct/SM/bran sales. Owed to company above is SM sold
+        # not sent + unsold packs, warehouses unpaid packs, and
+        # GM direct + manager money not yet sent to MD.
         "period_owed_detail": {k: money_s(v)
                                for k, v in owed_by.items()},
+        "period_owed_detail_basis": (
+            "Customer unpaid on this period's sales only; not "
+            "the owed-to-company total and not GM debt."),
         "followup_collected": {
             "direct": money_s(direct_follow_period),
             "reported": money_s(reported_follow_period)},

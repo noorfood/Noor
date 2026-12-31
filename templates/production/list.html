@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Production Records — Noor Foods{% endblock %}{% block nav_production %}active{% endblock %}{% block breadcrumb %}Production Records{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Production records</h1></div><div>
@@ -38,8 +38,8 @@
 <td><span class="status-pill">{{ m.get_shift_display }}</span></td>
 <td><span class="status-pill">{{ m.get_material_type_display }}</span></td>
 <td class="number">{{ m.bags_milled_new }}</td>
-<td class="number">{{ m.bulk_powder_kg|floatformat:1 }}</td>
-<td class="number">{{ m.loss_pct|floatformat:1 }}%</td>
+<td class="number">{{ m.bulk_powder_kg|floatformat:1|intcomma }}</td>
+<td class="number">{{ m.loss_pct|floatformat:1|intcomma }}%</td>
 <td><span class="status-pill">{{ m.get_flag_level_display }}</span></td>
 <td>{{ m.production_officer.full_name }}</td>
 </tr>

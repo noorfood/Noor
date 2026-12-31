@@ -36,7 +36,7 @@ class CustodyCardsTests(TestCase):
         })
         self.assertIn('Available 7 packs · Pending 3 packs · Total 10 packs',
                       html)
-        self.assertIn('Available ₦5000 · Pending ₦2000 · Total ₦7000',
+        self.assertIn('Available ₦5,000 · Pending ₦2,000 · Total ₦7,000',
                       html)
         self.assertNotIn('naira', html)
 

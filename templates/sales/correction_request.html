@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Request Sales Correction — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Request Sales Correction{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">CORRECTIONS</div><h1>Request a sales correction</h1></div></div>
@@ -10,7 +10,7 @@
 <div class="form-grid">
 <div class="field"><label for="id_result">Sales result to correct</label><select name="sales_result_id" id="id_result" required>
 <option value="">Select a result</option>
-{% for r in results %}<option value="{{ r.pk }}">#{{ r.pk }} · {{ r.sales_person.name }} · {{ r.date }} · {{ r.get_material_type_display }} · {{ r.qty_sold }} packs · ₦{{ r.net_due_to_company }}</option>{% endfor %}
+{% for r in results %}<option value="{{ r.pk }}">#{{ r.pk }} · {{ r.sales_person.name }} · {{ r.date }} · {{ r.get_material_type_display }} · {{ r.qty_sold }} packs · ₦{{ r.net_due_to_company|intcomma }}</option>{% endfor %}
 </select></div>
 <div class="field field-wide"><label for="id_reason">Reason</label><textarea name="reason" id="id_reason" rows="3" required></textarea></div>
 </div>

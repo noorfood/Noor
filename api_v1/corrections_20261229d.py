@@ -314,7 +314,16 @@ def md_cards(figures):
             **money_card(owed.get("owed_total")),
             "components": owed.get("components"),
             "component_rows": owed.get("component_rows"),
-            "gm_to_md_pending": owed.get("gm_to_md_pending")},
+            "sm_sold_money_not_sent_to_gm":
+                owed.get("sm_sold_money_not_sent_to_gm"),
+            "sm_unsold_packs_value":
+                owed.get("sm_unsold_packs_value"),
+            "direct_not_yet_sent_to_md":
+                owed.get("direct_not_yet_sent_to_md"),
+            "manager_not_yet_sent_to_md":
+                owed.get("manager_not_yet_sent_to_md"),
+            "gm_to_md_pending": owed.get("gm_to_md_pending"),
+            "basis": owed.get("basis")},
         "owed_with_sales_managers": money_card(
             owed.get("with_sales_managers")),
         "owed_with_warehouses": money_card(

@@ -126,7 +126,7 @@ class OversightAndWeeklyTests(TestCase):
         resp = self.client.get(reverse('reports:weekly_summary'))
         self.assertContains(resp, 'What each person did this week')
         self.assertContains(resp, 'General Manager')
-        self.assertContains(resp, '16000')
+        self.assertContains(resp, '16,000')
 
     def test_outstanding_list_shows_name_and_balance_only(self):
         DirectSalePayment.objects.create(
@@ -137,7 +137,7 @@ class OversightAndWeeklyTests(TestCase):
             balance=Decimal('11000'), recorded_by=self.gm, status='confirmed')
         resp = self.client.get(reverse('sales:outstanding_balances'))
         self.assertContains(resp, 'Amina')
-        self.assertContains(resp, '11000')
+        self.assertContains(resp, '11,000')
         self.assertContains(resp, 'Balance owed')
         self.assertNotContains(resp, 'Paid so far')
         self.assertNotContains(resp, 'Date collected')

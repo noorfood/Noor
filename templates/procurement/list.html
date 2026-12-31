@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Raw Material Stock Log — Noor Foods{% endblock %}{% block nav_receive %}active{% endblock %}{% block breadcrumb %}Raw Material Stock Log{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">RAW MATERIALS</div><h1>Raw material record</h1></div><div>
@@ -33,8 +33,8 @@
 <td><span class="status-pill">{{ r.get_material_type_display }}</span></td>
 <td><strong>{{ r.supplier }}</strong></td>
 <td class="number">{{ r.num_bags }}</td>
-<td class="number">{% if r.approx_weight_kg %}{{ r.approx_weight_kg|floatformat:0 }} kg{% else %}—{% endif %}</td>
-<td>{% if r.cost_status == 'pending' %}<span class="status-pill">No price</span>{% if current_user.role == 'md' %} <a class="button button-secondary" href="{% url 'procurement:set_cost' r.pk %}">Set cost</a>{% endif %}{% else %}₦{{ r.total_cost|floatformat:0 }}{% endif %}</td>
+<td class="number">{% if r.approx_weight_kg %}{{ r.approx_weight_kg|floatformat:0|intcomma }} kg{% else %}—{% endif %}</td>
+<td>{% if r.cost_status == 'pending' %}<span class="status-pill">No price</span>{% if current_user.role == 'md' %} <a class="button button-secondary" href="{% url 'procurement:set_cost' r.pk %}">Set cost</a>{% endif %}{% else %}₦{{ r.total_cost|floatformat:0|intcomma }}{% endif %}</td>
 <td>{{ r.received_by.full_name }}</td>
 </tr>
 {% empty %}

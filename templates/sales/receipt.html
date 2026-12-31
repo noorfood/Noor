@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}{% load static %}
+{% extends 'rebuild/base.html' %}{% load humanize %}{% load static %}
 {% block title %}Sale Receipt #{{ sale.pk }}{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Sale Receipt #{{ sale.pk }}{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">RECEIPT</div><h1>Sale receipt — #{{ sale.pk }}</h1></div><div>{% if sale.amount_outstanding > 0 and current_user.role == 'sales_manager' %}<a class="button button-primary" href="{% url 'sales:record_payment' sale.pk %}">Record payment</a>{% elif sale.amount_outstanding <= 0 %}<span class="status-pill">Fully paid</span>{% endif %} <a class="button button-secondary" href="{% url 'sales:dashboard' %}">Dashboard</a></div></div>
@@ -10,12 +10,12 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Product</span></div><span class="metric-value">{{ sale.get_material_type_display }} {% if sale.product_size == '1kg' %}1 kg{% else %}10 kg{% endif %}</span><span class="metric-label">{{ sale.qty_sold }} sold</span></div>
 </div>
 <div class="record-list receipt-lines">
-<div class="record-row"><span>Price per pack</span><strong>₦{{ sale.unit_price|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Total value</span><strong>₦{{ sale.total_value|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Commission ({{ sale.commission_pct }}%)</span><strong>₦{{ sale.commission_amount|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Net payable</span><strong>₦{{ sale.net_payable|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Total paid</span><strong>₦{{ sale.total_paid|floatformat:0 }}</strong></div>
-<div class="record-row"><span>Outstanding</span><strong>₦{{ sale.amount_outstanding|floatformat:0 }}</strong></div>
+<div class="record-row"><span>Price per pack</span><strong>₦{{ sale.unit_price|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Total value</span><strong>₦{{ sale.total_value|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Commission ({{ sale.commission_pct }}%)</span><strong>₦{{ sale.commission_amount|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Net payable</span><strong>₦{{ sale.net_payable|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Total paid</span><strong>₦{{ sale.total_paid|floatformat:0|intcomma }}</strong></div>
+<div class="record-row"><span>Outstanding</span><strong>₦{{ sale.amount_outstanding|floatformat:0|intcomma }}</strong></div>
 </div></section>
 {% if payments %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Payments on this sale</h2></div></div>
@@ -23,7 +23,7 @@
 <thead><tr><th>S/N</th><th>Date</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>Recorded by</th><th>Notes</th></tr></thead>
 <tbody>
 {% for pmt in payments %}
-<tr><td>{{ forloop.counter }}</td><td>{{ pmt.date }}</td><td class="number">{{ pmt.amount_cash|floatformat:0 }}</td><td class="number">{{ pmt.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ pmt.total|floatformat:0 }}</strong></td><td>{{ pmt.recorded_by.full_name }}</td><td>{{ pmt.notes|default:"—" }}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ pmt.date }}</td><td class="number">{{ pmt.amount_cash|floatformat:0|intcomma }}</td><td class="number">{{ pmt.amount_transfer|floatformat:0|intcomma }}</td><td class="number"><strong>₦{{ pmt.total|floatformat:0|intcomma }}</strong></td><td>{{ pmt.recorded_by.full_name }}</td><td>{{ pmt.notes|default:"—" }}</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}

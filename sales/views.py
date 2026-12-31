@@ -39,36 +39,32 @@ def valid_phone(phone):
     return False
 
 def get_gm_direct_money_outstanding(user):
-    """
-    Amount of money the GM has collected from Direct Sales but hasn't yet remitted to the company.
-    = Sum(DirectSalePayment.total_received for confirmed/pending_md) - Sum(Confirmed GMRemittances)
-    All sums are database aggregates. The per-row total_received property
-    would ask the database once per sale — 152 queries for the GM's sales
-    on the live data, which made the Oversight page take ~38 seconds.
-    """
-    from sales.models import DirectSalePayment, DirectSaleFollowUpPayment, GMRemittance
-    base = DirectSalePayment.objects.filter(
-        recorded_by=user,
-        status__in=['completed', 'pending_md', 'confirmed'],
-    ).aggregate(
-        cash=Sum('amount_received_cash'),
-        transfer=Sum('amount_received_transfer'),
-    )
-    follow = DirectSaleFollowUpPayment.objects.filter(
-        sale__recorded_by=user,
-        sale__status__in=['completed', 'pending_md', 'confirmed'],
-    ).aggregate(t=Sum('amount'))['t'] or 0
-    received = (float(base['cash'] or 0) + float(base['transfer'] or 0)
-                + float(follow))
+    """Direct sales not yet sent to MD: exactly the Send-to-MD
+    direct source Available figure (direct-sale money received,
+    less direct-source sends -- Pending and MD-confirmed alike,
+    website remittances included). Unsold GM packs and customer
+    unpaid are never part of it."""
+    from api_v1.balances import gm_direct_available
+    return float(gm_direct_available(user))
 
-    remitted = GMRemittance.objects.filter(
-        recorded_by=user,
-        status='confirmed'
-    ).aggregate(
-        t=Sum('amount_cash') + Sum('amount_transfer')
-    )['t'] or 0
 
-    return max(0.0, received - float(remitted))
+def get_gm_direct_money_pending(user):
+    """Direct-source money sent to the MD, waiting confirmation:
+    Pending, separate from what the GM still owes."""
+    from api_v1.balances import gm_direct_available_and_pending
+    return float(gm_direct_available_and_pending(user)[1])
+
+
+def get_sm_debt(sales_manager):
+    """What this Sales Manager owes the company (Sarah
+    2026-12-31): sold money not sent to the GM plus the expected
+    company value of unsold packs with him and his team."""
+    from decimal import Decimal
+    from api_v1.custody import money_in_hand, sm_expected_goods_money
+    unsold = sum(sm_expected_goods_money(sales_manager).values(),
+                 Decimal('0'))
+    return float(money_in_hand(sales_manager, 'sales_manager')
+                 + unsold)
 
 
 def get_sm_goods_holding(sales_manager, material_type=None):
@@ -115,11 +111,11 @@ def get_gm_goods_holding(material_type, size='10kg'):
 
 
 def get_sm_money_outstanding(sales_manager):
-    """Company money this Sales Manager holds and still has to send:
+    """Sold money this Sales Manager still has to send to the GM:
     the one custody figure (money_in_hand — expected company money
     from his own reported sales and team results, less what the GM
-    has accepted from him). Goods merely collected are not money
-    owed; the old collection-value-minus-payments sum said they were."""
+    has confirmed receiving). This is the sold-money part of his
+    debt only; unsold packs are the other part (get_sm_debt)."""
     from api_v1.custody import money_in_hand
     return float(money_in_hand(sales_manager, 'sales_manager'))
 
@@ -239,7 +235,7 @@ def dashboard(request):
                 'sm': sm,
                 'maize_holding': get_sm_goods_holding(sm, 'maize'),
                 'wheat_holding': get_sm_goods_holding(sm, 'wheat'),
-                'money_outstanding': get_sm_money_outstanding(sm),
+                'money_outstanding': get_sm_debt(sm),
                 'pending_count': p_count,
             })
 
@@ -401,7 +397,7 @@ def list_sm_collections(request):
         'collections': collections,
         'maize_holding': get_sm_goods_holding(user, 'maize') if user.role == 'sales_manager' else None,
         'wheat_holding': get_sm_goods_holding(user, 'wheat') if user.role == 'sales_manager' else None,
-        'money_outstanding': get_sm_money_outstanding(user) if user.role == 'sales_manager' else None,
+        'money_outstanding': get_sm_debt(user) if user.role == 'sales_manager' else None,
     })
 
 
@@ -1258,7 +1254,7 @@ def outstanding_view(request):
             'wheat_collected': wheat_collected,
             'maize_holding': get_sm_goods_holding(sm, 'maize'),
             'wheat_holding': get_sm_goods_holding(sm, 'wheat'),
-            'money_outstanding': get_sm_money_outstanding(sm),
+            'money_outstanding': get_sm_debt(sm),
             'pending_collection_count': pending_collections,
         })
 
@@ -1788,20 +1784,20 @@ def record_gm_remittance(request):
             
             total = cash + transfer
 
-            # Calculate cash available: outstanding minus any pending (unconfirmed) remittances
-            gm_pending = float(GMRemittance.objects.filter(
-                recorded_by=user, status='pending_md'
-            ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
-            cash_available = max(0.0, outstanding - gm_pending)
+            # Outstanding is already the direct source Available
+            # (not yet sent); Pending is separate and must not be
+            # deducted a second time.
+            gm_pending = get_gm_direct_money_pending(user)
+            cash_available = outstanding
 
             if total <= 0:
                 error = "Total remittance amount must be greater than zero."
             elif outstanding <= 0:
-                error = ('You have no outstanding money from Direct Sales. '
+                error = ('You have no direct-sale money not yet sent to the MD. '
                          'You must record a Direct Sale and receive payment before remitting money.')
             elif total > cash_available + 0.01:
                 error = (f'You only have \u20a6{cash_available:,.0f} available to remit '
-                         f'(Outstanding: \u20a6{outstanding:,.0f} minus \u20a6{gm_pending:,.0f} pending confirmation). '
+                         f'(direct sales not yet sent to MD; \u20a6{gm_pending:,.0f} already sent is Pending confirmation). '
                          f'Record more Direct Sales first.')
             else:
                 remittance = GMRemittance.objects.create(
@@ -1825,11 +1821,9 @@ def record_gm_remittance(request):
 
     history = GMRemittance.objects.filter(recorded_by=user).order_by('-date', '-created_at')[:20]
 
-    # Calculate pending and available for display
-    gm_pending_display = float(GMRemittance.objects.filter(
-        recorded_by=user, status='pending_md'
-    ).aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0)
-    cash_available_display = max(0.0, outstanding - gm_pending_display)
+    # Pending separate; available is the not-yet-sent figure.
+    gm_pending_display = get_gm_direct_money_pending(user)
+    cash_available_display = outstanding
 
     return render(request, 'sales/record_gm_remittance.html', {
         'current_user': user,

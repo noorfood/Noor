@@ -27,6 +27,8 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    # intcomma thousand separators for website money figures
+    'django.contrib.humanize',
     # Project apps
     'accounts',
     'procurement',

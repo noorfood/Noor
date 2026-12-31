@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Management Command Center — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Management Command Center{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MANAGEMENT</div><h1>Management command center</h1></div></div>
@@ -12,25 +12,25 @@
 {% endif %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">MAIZE</span><h2>Maize</h2></div></div><div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize produced</span></div><span class="metric-value">{{ md_metrics.maize.produced }}</span><span class="metric-label">Packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize in store</span></div><span class="metric-value">{{ md_metrics.maize.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.maize.inventory_value|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize in store</span></div><span class="metric-value">{{ md_metrics.maize.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.maize.inventory_value|floatformat:0|intcomma }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize issued</span></div><span class="metric-value">{{ md_metrics.maize.issued }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize sold</span></div><span class="metric-value">{{ md_metrics.maize.sold }}</span><span class="metric-label">Packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize money received</span></div><span class="metric-value">₦{{ md_metrics.maize.money_received|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize outstanding</span></div><span class="metric-value">₦{{ md_metrics.maize.outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize money received</span></div><span class="metric-value">₦{{ md_metrics.maize.money_received|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize outstanding</span></div><span class="metric-value">₦{{ md_metrics.maize.outstanding|floatformat:0|intcomma }}</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">WHEAT</span><h2>Wheat</h2></div></div><div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat produced</span></div><span class="metric-value">{{ md_metrics.wheat.produced }}</span><span class="metric-label">Packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat in store</span></div><span class="metric-value">{{ md_metrics.wheat.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.wheat.inventory_value|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat in store</span></div><span class="metric-value">{{ md_metrics.wheat.in_store }}</span><span class="metric-label">Value ₦{{ md_metrics.wheat.inventory_value|floatformat:0|intcomma }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat issued</span></div><span class="metric-value">{{ md_metrics.wheat.issued }}</span><span class="metric-label">Packs</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat sold</span></div><span class="metric-value">{{ md_metrics.wheat.sold }}</span><span class="metric-label">Packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat money received</span></div><span class="metric-value">₦{{ md_metrics.wheat.money_received|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat outstanding</span></div><span class="metric-value">₦{{ md_metrics.wheat.outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat money received</span></div><span class="metric-value">₦{{ md_metrics.wheat.money_received|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat outstanding</span></div><span class="metric-value">₦{{ md_metrics.wheat.outstanding|floatformat:0|intcomma }}</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES MANAGERS</span><h2>Sales manager accountability</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Money outstanding (₦)</th><th class="number">Collections waiting</th></tr></thead>
+<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Money owed (₦)</th><th class="number">Collections waiting</th></tr></thead>
 <tbody>
 {% for row in sm_summaries %}
-<tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding|floatformat:0 }}</td><td class="number">{{ row.wheat_holding|floatformat:0 }}</td><td class="number">{{ row.money_outstanding|floatformat:0 }}</td><td class="number">{{ row.pending_count }}</td></tr>
+<tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding|floatformat:0|intcomma }}</td><td class="number">{{ row.wheat_holding|floatformat:0|intcomma }}</td><td class="number">{{ row.money_outstanding|floatformat:0|intcomma }}</td><td class="number">{{ row.pending_count }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No sales managers recorded.</td></tr>
 {% endfor %}
@@ -72,7 +72,7 @@
 <thead><tr><th>Date</th><th>Person</th><th>Material</th><th class="number">Quantity sold</th><th class="number">Total value (₦)</th></tr></thead>
 <tbody>
 {% for s in company_sales %}
-<tr><td>{{ s.date|date:"M d" }}</td><td>{{ s.display_person }}</td><td><span class="status-pill">{{ s.get_material_type_display }}</span></td><td class="number">{{ s.qty_sold }}</td><td class="number">{{ s.total_value|floatformat:0 }}</td></tr>
+<tr><td>{{ s.date|date:"M d" }}</td><td>{{ s.display_person }}</td><td><span class="status-pill">{{ s.get_material_type_display }}</span></td><td class="number">{{ s.qty_sold }}</td><td class="number">{{ s.total_value|floatformat:0|intcomma }}</td></tr>
 {% empty %}
 <tr><td colspan="5" class="empty-state">No company sales recorded.</td></tr>
 {% endfor %}
@@ -81,7 +81,7 @@
 <thead><tr><th>Date</th><th>Buyer</th><th class="number">Bags</th><th class="number">Total (₦)</th></tr></thead>
 <tbody>
 {% for b in bran_sales %}
-<tr><td>{{ b.date|date:"M d" }}</td><td>{{ b.buyer_name }}</td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.total_amount|floatformat:0 }}</td></tr>
+<tr><td>{{ b.date|date:"M d" }}</td><td>{{ b.buyer_name }}</td><td class="number">{{ b.qty_sacks }}</td><td class="number">{{ b.total_amount|floatformat:0|intcomma }}</td></tr>
 {% empty %}
 <tr><td colspan="4" class="empty-state">No bran sales recorded.</td></tr>
 {% endfor %}

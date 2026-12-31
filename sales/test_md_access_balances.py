@@ -186,24 +186,24 @@ class MdReadAccessTests(TestCase):
         resp = self.client_sm1.get(reverse('sales:sm_report'))
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, '10 bags')
-        self.assertContains(resp, '85000')
+        self.assertContains(resp, '85,000')
         # SM2 cannot see SM1's report — even with ?sm=, he is forced
         # back to his own (empty) report.
         resp = self.client_sm2.get(
             reverse('sales:sm_report') + f'?sm={self.sm1.pk}')
         self.assertEqual(resp.status_code, 200)
-        self.assertNotContains(resp, '85000')
+        self.assertNotContains(resp, '85,000')
         # The GM and the MD can pick SM1's report.
         gm_client = Client()
         login(gm_client, 'gm')
         resp = gm_client.get(
             reverse('sales:sm_report') + f'?sm={self.sm1.pk}')
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, '85000')
+        self.assertContains(resp, '85,000')
         resp = self.client_md.get(
             reverse('sales:sm_report') + f'?sm={self.sm1.pk}')
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, '85000')
+        self.assertContains(resp, '85,000')
 
     def test_oversight_shows_holdings_for_md_not_gm(self):
         self._make_collection(self.sm1, qty=10)
@@ -226,4 +226,4 @@ class MdReadAccessTests(TestCase):
         self.assertContains(resp, 'My report')
         self.assertContains(resp, 'Record payment to company')
         self.assertContains(resp, 'Money to send to the company')
-        self.assertContains(resp, '85000')
+        self.assertContains(resp, '85,000')

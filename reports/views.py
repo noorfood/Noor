@@ -195,14 +195,14 @@ def dashboard_legacy(request):
         retail_balances.append({'material': mat_label, 'pieces': pieces})
 
     # SM Accountability Summaries — expose maize/wheat separately
-    from sales.views import get_sm_goods_holding, get_sm_money_outstanding
+    from sales.views import get_sm_debt, get_sm_goods_holding, get_sm_money_outstanding
     from sales.models import SalesManagerCollection
     sm_list = User.objects.filter(role='sales_manager', status='active').order_by('full_name')
     sm_summaries = []
     for sm in sm_list:
         maize = get_sm_goods_holding(sm, 'maize')
         wheat = get_sm_goods_holding(sm, 'wheat')
-        money = get_sm_money_outstanding(sm)
+        money = get_sm_debt(sm)
         pending_count = SalesManagerCollection.objects.filter(sales_manager=sm, status='pending').count()
         sm_summaries.append({
             'sm': sm,
@@ -686,7 +686,7 @@ def outstanding_report(request):
 
     # Production Balances: raw bags issued to a production officer but not yet milled
     from accounts.models import User
-    from sales.views import get_sm_goods_holding, get_sm_money_outstanding
+    from sales.views import get_sm_debt, get_sm_goods_holding, get_sm_money_outstanding
     from sales.models import SalesManagerCollection
     prod_users = User.objects.filter(role='production_officer', status='active')
     prod_balances = []
@@ -707,7 +707,7 @@ def outstanding_report(request):
         maize_holding = get_sm_goods_holding(sm, 'maize')
         wheat_holding = get_sm_goods_holding(sm, 'wheat')
         goods_holding = maize_holding + wheat_holding
-        money_out = get_sm_money_outstanding(sm)
+        money_out = get_sm_debt(sm)
         record_count = SalesManagerCollection.objects.filter(sales_manager=sm).count()
 
         if goods_holding > 0 or money_out > 0:
@@ -741,7 +741,7 @@ def company_flow(request):
     from finished_store.views import _fg_balance
     from procurement.models import RawMaterialReceipt, RawMaterialIssuance
     from accounts.models import User
-    from sales.views import get_sm_goods_holding, get_sm_money_outstanding, get_gm_goods_holding, get_company_goods_holding
+    from sales.views import get_sm_debt, get_sm_goods_holding, get_sm_money_outstanding, get_gm_goods_holding, get_company_goods_holding
     from sales.models import (
         SalesManagerCollection, SalesManagerPayment, SalesRecord,
         CompanyRetailLedger, SalesResult, DirectSalePayment
@@ -907,7 +907,7 @@ def company_flow(request):
         maize_bal = get_sm_goods_holding(sm, 'maize')
         wheat_bal = get_sm_goods_holding(sm, 'wheat')
         goods_bal = maize_bal + wheat_bal
-        money_out = get_sm_money_outstanding(sm)
+        money_out = get_sm_debt(sm)
 
         total_sacks_collected   += collected
         total_goods_outstanding += goods_bal
@@ -948,11 +948,14 @@ def company_flow(request):
     gm_ds_qs = _filter_date(DirectSalePayment.objects.filter(status__in=['completed', 'confirmed']))
     gm_revenue = float(gm_ds_qs.aggregate(t=Sum('total_sale_value'))['t'] or 0)
     gm_received = float(gm_ds_qs.aggregate(t=Sum('amount_received_cash') + Sum('amount_received_transfer'))['t'] or 0)
-    gm_outstanding = max(0, gm_revenue - gm_received)
-        
+
     company_total_revenue = float(total_sales_value) + float(brand_sales_value) + gm_revenue
     company_received_money = float(total_money_received) + float(brand_received) + gm_received
-    company_outstanding_money = float(total_money_outstanding) + float(brand_outstanding) + gm_outstanding
+    # Money outstanding is the one owed-to-company total (SM sold
+    # + unsold, warehouses unpaid, GM not yet sent to MD), never
+    # a period sum with bran/customer unpaid mixed in.
+    from operations.website_balances import owed_breakdown
+    company_outstanding_money = float(owed_breakdown()['total'])
 
     # Inventory Valuation (New)
     from .utils import get_inventory_valuation
@@ -1052,9 +1055,9 @@ def md_insights(request):
     sales_managers = User.objects.filter(role='sales_manager', status='active')
     sm_holdings = []
     for sm in sales_managers:
-        from sales.views import get_sm_goods_holding, get_sm_money_outstanding
+        from sales.views import get_sm_debt, get_sm_goods_holding, get_sm_money_outstanding
         goods = get_sm_goods_holding(sm)
-        money = get_sm_money_outstanding(sm)
+        money = get_sm_debt(sm)
         if goods > 0 or money > 0:
             sm_holdings.append({
                 'name': sm.full_name,
@@ -1399,7 +1402,7 @@ def record_monthly_snapshot(request):
     # --- AGGREGATE DATA ---
     from clean_store.views import _get_clean_store_balance
     from finished_store.views import _fg_balance
-    from sales.views import get_sm_goods_holding, get_sm_money_outstanding, get_gm_goods_holding, get_company_goods_holding
+    from sales.views import get_sm_debt, get_sm_goods_holding, get_sm_money_outstanding, get_gm_goods_holding, get_company_goods_holding
     from production.views import get_sacks_in_hand, get_sacks_in_transit
     from sales.models import CompanyRetailLedger, DirectSalePayment
     from procurement.models import RawMaterialReceipt, RawMaterialIssuance
@@ -1447,7 +1450,7 @@ def record_monthly_snapshot(request):
     for sm in User.objects.filter(role='sales_manager', status='active'):
         sm_m_holding += get_sm_goods_holding(sm, 'maize')
         sm_w_holding += get_sm_goods_holding(sm, 'wheat')
-        sm_money_out += float(get_sm_money_outstanding(sm))
+        sm_money_out += float(get_sm_debt(sm))
 
     # 5. GM
     gm_m_hand = get_gm_goods_holding('maize')
@@ -1494,19 +1497,22 @@ def record_monthly_snapshot(request):
         # --- LOG TO LEDGER ---
         import calendar
         month_name = calendar.month_name[month]
-        # GM Liability
-        from sales.models import GMRemittance
-        gm_received_all = DirectSalePayment.objects.filter(status__in=['pending_md', 'completed', 'confirmed']).aggregate(t=Sum('amount_received_cash') + Sum('amount_received_transfer'))['t'] or 0
-        gm_remitted_all = GMRemittance.objects.filter(status='confirmed').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0
-        gm_pending_all = GMRemittance.objects.filter(status='pending_md').aggregate(t=Sum('amount_cash') + Sum('amount_transfer'))['t'] or 0
-        gm_debt = float(gm_received_all) - float(gm_remitted_all)
+        # GM owed: direct-sale money not sent to MD + Sales
+        # Manager money with the GM not sent to MD (unsold GM
+        # packs never debt; sent-unconfirmed is Pending separate).
+        from operations.website_balances import owed_breakdown
+        _owed = owed_breakdown()
+        gm_debt = float(_owed['general_manager'])
+        gm_direct_not_sent = float(_owed['direct_not_yet_sent'])
+        gm_manager_not_sent = float(_owed['manager_not_yet_sent'])
+        gm_pending_all = float(_owed['gm_to_md_pending'])
 
         description = (
             f"COMPANY-WIDE MONTH-END CLOSING RECORD: {month_name} {year}. | "
             f"PRODUCTION: Maize {total_maize_hand} Hand/{total_maize_transit} Transit, Wheat {total_wheat_hand} Hand/{total_wheat_transit} Transit. | "
             f"STORE: Maize {clean_maize} Clean/{dirty_maize} Dirty, Wheat {clean_wheat} Clean/{dirty_wheat} Dirty. | "
             f"SALES: Sacks Holding {sm_m_holding + sm_w_holding}, Money Owed ₦{sm_money_out:,.2f}. | "
-            f"GM: Sacks {gm_m_hand + gm_w_hand}, Direct Sales Case: Received ₦{gm_received_all:,.2f}, Remitted ₦{gm_remitted_all:,.2f}, Pending ₦{gm_pending_all:,.2f}, Owed ₦{gm_debt:,.2f}."
+            f"GM: Sacks {gm_m_hand + gm_w_hand}, Direct Sales Not Yet Sent ₦{gm_direct_not_sent:,.2f}, Sales Manager Money Not Yet Sent ₦{gm_manager_not_sent:,.2f}, Pending ₦{gm_pending_all:,.2f}, Owed ₦{gm_debt:,.2f}."
         )
         from audit.utils import log_action
         log_action(request, user, 'REPORTS', 'MONTHLY_SNAPSHOT', description, 'MonthlySnapshot', snapshot.pk)
@@ -1847,11 +1853,10 @@ def oversight(request):
     # GM: company goods in hand + money to remit.
     gm_holding_m = get_gm_goods_holding('maize')
     gm_holding_w = get_gm_goods_holding('wheat')
-    from api_v1.custody import money_in_hand
-    gm_money = sum(
-        float(money_in_hand(m, 'gm'))
-        for m in User.objects.filter(role='manager', status='active')
-    )
+    # Money to remit = GM owed (direct + Sales Manager money not
+    # yet sent to MD); unsold GM packs and bran are not in it.
+    from operations.website_balances import owed_breakdown as _owed_bd
+    gm_money = float(_owed_bd()['general_manager'])
     holdings.append({
         'who': 'GM — company direct sales', 'what': 'Company sacks in hand + money to remit',
         'detail': (f'Maize {gm_holding_m} sacks · Wheat {gm_holding_w} sacks · '

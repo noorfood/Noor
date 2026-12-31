@@ -604,8 +604,11 @@ def money_in_hand(user, role):
     receipt). So the sender is deducted only by receipts recorded
     against their handovers, never by a pending send; a rejected/
     returned handover leaves the money with the sender.
-    GM: receipts from sales managers + bran cash + expected money from
-    his own direct sales - money the MD has accepted from him.
+    GM: receipts from sales managers + bran cash + direct-sale money
+    received - money the MD has accepted from him. Website legacy
+    sends count the same way: a confirmed SM payment has left the
+    SM and reached the GM; a confirmed GM remittance has left
+    the GM.
     """
     Sale = _model("commerce.ReportedSale")
     Receipt = _model("commerce.MoneyHandoverReceipt")
@@ -626,13 +629,20 @@ def money_in_hand(user, role):
         # Team sales accumulate the same way (owner 2026-12-27): the
         # company due after commission is the SM's sales balance.
         from .team_sales import team_expected_total
+        from .balances import legacy_sm_confirmed
         expected = dec(expected) + dec(team_expected_total(user.pk))
-        return expected - accepted_from(user.pk) + opening_money
+        return expected - accepted_from(user.pk) \
+            - legacy_sm_confirmed(sm_id=user.pk) + opening_money
     if role in ("gm", "md"):
         received = Receipt.objects.filter(actor_id=user.pk).exclude(
             corrections__status="approved").aggregate(
             n=Sum("amount"))["n"] or Decimal("0")
         total = received - accepted_from(user.pk)
+        if role == "gm":
+            from .balances import legacy_gm_confirmed, \
+                legacy_sm_confirmed
+            total += legacy_sm_confirmed() \
+                - legacy_gm_confirmed(gm_id=user.pk)
         if role == "gm":
             BrandSale = _model("production.BrandSale")
             bran_received = (
@@ -817,19 +827,29 @@ def _manager_money_allocation(gm):
                 .exclude(corrections__status="approved")
                 .select_related("handover"))
     from .team_sales import sold_money_by_material
-    for r in receipts:
-        sender_id = r.handover.sender_id
+    # (sender, amount) pairs: MoneyHandover receipts plus website
+    # SM payments the GM confirmed -- same movement, same pool.
+    pairs = [(r.handover.sender_id, dec(r.amount)) for r in receipts]
+    LegacyPay = _model("sales.SalesManagerPayment")
+    if LegacyPay is not None:
+        for row in LegacyPay.objects.filter(status="confirmed"):
+            pairs.append((row.sales_manager_id,
+                          dec(row.amount_cash)
+                          + dec(row.amount_transfer)))
+    for sender_id, amount in pairs:
         # Own + team sold mix (team money is SM money too).
         mix = sold_money_by_material(sender_id)
         pool = sum(mix.values())
         for m in MATERIALS:
             share = (mix[m] / pool) if pool > 0 else Decimal("0.5")
-            received[m] += dec(r.amount) * share
+            received[m] += amount * share
     received_total = sum(received.values())
     direct_total = sum(direct_sales_money(m, gm) for m in MATERIALS)
     BrandSale = _model("production.BrandSale")
     bran_cash = _agg(BrandSale.objects.filter(recorded_by_id=gm.pk),
-                     "amount_cash")
+                     "amount_cash") \
+        + _agg(BrandSale.objects.filter(recorded_by_id=gm.pk),
+               "amount_transfer")
     cash_pool = received_total + direct_total + bran_cash
     # Pending GM->MD sends stay in the GM's custody until the MD
     # accepts (records a receipt); only accepted money leaves the pool.
@@ -892,10 +912,15 @@ def _md_channel_money():
     from .balances import money_pending as _money_pending
 
     def accepted(source):
-        return dec(_agg(Receipt.objects.filter(
+        total = dec(_agg(Receipt.objects.filter(
             handover__route="gm_to_md",
             handover__source=source).exclude(
             corrections__status="approved"), "amount"))
+        if source == "direct_sales":
+            # Website GM remittances are direct-source sends.
+            from .balances import legacy_gm_confirmed
+            total += legacy_gm_confirmed()
+        return total
 
     def pending_sent(source):
         # Pending GM->MD sends by source (sender is whoever holds
@@ -908,6 +933,9 @@ def _md_channel_money():
                 handover_id=h.pk).exclude(
                 corrections__status="approved"), "amount"))
             total += dec(h.amount) - confirmed
+        if source == "direct_sales":
+            from .balances import legacy_gm_pending
+            total += legacy_gm_pending()
         return total
 
     collected = {m: direct_sales_money(m) for m in MATERIALS}
@@ -1079,8 +1107,10 @@ def sm_sold_money(sm):
     sold = sold_money_by_material(sm.pk)
     pool = sum(sold.values())
     Receipt = _model("commerce.MoneyHandoverReceipt")
-    accepted = _agg(Receipt.objects.filter(handover__sender_id=sm.pk),
-                    "amount")
+    from .balances import legacy_sm_confirmed
+    accepted = dec(_agg(Receipt.objects.filter(
+        handover__sender_id=sm.pk), "amount")) \
+        + legacy_sm_confirmed(sm_id=sm.pk)
     held = {}
     for m in MATERIALS:
         share = sold[m] / pool if pool > 0 else Decimal("0")
@@ -1991,9 +2021,17 @@ def _custody_payload_impl(target, role_override=None, month=None):
             "expected_sold_money": money_str(sum(_sold_gross.values())),
             "sold_still_held": money_str(sum(_sold_held.values())),
             "commission_retained": totals["commission_retained_naira"],
-            # Owes = unsold packs in hand valued at MD price (goods
-            # accountability), distinct from cash to send.
-            "owes_company": money_str(sum(
+            # SM debt (Sarah 2026-12-31) = sold money not sent to
+            # the GM (money_in_hand: expected company money less
+            # what the GM confirmed receiving, opening included)
+            # + expected company value of unsold packs with him
+            # and his team. Cash to send stays the sold-money
+            # Available part only.
+            "sold_money_not_sent_to_gm": money_str(_money_total),
+            "unsold_packs_value": money_str(sum(
+                dec(totals["expected_goods_by_material"][m])
+                for m in MATERIALS)),
+            "owes_company": money_str(_money_total + sum(
                 dec(totals["expected_goods_by_material"][m])
                 for m in MATERIALS)),
             "expected_goods_owed": money_str(sum(
@@ -2018,6 +2056,28 @@ def _custody_payload_impl(target, role_override=None, month=None):
             "sales_managers_money_pending": money_str(
                 dec(_pools["sales_manager_money"]["pending"])),
             "bran_money": money_str(dec(_pools["bran_money"]["available"])),
+            # GM debt (Sarah 2026-12-31) = direct-sale money not
+            # sent to MD + Sales Manager money with the GM not
+            # sent to MD, each exactly that Send-to-MD source's
+            # Available. Unsold GM packs are never GM debt;
+            # sent-unconfirmed money is Pending, separate.
+            "direct_not_yet_sent_to_md": money_str(
+                dec(_pools["direct_sales"]["available"])),
+            "direct_sales_not_yet_sent": money_str(
+                dec(_pools["direct_sales"]["available"])),
+            "manager_not_yet_sent_to_md": money_str(
+                dec(_pools["sales_manager_money"]["available"])),
+            "sales_manager_money_not_yet_sent": money_str(
+                dec(_pools["sales_manager_money"]["available"])),
+            "gm_not_yet_sent_to_md": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])),
+            "owes_company": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])),
+            "gm_to_md_pending": money_str(
+                dec(_pools["direct_sales"]["pending"])
+                + dec(_pools["sales_manager_money"]["pending"])),
             "money_sources": _pools,
             "send_to_md_sources": [
                 {"key": "direct_sales", "source": "direct_sales",

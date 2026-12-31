@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Direct Insights — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Direct Insights{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">MD INSIGHTS</div><h1>Direct insights</h1></div></div>
@@ -18,15 +18,15 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Raw wheat</span></div><span class="metric-value">{{ dirty_wheat }}</span><span class="metric-label">Bags on hand</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Clean wheat</span></div><span class="metric-value">{{ clean_wheat }}</span><span class="metric-label">Bags</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Finished wheat</span></div><span class="metric-value">{{ fg_wheat }}</span><span class="metric-label">Packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, maize</span></div><span class="metric-value">₦{{ inv_maize.total_value|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, wheat</span></div><span class="metric-value">₦{{ inv_wheat.total_value|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Total inventory value</span></div><span class="metric-value">₦{{ total_inventory_value|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, maize</span></div><span class="metric-value">₦{{ inv_maize.total_value|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Inventory value, wheat</span></div><span class="metric-value">₦{{ inv_wheat.total_value|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Total inventory value</span></div><span class="metric-value">₦{{ total_inventory_value|floatformat:0|intcomma }}</span></div>
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES MANAGERS</span><h2>Holdings</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Name</th><th class="number">Goods held</th><th class="number">Money outstanding (₦)</th></tr></thead>
+<thead><tr><th>Name</th><th class="number">Goods held</th><th class="number">Money owed (₦)</th></tr></thead>
 <tbody>
 {% for sm in sm_holdings %}
-<tr><td><strong>{{ sm.name }}</strong></td><td class="number">{{ sm.goods }}</td><td class="number">{{ sm.money|floatformat:0 }}</td></tr>
+<tr><td><strong>{{ sm.name }}</strong></td><td class="number">{{ sm.goods }}</td><td class="number">{{ sm.money|floatformat:0|intcomma }}</td></tr>
 {% empty %}
 <tr><td colspan="3" class="empty-state">No sales manager holdings recorded.</td></tr>
 {% endfor %}
@@ -41,9 +41,9 @@
 {% endfor %}
 </tbody></table></div></section>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran revenue</span></div><span class="metric-value">₦{{ brand_revenue|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran received</span></div><span class="metric-value">₦{{ brand_received|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran outstanding</span></div><span class="metric-value">₦{{ brand_outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran revenue</span></div><span class="metric-value">₦{{ brand_revenue|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran received</span></div><span class="metric-value">₦{{ brand_received|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran outstanding</span></div><span class="metric-value">₦{{ brand_outstanding|floatformat:0|intcomma }}</span></div>
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TREND</span><h2>Collections and sales, {{ this_year }}</h2></div><button type="button" class="button button-secondary" onclick="toggleChartMode()" id="chartToggleBtn">Show: {{ this_month_name }}</button></div><canvas id="salesTrendChart"></canvas></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PRODUCT MIX</span><h2>Sales by material</h2></div></div><canvas id="productMixChart"></canvas></section>

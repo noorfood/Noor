@@ -17,11 +17,15 @@ def owed_breakdown():
     (2026-12-31): Sales Managers / Warehouses / General Manager.
 
     All three components come from owed_to_company, the single
-    source: Sales Managers (team/customers inside), Warehouses
-    outstanding, and General Manager not yet sent to MD (direct
-    held/unpaid + SM money confirmed to GM - sent to MD; sent is
-    Pending, never MD owing). Customer unpaid is a subset of the
-    SM/GM figures, returned separately, never added again.
+    source: Sales Managers = sold money not sent to the GM plus
+    unsold SM/team packs value; Warehouses = unpaid packs at the
+    MD warehouse price; General Manager = direct-sale money not
+    sent to the MD plus Sales Manager money with the GM not sent
+    to the MD (each that Send-to-MD source's Available; unsold
+    GM packs are never GM debt). Sent-unconfirmed GM money is
+    Pending, returned separately, never MD owing and not in the
+    total. Customer unpaid is returned separately, never added
+    again.
     """
     from api_v1.aggregates import owed_to_company
     owed = owed_to_company()
@@ -31,13 +35,21 @@ def owed_breakdown():
     warehouse = _d(comp.get('warehouses'))
     return {
         'sales_managers': sm,
+        'sm_sold_not_sent': _d(owed.get('sm_sold_money_not_sent_to_gm')),
+        'sm_unsold_value': _d(owed.get('sm_unsold_packs_value')),
         'warehouses': warehouse,
         'general_manager': gm,
+        'direct_not_yet_sent': _d(owed.get('direct_not_yet_sent_to_md')),
+        'manager_not_yet_sent': _d(
+            owed.get('manager_not_yet_sent_to_md')),
+        'gm_to_md_pending': _d(owed.get('gm_to_md_pending')),
         'total': sm + warehouse + gm,
         'customers': _d(owed.get('with_customers')),
-        'basis': ('Sales Managers + Warehouses + General Manager '
-                  'not yet sent to MD. Customer unpaid is inside '
-                  'those figures, never added again.'),
+        'basis': ('Sales Managers (sold money not sent to GM + '
+                  'unsold packs) + Warehouses (unpaid packs at MD '
+                  'price) + General Manager (direct-sale and Sales '
+                  'Manager money not yet sent to MD). Sent to MD '
+                  'waiting confirmation is Pending, separate.'),
     }
 
 

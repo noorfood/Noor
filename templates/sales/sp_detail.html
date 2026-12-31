@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}{{ sp.name }} — Sales History{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}{{ sp.name }} — Sales History{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">TEAM MEMBER</div><h1>{{ sp.name }}</h1></div><div><a class="button button-primary" href="{% url 'sales:record_sales_result' %}?sp={{ sp.pk }}">Record sale</a> <a class="button button-secondary" href="{% url 'reconciliation:record_money' %}?sp={{ sp.pk }}">Remittance</a></div></div>
@@ -10,16 +10,16 @@
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button>{% include 'partials/date_toggles.html' %}</div></form></section>
 {% if f_from or f_to %}<div class="notice">Period: {{ f_from|default:"Beginning" }} to {{ f_to|default:"Today" }}.</div>{% endif %}
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Current maize holding</span></div><span class="metric-value">{{ unsold_maize|floatformat:1 }} packs</span><span class="metric-label">Sold: {{ total_maize_sold|floatformat:1 }} packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Current wheat holding</span></div><span class="metric-value">{{ unsold_wheat|floatformat:1 }} packs</span><span class="metric-label">Sold: {{ total_wheat_sold|floatformat:1 }} packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Total outstanding</span></div><span class="metric-value">₦{{ total_outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Current maize holding</span></div><span class="metric-value">{{ unsold_maize|floatformat:1|intcomma }} packs</span><span class="metric-label">Sold: {{ total_maize_sold|floatformat:1|intcomma }} packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Current wheat holding</span></div><span class="metric-value">{{ unsold_wheat|floatformat:1|intcomma }} packs</span><span class="metric-label">Sold: {{ total_wheat_sold|floatformat:1|intcomma }} packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Total outstanding</span></div><span class="metric-value">₦{{ total_outstanding|floatformat:0|intcomma }}</span></div>
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES RESULTS</span><h2>Sales results recorded</h2></div></div>
 <div class="table-scroll"><table>
 <thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Sold (packs)</th><th class="number">Returned (packs)</th><th class="number">Gross value (₦)</th><th class="number">Expected return (₦)</th><th class="number">Handed over</th><th class="number">Outstanding</th></tr></thead>
 <tbody>
 {% for r in results %}
-<tr><td>{{ forloop.counter }}</td><td>{{ r.date }}</td><td><span class="status-pill">{{ r.get_material_type_display }}</span></td><td class="number">{{ r.equivalent_sacks_sold|floatformat:1 }} ({{ r.qty_sold }}S / {{ r.qty_pieces_sold }}P)</td><td class="number">{{ r.equivalent_sacks_returned|floatformat:1 }} ({{ r.qty_returned }}S / {{ r.qty_pieces_returned }}P)</td><td class="number">₦{{ r.gross_value|floatformat:0 }} (Commission: ₦{{ r.commission_amount|floatformat:0 }})</td><td class="number">₦{{ r.expected_amount|floatformat:0 }}</td><td class="number">₦{{ r.display_total_paid|floatformat:0 }}</td><td class="number">₦{{ r.display_outstanding|floatformat:0 }}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ r.date }}</td><td><span class="status-pill">{{ r.get_material_type_display }}</span></td><td class="number">{{ r.equivalent_sacks_sold|floatformat:1|intcomma }} ({{ r.qty_sold }}S / {{ r.qty_pieces_sold }}P)</td><td class="number">{{ r.equivalent_sacks_returned|floatformat:1|intcomma }} ({{ r.qty_returned }}S / {{ r.qty_pieces_returned }}P)</td><td class="number">₦{{ r.gross_value|floatformat:0|intcomma }} (Commission: ₦{{ r.commission_amount|floatformat:0|intcomma }})</td><td class="number">₦{{ r.expected_amount|floatformat:0|intcomma }}</td><td class="number">₦{{ r.display_total_paid|floatformat:0|intcomma }}</td><td class="number">₦{{ r.display_outstanding|floatformat:0|intcomma }}</td></tr>
 {% empty %}<tr><td colspan="9" class="empty-state">No sales results recorded for {{ sp.name }} yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PAYMENTS</span><h2>Payment and remittance history</h2></div></div>
@@ -27,7 +27,7 @@
 <thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Notes</th><th class="number">Amount received (₦)</th></tr></thead>
 <tbody>
 {% for p in payment_history %}
-<tr><td>{{ p.date }}</td><td><span class="status-pill">{{ p.type|upper }}</span></td><td>{% if p.type == 'Handover' %}#SR-{{ p.ref_pk }}{% else %}#RC-{{ p.ref_pk }}{% endif %}</td><td>{{ p.notes }}</td><td class="number">₦{{ p.amount|floatformat:0 }}</td></tr>
+<tr><td>{{ p.date }}</td><td><span class="status-pill">{{ p.type|upper }}</span></td><td>{% if p.type == 'Handover' %}#SR-{{ p.ref_pk }}{% else %}#RC-{{ p.ref_pk }}{% endif %}</td><td>{{ p.notes }}</td><td class="number">₦{{ p.amount|floatformat:0|intcomma }}</td></tr>
 {% empty %}<tr><td colspan="5" class="empty-state">No payments or remittances recorded yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">DISTRIBUTIONS</span><h2>Pack distribution history</h2></div></div>
@@ -35,7 +35,7 @@
 <thead><tr><th>S/N</th><th>Date</th><th>Material</th><th class="number">Packs given</th><th class="number">Gross value (₦)</th><th class="number">Amount owed (₦)</th><th class="number">Commission (₦)</th><th>Notes</th></tr></thead>
 <tbody>
 {% for d in distributions %}
-<tr><td>{{ forloop.counter }}</td><td>{{ d.date }}</td><td><span class="status-pill">{{ d.get_material_type_display }}</span></td><td class="number"><strong>{{ d.qty_given }}</strong> packs</td><td class="number">₦{{ d.gross_value|floatformat:0 }}</td><td class="number">₦{{ d.expected_return|floatformat:0 }}</td><td class="number">₦{{ d.commission_amount|floatformat:0 }}</td><td>{{ d.notes|default:"—" }}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td>{{ d.date }}</td><td><span class="status-pill">{{ d.get_material_type_display }}</span></td><td class="number"><strong>{{ d.qty_given }}</strong> packs</td><td class="number">₦{{ d.gross_value|floatformat:0|intcomma }}</td><td class="number">₦{{ d.expected_return|floatformat:0|intcomma }}</td><td class="number">₦{{ d.commission_amount|floatformat:0|intcomma }}</td><td>{{ d.notes|default:"—" }}</td></tr>
 {% empty %}<tr><td colspan="8" class="empty-state">No distributions recorded yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% endblock %}

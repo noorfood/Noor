@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}GM Remittance Log — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}GM Remittance Log{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">REMITTANCES</div><h1>GM direct sale remittances</h1></div>{% if current_user.role == 'manager' %}<a class="button button-primary" href="{% url 'sales:record_gm_remittance' %}">Send money</a>{% endif %}</div>
@@ -8,7 +8,7 @@
 <thead><tr><th>Date</th><th>GM/manager</th><th class="number">Amount (₦)</th><th>Notes</th>{% if current_user.role == 'md' %}<th>Action</th>{% endif %}</tr></thead>
 <tbody>
 {% for r in pending %}
-<tr><td>{{ r.date }}</td><td>{{ r.recorded_by.full_name }}</td><td class="number"><strong>₦{{ r.total|floatformat:0 }}</strong></td><td>{{ r.notes|default:"—" }}</td>{% if current_user.role == 'md' %}<td><a class="button button-primary" href="{% url 'sales:confirm_gm_remittance' r.pk %}">Confirm money received</a></td>{% endif %}</tr>
+<tr><td>{{ r.date }}</td><td>{{ r.recorded_by.full_name }}</td><td class="number"><strong>₦{{ r.total|floatformat:0|intcomma }}</strong></td><td>{{ r.notes|default:"—" }}</td>{% if current_user.role == 'md' %}<td><a class="button button-primary" href="{% url 'sales:confirm_gm_remittance' r.pk %}">Confirm money received</a></td>{% endif %}</tr>
 {% endfor %}
 </tbody></table></div></section>
 {% endif %}
@@ -17,7 +17,7 @@
 <thead><tr><th>Date</th><th>GM/manager</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th><th>Status</th><th>MD notes</th></tr></thead>
 <tbody>
 {% for r in remittances %}
-<tr><td>{{ r.date }}</td><td>{{ r.recorded_by.full_name }}</td><td class="number">₦{{ r.amount_cash|floatformat:0 }}</td><td class="number">₦{{ r.amount_transfer|floatformat:0 }}</td><td class="number"><strong>₦{{ r.total|floatformat:0 }}</strong></td>
+<tr><td>{{ r.date }}</td><td>{{ r.recorded_by.full_name }}</td><td class="number">₦{{ r.amount_cash|floatformat:0|intcomma }}</td><td class="number">₦{{ r.amount_transfer|floatformat:0|intcomma }}</td><td class="number"><strong>₦{{ r.total|floatformat:0|intcomma }}</strong></td>
 <td>{% if r.status == 'confirmed' %}<span class="status-pill">Confirmed</span>{% elif r.status == 'rejected' %}<span class="status-pill">Rejected</span>{% else %}<span class="status-pill">{% if current_user.role == 'md' %}Waiting{% else %}Pending{% endif %}</span>{% endif %}</td>
 <td>{{ r.md_notes|default:"—" }}</td></tr>
 {% empty %}<tr><td colspan="7" class="empty-state">No remittance records found.</td></tr>{% endfor %}

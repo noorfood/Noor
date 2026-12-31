@@ -1,10 +1,10 @@
-{% extends 'rebuild/base.html' %}{% block title %}Money & Stock Checking{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Money and stock checking{% endblock %}
+{% extends 'rebuild/base.html' %}{% load humanize %}{% block title %}Money & Stock Checking{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Money and stock checking{% endblock %}
 {% block content %}<div class="page-heading"><div><div class="eyebrow">RECONCILIATION</div><h1>Money and stock checking</h1></div></div>
 
-<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Expected</span></div><span class="metric-value">₦{{ grand_expected|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Actual</span></div><span class="metric-value">₦{{ grand_actual|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Money difference</span></div><span class="metric-value">₦{{ grand_diff|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Stock difference</span></div><span class="metric-value">{{ grand_stock_diff|floatformat:1 }}</span></div></div>
+<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Expected</span></div><span class="metric-value">₦{{ grand_expected|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Actual</span></div><span class="metric-value">₦{{ grand_actual|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money difference</span></div><span class="metric-value">₦{{ grand_diff|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Stock difference</span></div><span class="metric-value">{{ grand_stock_diff|floatformat:1|intcomma }}</span></div></div>
 <section class="panel form-panel" style="margin-top:20px"><div class="form-heading"><h2>Filter</h2></div><form method="get"><div class="form-grid">
 <div class="field"><label for="id_sp">Sales person</label><select id="id_sp" name="sp"><option value="">All team members</option>{% for sp in all_persons %}<option value="{{ sp.pk }}" {% if f_sp == sp.pk|stringformat:"s" %}selected{% endif %}>{{ sp.name }}</option>{% endfor %}</select></div>
 <div class="field"><label for="id_from">Date from</label><input type="date" id="id_from" name="date_from" value="{{ f_from }}"></div>
@@ -12,7 +12,7 @@
 </div><div class="form-actions"><button class="button button-primary" type="submit">Apply filter</button><a class="button button-quiet" href="{% url 'reconciliation:list' %}">Reset</a></div></form></section>
 <section class="panel" style="margin-top:20px"><div class="panel-header"><div><span class="panel-kicker">CHECKING</span><h2>Per person</h2></div><a class="button button-primary" href="{% url 'reconciliation:record_money' %}">Record money receipt</a></div>
 <div class="table-scroll"><table><thead><tr><th>Sales person</th><th>Team member type</th><th class="number">Expected (₦)</th><th class="number">Actual (₦)</th><th class="number">Money difference (₦)</th><th class="number">Given</th><th class="number">Sold</th><th class="number">Stock difference</th></tr></thead><tbody>
-{% for row in rows %}<tr><td><strong>{{ row.sp.name }}</strong></td><td>{{ row.sp.get_channel_display }}</td><td class="number">{{ row.expected_finance|floatformat:0 }}</td><td class="number">{{ row.actual_finance|floatformat:0 }}</td><td class="number">{{ row.finance_diff|floatformat:0 }}</td><td class="number">{{ row.total_given|floatformat:1 }}</td><td class="number">{{ row.total_sold|floatformat:1 }}</td><td class="number">{{ row.stock_diff|floatformat:1 }}</td></tr>
+{% for row in rows %}<tr><td><strong>{{ row.sp.name }}</strong></td><td>{{ row.sp.get_channel_display }}</td><td class="number">{{ row.expected_finance|floatformat:0|intcomma }}</td><td class="number">{{ row.actual_finance|floatformat:0|intcomma }}</td><td class="number">{{ row.finance_diff|floatformat:0|intcomma }}</td><td class="number">{{ row.total_given|floatformat:1|intcomma }}</td><td class="number">{{ row.total_sold|floatformat:1|intcomma }}</td><td class="number">{{ row.stock_diff|floatformat:1|intcomma }}</td></tr>
 {% empty %}<tr><td colspan="8" class="empty-state">No records for the selected filter.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% endblock %}

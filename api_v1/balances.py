@@ -146,8 +146,72 @@ def pending_bran_bags(material):
     return total
 
 
+def _legacy_total(model_label, status, as_of=None, **flt):
+    """Website legacy money sends (SalesManagerPayment /
+    GMRemittance) are the same money movements as MoneyHandover
+    sends, recorded on the website: pending is Pending separate,
+    confirmed deducts. They must move the same figures, or a
+    website send would never reduce what is owed.
+    ``status`` is 'pending' or 'confirmed'; at ``as_of`` a send
+    confirmed after that date was still Pending then."""
+    Model = _model(model_label)
+    if Model is None:
+        return Decimal("0")
+    pending_status = ("pending_gm" if "SalesManagerPayment" in model_label
+                      else "pending_md")
+    total = Decimal("0")
+    for row in Model.objects.filter(**flt):
+        amount = dec(row.amount_cash) + dec(row.amount_transfer)
+        confirmed_on = (row.confirmed_at.date()
+                        if getattr(row, "confirmed_at", None) else None)
+        if status == "confirmed":
+            if row.status != "confirmed":
+                continue
+            if as_of and (confirmed_on or row.date) > as_of:
+                continue
+        else:
+            if as_of and row.date > as_of:
+                continue
+            if row.status == pending_status:
+                pass
+            elif row.status == "confirmed" and as_of \
+                    and confirmed_on and confirmed_on > as_of:
+                pass
+            else:
+                continue
+        total += amount
+    return total
+
+
+def legacy_sm_confirmed(sm_id=None, as_of=None):
+    flt = {"sales_manager_id": sm_id} if sm_id else {}
+    return _legacy_total("sales.SalesManagerPayment", "confirmed",
+                         as_of=as_of, **flt)
+
+
+def legacy_sm_pending(sm_id=None, as_of=None):
+    flt = {"sales_manager_id": sm_id} if sm_id else {}
+    return _legacy_total("sales.SalesManagerPayment", "pending",
+                         as_of=as_of, **flt)
+
+
+def legacy_gm_confirmed(gm_id=None, as_of=None):
+    flt = {"recorded_by_id": gm_id} if gm_id else {}
+    return _legacy_total("sales.GMRemittance", "confirmed",
+                         as_of=as_of, **flt)
+
+
+def legacy_gm_pending(gm_id=None, as_of=None):
+    flt = {"recorded_by_id": gm_id} if gm_id else {}
+    return _legacy_total("sales.GMRemittance", "pending",
+                         as_of=as_of, **flt)
+
+
 def money_pending(user_id, source=None):
-    """Money sent by this person, not yet accepted by the receiver."""
+    """Money sent by this person, not yet accepted by the receiver.
+    Includes website legacy sends: an SM payment waiting for the
+    GM (no source) and a GM direct-sale remittance waiting for
+    the MD (direct_sales source)."""
     Handover = _model("commerce.MoneyHandover")
     Receipt = _model("commerce.MoneyHandoverReceipt")
     qs = Handover.objects.filter(sender_id=user_id,
@@ -158,7 +222,12 @@ def money_pending(user_id, source=None):
     received = Receipt.objects.filter(handover__in=qs).exclude(
         corrections__status="approved").aggregate(n=Sum("amount"))["n"] \
         or Decimal("0")
-    return dec(sent) - dec(received)
+    pending = dec(sent) - dec(received)
+    if source is None:
+        pending += legacy_sm_pending(sm_id=user_id)
+    if source in (None, "direct_sales"):
+        pending += legacy_gm_pending(gm_id=user_id)
+    return pending
 
 
 def incoming_pending(user_id):
@@ -195,7 +264,21 @@ def money_incoming(user_id):
     received = Receipt.objects.filter(handover__in=qs).exclude(
         corrections__status="approved").aggregate(n=Sum("amount"))["n"] \
         or Decimal("0")
-    return dec(sent) - dec(received)
+    incoming = dec(sent) - dec(received)
+    # Website legacy sends wait for the GM (SM payments) / MD
+    # (GM remittances) by role, not by a named recipient.
+    try:
+        User = _model("accounts.User")
+        user = User.objects.filter(pk=user_id).first()
+        from . import auth as _auth
+        role = _auth.role_of(user) if user is not None else None
+    except Exception:
+        role = None
+    if role == "gm":
+        incoming += legacy_sm_pending()
+    elif role == "md":
+        incoming += legacy_gm_pending()
+    return incoming
 
 
 # ------------------------------------------------------------- bran ------
@@ -432,13 +515,15 @@ def _location_totals_impl():
 def gm_money_pools(gm):
     """GM money split by source pool, each {total,pending,available}.
 
-    direct_sales        = GM direct-sale expected money still held
+    direct_sales        = GM direct-sale money received, still held
     sales_manager_money = SM money the GM has accepted, still held
     bran_money          = bran cash recorded by the GM, still held
     Sends to MD recorded with a source deduct from that pool only;
     legacy sends with no source are attributed across the pools in
     proportion (the pre-2026-12-29 behaviour), so old figures reconcile.
-    Pending sends reserve their pool (Available -> Pending).
+    Website GM remittances are direct-source sends. Pending sends
+    reserve their pool (Available -> Pending); each pool's
+    Available is that source's not-yet-sent figure.
     """
     from .custody import direct_sales_money
     Receipt = _model("commerce.MoneyHandoverReceipt")
@@ -472,6 +557,7 @@ def gm_money_pools(gm):
         sent[source] = accepted_receipts(
             handover__sender_id=gm.pk, handover__route="gm_to_md",
             handover__source=source)
+    sent["direct_sales"] += legacy_gm_confirmed(gm_id=gm.pk)
     legacy_sent = accepted_receipts(
         handover__sender_id=gm.pk, handover__route="gm_to_md",
         handover__source="")
@@ -509,3 +595,72 @@ def gm_source_balance(gm, source):
     pools = gm_money_pools(gm)
     pool = pools.get(source)
     return dec(pool["available"]) if pool else Decimal("0")
+
+
+def gm_direct_available_and_pending(gm):
+    """Direct-sales pool Available (not yet sent to MD), with a
+    handful of aggregate queries instead of the full pools
+    computation (website pages call this per render; free-tier
+    query budget). Same formula as gm_money_pools' direct pool:
+    direct money received - direct-source sends accepted or
+    Pending - legacy unsourced sends' proportional share."""
+    from django.db.models import F, Q
+    Receipt = _model("commerce.MoneyHandoverReceipt")
+    Handover = _model("commerce.MoneyHandover")
+    Direct = _model("sales.DirectSalePayment")
+    Follow = _model("sales.DirectSaleFollowUpPayment")
+    statuses = ("completed", "confirmed")
+    direct_gross = dec(Direct.objects.filter(
+        recorded_by_id=gm.pk, status__in=statuses).aggregate(
+        n=Sum(F("amount_received_cash")
+              + F("amount_received_transfer")))["n"])
+    if Follow is not None:
+        direct_gross += dec(Follow.objects.filter(
+            sale__recorded_by_id=gm.pk,
+            sale__status__in=statuses).aggregate(
+            n=Sum("amount"))["n"])
+    sent = Receipt.objects.filter(
+        handover__sender_id=gm.pk, handover__route="gm_to_md"
+    ).exclude(corrections__status="approved").aggregate(
+        direct=Sum("amount",
+                   filter=Q(handover__source="direct_sales")),
+        unsourced=Sum("amount", filter=Q(handover__source="")))
+    open_qs = Handover.objects.filter(
+        sender_id=gm.pk, status__in=OPEN_MONEY_STATUSES)
+    pending_sent = open_qs.aggregate(
+        direct=Sum("amount", filter=Q(source="direct_sales")),
+        unsourced=Sum("amount", filter=Q(source="")))
+    pending_received = Receipt.objects.filter(
+        handover__in=open_qs).exclude(
+        corrections__status="approved").aggregate(
+        direct=Sum("amount",
+                   filter=Q(handover__source="direct_sales")),
+        unsourced=Sum("amount", filter=Q(handover__source="")))
+    direct_sent = dec(sent["direct"]) + legacy_gm_confirmed(gm.pk)
+    direct_pending = (dec(pending_sent["direct"])
+                      - dec(pending_received["direct"])
+                      + legacy_gm_pending(gm.pk))
+    unsourced_sent = dec(sent["unsourced"])
+    unsourced_pending = (dec(pending_sent["unsourced"])
+                         - dec(pending_received["unsourced"]))
+    if unsourced_sent or unsourced_pending:
+        # Proportional share needs the other pools' gross totals.
+        manager_received = dec(Receipt.objects.filter(
+            actor_id=gm.pk, handover__route="sales_to_gm").exclude(
+            corrections__status="approved").aggregate(
+            n=Sum("amount"))["n"]) + legacy_sm_confirmed()
+        BrandSale = _model("production.BrandSale")
+        bran_gross = dec(BrandSale.objects.filter(
+            recorded_by_id=gm.pk).aggregate(
+            n=Sum(F("amount_cash") + F("amount_transfer")))["n"])
+        pool_total = direct_gross + manager_received + bran_gross
+        if pool_total > 0:
+            share = direct_gross / pool_total
+            direct_sent += unsourced_sent * share
+            direct_pending += unsourced_pending * share
+    return (direct_gross - direct_sent - direct_pending,
+            direct_pending)
+
+
+def gm_direct_available(gm):
+    return gm_direct_available_and_pending(gm)[0]

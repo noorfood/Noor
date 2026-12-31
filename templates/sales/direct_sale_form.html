@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Record Direct Sale — Noor Foods{% endblock %}{% block nav_direct_sales %}active{% endblock %}{% block breadcrumb %}Record Direct Sale{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">DIRECT SALES</div><h1>Record direct sale</h1></div></div>
@@ -37,8 +37,8 @@
 </form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STOCK</span><h2>Current inventory</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ holding_maize|floatformat:0 }} packs</span>{% if pieces_maize > 0 %}<span class="metric-label">{{ pieces_maize }} packs (1 kg)</span>{% endif %}</div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ holding_wheat|floatformat:0 }} packs</span>{% if pieces_wheat > 0 %}<span class="metric-label">{{ pieces_wheat }} packs (1 kg)</span>{% endif %}</div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ holding_maize|floatformat:0|intcomma }} packs</span>{% if pieces_maize > 0 %}<span class="metric-label">{{ pieces_maize }} packs (1 kg)</span>{% endif %}</div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ holding_wheat|floatformat:0|intcomma }} packs</span>{% if pieces_wheat > 0 %}<span class="metric-label">{{ pieces_wheat }} packs (1 kg)</span>{% endif %}</div>
 </div></section>
 {{ price_map|json_script:"price-map-data" }}
 <script>

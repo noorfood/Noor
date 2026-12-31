@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Production Dashboard — Noor Foods{% endblock %}{% block nav_production %}active{% endblock %}{% block breadcrumb %}Production Dashboard{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">PRODUCTION</div><h1>Production dashboard</h1></div><div>
@@ -26,9 +26,9 @@
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">FLOOR</span><h2>Floor balances</h2></div></div>
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize bags in hand</span></div><span class="metric-value">{{ balance_maize|default:0 }}</span><span class="metric-label">Clean bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize milled flour</span></div><span class="metric-value">{{ powder_maize|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize milled flour</span></div><span class="metric-value">{{ powder_maize|floatformat:1|intcomma }} kg</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat bags in hand</span></div><span class="metric-value">{{ balance_wheat|default:0 }}</span><span class="metric-label">Clean bags</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat milled flour</span></div><span class="metric-value">{{ powder_wheat|floatformat:1 }} kg</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat milled flour</span></div><span class="metric-value">{{ powder_wheat|floatformat:1|intcomma }} kg</span></div>
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PACKS</span><h2>Packs in hand and in transit</h2></div></div>
 <div class="metric-grid">
@@ -57,8 +57,8 @@
 <td class="number">{{ stat.period_packaged }}</td>
 <td class="number">{{ stat.sacks_hand_maize|add:stat.sacks_hand_wheat }}</td>
 <td class="number">{{ stat.sacks_transit_maize|add:stat.sacks_transit_wheat }}</td>
-<td class="number">{{ stat.powder_maize|floatformat:1 }}</td>
-<td class="number">{{ stat.powder_wheat|floatformat:1 }}</td>
+<td class="number">{{ stat.powder_maize|floatformat:1|intcomma }}</td>
+<td class="number">{{ stat.powder_wheat|floatformat:1|intcomma }}</td>
 </tr>
 {% endfor %}
 </tbody></table></div></section>

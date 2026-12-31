@@ -57,15 +57,26 @@ def financial_performance(request):
         pct = (amount * 100 / revenue_total) if revenue_total else Decimal('0')
         chart.append({'key': key, 'label': label, 'colour': colour,
                       'amount': amount, 'pct': round(float(pct), 1)})
-    # Owed components (2026-12-31): SM / Warehouses / GM not yet
-    # sent to MD; bran is not part of owed to company. Owed is a
-    # position (live, or month-end), never summed across months.
+    # Owed components (2026-12-31): SM sold-not-sent + unsold
+    # packs / Warehouses unpaid packs at MD price / GM direct +
+    # manager money not yet sent to MD; bran is not part of owed
+    # to company, and sent-unconfirmed GM money is Pending,
+    # separate. Owed is a position (live, or month-end), never
+    # summed across months.
     _owed_src = data.get('owed_by_source') or {}
+    _owed_full = data.get('owed_to_company') or {}
     owed = {
         'sales_managers': dec(_owed_src.get('sales_managers')),
+        'sm_sold_not_sent': dec(
+            _owed_full.get('sm_sold_money_not_sent_to_gm')),
+        'sm_unsold_value': dec(_owed_full.get('sm_unsold_packs_value')),
         'warehouses': dec(_owed_src.get('warehouses')),
         'general_manager': dec(_owed_src.get('general_manager')),
-        'bran': Decimal('0'),
+        'direct_not_yet_sent': dec(
+            _owed_full.get('direct_not_yet_sent_to_md')),
+        'manager_not_yet_sent': dec(
+            _owed_full.get('manager_not_yet_sent_to_md')),
+        'gm_to_md_pending': dec(_owed_full.get('gm_to_md_pending')),
     }
     owed['total'] = (owed['sales_managers'] + owed['warehouses']
                      + owed['general_manager'])

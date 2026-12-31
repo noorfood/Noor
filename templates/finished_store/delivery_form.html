@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Record Warehouse Delivery — Noor Foods{% endblock %}{% block nav_deliveries %}active{% endblock %}{% block breadcrumb %}Record Warehouse Delivery{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">WAREHOUSE DELIVERIES</div><h1>Record a warehouse delivery</h1></div></div>
@@ -22,7 +22,7 @@
 </form></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">STOCK</span><h2>Finished goods available</h2></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ balance_maize|floatformat:0 }} packs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ balance_wheat|floatformat:0 }} packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ balance_maize|floatformat:0|intcomma }} packs</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ balance_wheat|floatformat:0|intcomma }} packs</span></div>
 </div></section>
 {% endblock %}

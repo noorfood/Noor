@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Money & Bags Still Owed — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Money & Bags Still Owed{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">OUTSTANDING</div><h1>Money and bags still owed</h1></div></div>
@@ -14,10 +14,10 @@
 {% endfor %}
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">SALES TEAM</span><h2>Bags and money owed</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Goods held</th><th class="number">Money outstanding (₦)</th><th class="number">Collections</th></tr></thead>
+<thead><tr><th>Sales manager</th><th class="number">Maize held</th><th class="number">Wheat held</th><th class="number">Goods held</th><th class="number">Money owed (₦)</th><th class="number">Collections</th></tr></thead>
 <tbody>
 {% for row in sales_balances %}
-<tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding }}</td><td class="number">{{ row.wheat_holding }}</td><td class="number">{{ row.goods_holding }}</td><td class="number">{{ row.outstanding|floatformat:0 }}</td><td class="number">{{ row.record_count }}</td></tr>
+<tr><td><strong>{{ row.sm.full_name }}</strong></td><td class="number">{{ row.maize_holding }}</td><td class="number">{{ row.wheat_holding }}</td><td class="number">{{ row.goods_holding }}</td><td class="number">{{ row.outstanding|floatformat:0|intcomma }}</td><td class="number">{{ row.record_count }}</td></tr>
 {% empty %}
 <tr><td colspan="6" class="empty-state">No sales balances outstanding.</td></tr>
 {% endfor %}
@@ -26,7 +26,7 @@
 <thead><tr><th>Date</th><th>Sales person</th><th class="number">Expected (₦)</th><th class="number">Actual (₦)</th><th class="number">Difference (₦)</th><th>Notes</th></tr></thead>
 <tbody>
 {% for f in recon_flags %}
-<tr><td>{{ f.date|date:"d M Y" }}</td><td>{{ f.sales_person.name }}</td><td class="number">{{ f.expected_amount|floatformat:0 }}</td><td class="number">{{ f.actual_amount|floatformat:0 }}</td><td class="number">{{ f.difference|floatformat:0 }}</td><td>{{ f.notes|truncatechars:60 }}</td></tr>
+<tr><td>{{ f.date|date:"d M Y" }}</td><td>{{ f.sales_person.name }}</td><td class="number">{{ f.expected_amount|floatformat:0|intcomma }}</td><td class="number">{{ f.actual_amount|floatformat:0|intcomma }}</td><td class="number">{{ f.difference|floatformat:0|intcomma }}</td><td>{{ f.notes|truncatechars:60 }}</td></tr>
 {% empty %}
 <tr><td colspan="6" class="empty-state">No unresolved reconciliation flags.</td></tr>
 {% endfor %}

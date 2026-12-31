@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Sales Team Performance — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Sales Team Performance{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">SALES TEAM</div><h1>Sales team performance</h1></div>{% if current_user.role == 'sales_manager' %}<div><a class="button button-secondary" href="{% url 'sales:record_distribution' %}">Issue goods</a> <a class="button button-primary" href="{% url 'sales:record_sales_result' %}">Results</a></div>{% endif %}</div>
@@ -12,7 +12,7 @@
 <thead><tr><th>S/N</th><th>Team member</th><th class="number">Maize given</th><th class="number">Maize sold</th><th class="number">Wheat given</th><th class="number">Wheat sold</th><th class="number">Packs sold</th><th class="number">Unsold</th><th class="number">Commission (₦)</th><th class="number">Net</th><th class="number">Outstanding</th></tr></thead>
 <tbody>
 {% for row in sp_rows %}
-<tr><td>{{ forloop.counter }}</td><td><strong>{{ row.sp.name }}</strong><span>{{ row.sp.get_channel_display }}</span></td><td class="number">{{ row.maize_given }}</td><td class="number">{{ row.maize_sold|floatformat:1 }}</td><td class="number">{{ row.wheat_given }}</td><td class="number">{{ row.wheat_sold|floatformat:1 }}</td><td class="number">{{ row.total_pieces_sold }}</td><td class="number">{{ row.unsold|floatformat:1 }}</td><td class="number">₦{{ row.total_commission|floatformat:0 }}</td><td class="number">₦{{ row.total_net|floatformat:0 }}</td><td class="number">₦{{ row.total_outstanding|floatformat:0 }}</td></tr>
+<tr><td>{{ forloop.counter }}</td><td><strong>{{ row.sp.name }}</strong><span>{{ row.sp.get_channel_display }}</span></td><td class="number">{{ row.maize_given }}</td><td class="number">{{ row.maize_sold|floatformat:1|intcomma }}</td><td class="number">{{ row.wheat_given }}</td><td class="number">{{ row.wheat_sold|floatformat:1|intcomma }}</td><td class="number">{{ row.total_pieces_sold }}</td><td class="number">{{ row.unsold|floatformat:1|intcomma }}</td><td class="number">₦{{ row.total_commission|floatformat:0|intcomma }}</td><td class="number">₦{{ row.total_net|floatformat:0|intcomma }}</td><td class="number">₦{{ row.total_outstanding|floatformat:0|intcomma }}</td></tr>
 {% empty %}<tr><td colspan="12" class="empty-state">No performance records for this period.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% endblock %}

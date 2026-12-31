@@ -1,4 +1,4 @@
-{% extends 'rebuild/base.html' %}
+{% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}Finished Goods Dashboard — Noor Foods{% endblock %}{% block nav_finished %}active{% endblock %}{% block breadcrumb %}Finished Goods Dashboard{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">FINISHED GOODS</div><h1>Finished goods dashboard</h1></div><div>
@@ -63,7 +63,7 @@
 <td><strong>{{ c.sales_manager.full_name }}</strong></td>
 <td><span class="status-pill">{{ c.get_material_type_display }}</span></td>
 <td class="number">{{ c.qty_sacks }}</td>
-<td class="number">₦{{ c.price_per_sack|floatformat:0 }}</td>
+<td class="number">₦{{ c.price_per_sack|floatformat:0|intcomma }}</td>
 <td>{{ c.notes|default:"—" }}</td>
 </tr>
 {% endfor %}
