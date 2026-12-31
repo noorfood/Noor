@@ -924,14 +924,19 @@ def current_bill_rate(on=None):
 
 def labour_accrual():
     """Total accrued = milling bags x rate effective at milling
-    (snapshot on the record when present, else rate history)."""
+    (snapshot on the record when present, else rate history).
+    Returns (total, bags, unpriced_bags, labour_total,
+    cleaner_total): labour money and cleaner money stay separate
+    figures; total is their sum for the payment cap."""
     Milling = _m("bag_stock.MillingRecord")
     Rate = _m("api_v1.LabourRate")
     total = D0
+    labour_total = D0
+    cleaner_total = D0
     bags_total = 0
     unpriced_bags = 0
     if Milling is None:
-        return total, bags_total, unpriced_bags
+        return total, bags_total, unpriced_bags, labour_total, cleaner_total
     rates = list(Rate.objects.all().order_by("effective_at", "id")) \
         if Rate else []
 
@@ -960,13 +965,18 @@ def labour_accrual():
         if labour is None and cleaner is None:
             unpriced_bags += bags
             continue
+        labour_total += bags * (labour or D0)
+        cleaner_total += bags * (cleaner or D0)
         total += bags * ((labour or D0) + (cleaner or D0))
-    return total.quantize(CENT), bags_total, unpriced_bags
+    return (total.quantize(CENT), bags_total, unpriced_bags,
+            labour_total.quantize(CENT),
+            cleaner_total.quantize(CENT))
 
 
 def labour_payload():
     labour, cleaner = current_labour_rate()
-    total, bags, unpriced = labour_accrual()
+    total, bags, unpriced, labour_total, cleaner_total = \
+        labour_accrual()
     Payment = _m("api_v1.LabourPayment")
     paid = Payment.objects.aggregate(t=Sum("amount"))["t"] or D0 \
         if Payment else D0
@@ -988,9 +998,21 @@ def labour_payload():
         "electricity_cost_per_bag": money(bill),
         "rates_set": labour is not None and cleaner is not None,
         "bags_milled": bags, "unpriced_bags": unpriced,
+        # Total labour money and the rates remain (2026-12-31);
+        # labour and cleaner totals are separate figures. The
+        # payment-recording endpoint stays on the server.
+        "total_labour_money": money(labour_total),
+        "labour_total": money(labour_total),
+        "total_cleaner_money": money(cleaner_total),
+        "cleaner_total": money(cleaner_total),
         "total_accrued": money(total), "total": money(total),
         "paid": money(paid), "remaining": money(remaining),
         "payments": payments,
+        "basis": ("Labour money = bags milled x labour rate at "
+                  "milling; cleaner money likewise at the cleaner "
+                  "rate. Financial Performance deducts labour on "
+                  "the sold basis (packs sold / 8.3 bags x rate), "
+                  "never on unsold packs."),
     }
 
 

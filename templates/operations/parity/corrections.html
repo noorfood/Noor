@@ -5,7 +5,7 @@
 <section class="panel form-panel"><div class="form-heading"><h2>Request a correction</h2></div>
 <form method="post">{% csrf_token %}<div class="form-grid">
 <div class="field"><label>Record type</label><select name="resource" required><option value="">Select record type</option>
-{% for r in resources %}<option value="{{ r }}"{% if r == prefill_resource %} selected{% endif %}>{{ r }}</option>{% endfor %}</select></div>
+{% for value, label in resources %}<option value="{{ value }}"{% if value == prefill_resource %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label>Record number</label><input name="record_id" type="number" min="1" required value="{{ prefill_record }}"></div>
 <div class="field field-wide"><label>What do you want to change?</label><textarea name="requested_change" rows="3" required></textarea></div>
 <div class="field field-wide"><label>Reason</label><textarea name="reason" rows="2"></textarea></div>
@@ -13,7 +13,7 @@
 <section class="panel list-panel"><div class="panel-header"><h2>{% if current_user.role == 'md' %}Correction requests{% else %}My requests{% endif %}</h2></div>
 <div class="record-list">
 {% for c in corrections %}<a class="record-row record-link" href="{% url 'operations:correction_detail' c.pk %}">
-<div><strong>{{ c.resource }} #{{ c.record_id }}</strong><span>{{ c.requested_change|truncatechars:90 }}</span></div>
+<div><strong>{{ c.resource_label }} #{{ c.record_id }}</strong><span>{{ c.requested_change|truncatechars:90 }}</span></div>
 <div class="record-value"><span class="status-pill">{% if c.status == 'pending' %}{% if current_user.role == 'md' %}Waiting{% else %}Pending{% endif %}{% else %}{{ c.get_status_display }}{% endif %}</span>{% if c.status == 'applied' %}<span>Edited</span>{% endif %}</div></a>
 {% empty %}<div class="simple-empty">No correction requests yet.</div>{% endfor %}
 </div></section>

@@ -304,7 +304,8 @@ def list_expenses(request):
     user = get_current_user(request)
     expenses = OperationalExpense.objects.all().order_by('-date', '-created_at')
     from django.db.models import Sum
-    total_expenses = expenses.aggregate(t=Sum('amount'))['t'] or 0
+    # Same basis as Financial Performance: rejected expenses never count.
+    total_expenses = expenses.exclude(status='rejected').aggregate(t=Sum('amount'))['t'] or 0
     return render(request, 'pricing/expenses.html', {
         'current_user': user,
         'expenses': expenses,

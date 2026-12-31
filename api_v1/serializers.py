@@ -593,6 +593,10 @@ def serialize(obj, role=None, user=None):
                 {"decision": "close", "label": "OK, close"},
                 {"decision": "return",
                  "label": "Send back for correction"}]
+            # A shortage record is decided by the MD only; it is
+            # never a reject/return dispute (no Settle).
+            out["dispute_stage"] = None
+            out["dispute_actions"] = []
     if _cls == "SalesDistributionRecord":
         try:
             from django.db.models import Sum as _Sum
@@ -1122,6 +1126,20 @@ def serialize(obj, role=None, user=None):
                                 if out["direction"] == "outgoing"
                                 else "returned")
         out["status_label"] = plain_label(out["viewer_status"])
+    elif _st == "shortage_waiting_md":
+        # Shortage status wins over any legacy dispute stage.
+        out["viewer_status"] = "waiting" if role == "md" else "pending"
+        out["status_label"] = "Shortage: waiting for MD"
+        out["action_label"] = "Review" if role == "md" else None
+        out["needs_action"] = role == "md"
+        out["dispute_stage"] = None
+        out["dispute_actions"] = []
+    elif _st == "closed_with_shortage":
+        out["viewer_status"] = "closed_with_shortage"
+        out["status_label"] = "Closed with shortage"
+        out["needs_action"] = False
+        out["dispute_stage"] = None
+        out["dispute_actions"] = []
     elif _dispute and _dispute["dispute_stage"] in (
             "rejected_waiting_sender", "against_waiting_md",
             "with_gm_reconcile"):
@@ -1132,11 +1150,6 @@ def serialize(obj, role=None, user=None):
         out["needs_action"] = _dispute["dispute_needs_action"]
         if _dispute["dispute_actions"]:
             out["action_label"] = _dispute["dispute_actions"][0]["label"]
-    elif _st == "shortage_waiting_md":
-        out["viewer_status"] = "waiting" if role == "md" else "pending"
-        out["status_label"] = "Shortage: waiting for MD"
-        out["action_label"] = "Review" if role == "md" else None
-        out["needs_action"] = role == "md"
     elif _cls == "MoneyHandover" and out.get("status") == "partial":
         out["viewer_status"] = "partial"
         out["status_label"] = "Partial"

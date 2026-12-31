@@ -12,22 +12,35 @@
 <div class="metric-grid">
 <div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.total_revenue %}₦{{ data.cards.total_revenue }}{% else %}Not set{% endif %}</strong><span class="metric-label">Total Revenue</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-icon icon-blue">▦</span></div><strong class="metric-value">{% if data.cards.production_costs %}₦{{ data.cards.production_costs }}{% else %}Not set{% endif %}</strong><span class="metric-label">Production Costs</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.expenses %}₦{{ data.cards.expenses }}{% else %}Not set{% endif %}</strong><span class="metric-label">Expenses (including commission and bonus)</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-icon">₦</span></div><strong class="metric-value">{% if data.cards.expenses %}₦{{ data.cards.expenses }}{% else %}Not set{% endif %}</strong><span class="metric-label">Expenses, commission and bonus (total — split below)</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-icon icon-blue">↗</span></div><strong class="metric-value">{% if data.cards.net_profit %}₦{{ data.cards.net_profit }}{% else %}Not set{% endif %}</strong><span class="metric-label">{{ data.cards.net_label }}</span></div>
 </div>
-{% if data.revenue %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">REVENUE</span><h2>Where the money came from</h2></div></div>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">REVENUE</span><h2>Where the money came from</h2></div></div>
+<div class="fp-chart" role="img" aria-label="Revenue by source">
+{% for row in chart %}<div class="fp-chart-row"><span class="fp-chart-label"><span class="fp-swatch" style="background:{{ row.colour }}"></span>{{ row.label }}</span><span class="fp-bar-track"><span class="fp-bar" style="background:{{ row.colour }};width:{{ row.pct }}%"></span></span><span class="fp-chart-value">₦{{ row.amount|floatformat:0 }} · {{ row.pct }}%</span></div>{% endfor %}
+</div>
 <div class="record-list">
-<div class="record-row"><div><strong>Direct sales</strong></div><span class="record-value">₦{{ data.revenue.direct }}</span></div>
-<div class="record-row"><div><strong>Sales Managers</strong></div><span class="record-value">₦{{ data.revenue.sales_managers }}</span></div>
-<div class="record-row"><div><strong>Warehouses</strong><span>Money recorded on results</span></div><span class="record-value">₦{{ data.revenue.warehouse }}</span></div>
-<div class="record-row"><div><strong>Bran</strong><span>Money actually received</span></div><span class="record-value">₦{{ data.revenue.bran }}</span></div>
-<div class="record-row"><div><strong>Money collected</strong></div><span class="record-value">₦{{ data.money_collected }}</span></div>
-<div class="record-row"><div><strong>Money still owed</strong></div><span class="record-value">₦{{ data.money_still_owed }}</span></div>
-<div class="record-row"><div><strong>Gross profit</strong></div><span class="record-value">{% if data.gross_profit %}₦{{ data.gross_profit }}{% else %}Not set{% endif %}</span></div>
-</div></section>{% endif %}
+{% if data.money_collected %}<div class="record-row"><div><strong>Money collected</strong></div><span class="record-value">₦{{ data.money_collected }}</span></div>{% endif %}
+{% if data.gross_profit %}<div class="record-row"><div><strong>Gross profit</strong></div><span class="record-value">₦{{ data.gross_profit }}</span></div>{% endif %}
+</div></section>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">EXPENSES</span><h2>Expenses, commission and bonus — separate</h2></div></div>
+<div class="record-list">
+<div class="record-row"><div><strong>Expenses</strong><span>Recorded by the Managing Director</span></div><span class="record-value">₦{{ split.expenses|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Commission</strong><span>Kept by Sales Managers and their team at sale</span></div><span class="record-value">₦{{ split.commission|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Bonus</strong><span>Target bonus, when set</span></div><span class="record-value">₦{{ split.bonus|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Total</strong></div><span class="record-value"><strong>₦{{ split.total|floatformat:0 }}</strong></span></div>
+</div></section>
+<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">STILL OWED</span><h2>Money still owed — who owes it</h2></div></div>
+<div class="record-list">
+<div class="record-row"><div><strong>Sales Managers</strong></div><span class="record-value">₦{{ owed.sales_managers|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Warehouses</strong><span>Unpaid packs still with warehouses</span></div><span class="record-value">₦{{ owed.warehouses|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>General Manager</strong><span>Direct sales</span></div><span class="record-value">₦{{ owed.general_manager|floatformat:0 }}</span></div>
+{% if owed.bran %}<div class="record-row"><div><strong>Bran</strong><span>Separate from pack money</span></div><span class="record-value">₦{{ owed.bran|floatformat:0 }}</span></div>{% endif %}
+<div class="record-row"><div><strong>Total owed (packs)</strong></div><span class="record-value"><strong>₦{{ owed.total|floatformat:0 }}</strong></span></div>
+</div></section>
 {% if data.months %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">ALL TIME</span><h2>Month by month</h2></div></div>
-<div class="table-scroll"><table><thead><tr><th>Month</th><th class="number">Revenue</th><th class="number">Production costs</th><th class="number">Expenses</th><th class="number">Net</th></tr></thead><tbody>
-{% for m in data.months %}<tr><td><a class="text-link" href="?month={{ m.month }}">{{ m.month }}</a></td><td class="number">₦{{ m.cards.total_revenue }}</td><td class="number">{% if m.cards.production_costs %}₦{{ m.cards.production_costs }}{% else %}Not set{% endif %}</td><td class="number">₦{{ m.cards.expenses }}</td><td class="number">{% if m.cards.net_profit %}₦{{ m.cards.net_profit }}{% else %}Not set{% endif %}</td></tr>{% empty %}<tr><td colspan="5" class="empty-state">No recorded sales yet.</td></tr>{% endfor %}
+<div class="table-scroll"><table><thead><tr><th>Month</th><th class="number">Revenue</th><th class="number">Production costs</th><th class="number">Expenses</th><th class="number">Commission</th><th class="number">Bonus</th><th class="number">Net</th></tr></thead><tbody>
+{% for m in data.months %}<tr><td><a class="text-link" href="?month={{ m.month }}">{{ m.month }}</a></td><td class="number">₦{{ m.cards.total_revenue }}</td><td class="number">{% if m.cards.production_costs %}₦{{ m.cards.production_costs }}{% else %}Not set{% endif %}</td><td class="number">₦{{ m.expenses }}</td><td class="number">₦{{ m.commission }}</td><td class="number">₦{{ m.bonus }}</td><td class="number">{% if m.cards.net_profit %}₦{{ m.cards.net_profit }}{% else %}Not set{% endif %}</td></tr>{% empty %}<tr><td colspan="7" class="empty-state">No recorded sales yet.</td></tr>{% endfor %}
 </tbody></table></div></section>{% endif %}
 <p class="count-caution">{{ data.basis }}</p>
 {% endblock %}

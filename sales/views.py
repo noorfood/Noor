@@ -1638,7 +1638,7 @@ def record_direct_sale(request):
         'current_user': user, 'error': error,
         'today': today_date,
         'material_choices': MATERIAL_CHOICES,
-        'price_map_json': json.dumps(price_map),
+        'price_map': price_map,
         'holding_maize': get_company_goods_holding(user, 'maize', '10kg'),
         'holding_wheat': get_company_goods_holding(user, 'wheat', '10kg'),
         'pieces_maize': pieces_maize,

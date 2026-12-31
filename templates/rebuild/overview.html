@@ -4,6 +4,7 @@
 <p class="hero-sub">{{ today|date:'l, j F Y' }} · {{ current_user.role_label }} — here is what needs your attention today.</p>
 <div class="chain" aria-hidden="true"><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Raw</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Clean</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Mill</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Pack</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Store</span></div><div class="chain-step is-active"><span class="chain-dot"></span><span class="chain-label">Sales</span></div></div></section>
 {% include 'operations/custody_cards.html' %}
+{% include 'includes/owed_breakdown.html' %}
 <section aria-labelledby="attention-title"><div class="section-heading"><h2 id="attention-title">Needs attention</h2><span>Current</span></div>
 <div class="metric-grid">
 {% if current_user.role == 'manager' and pending_payments %}

@@ -41,23 +41,24 @@
 {% endfor %}
 </tbody></table></div></section>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Brand revenue</span></div><span class="metric-value">₦{{ brand_revenue|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Brand received</span></div><span class="metric-value">₦{{ brand_received|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Brand outstanding</span></div><span class="metric-value">₦{{ brand_outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran revenue</span></div><span class="metric-value">₦{{ brand_revenue|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran received</span></div><span class="metric-value">₦{{ brand_received|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran outstanding</span></div><span class="metric-value">₦{{ brand_outstanding|floatformat:0 }}</span></div>
 </div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TREND</span><h2>Collections and sales, {{ this_year }}</h2></div><button type="button" class="button button-secondary" onclick="toggleChartMode()" id="chartToggleBtn">Show: {{ this_month_name }}</button></div><canvas id="salesTrendChart"></canvas></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PRODUCT MIX</span><h2>Sales by material</h2></div></div><canvas id="productMixChart"></canvas></section>
+{{ months_data|json_script:"months-data" }}{{ colls_data|json_script:"colls-data" }}{{ sales_data|json_script:"sales-data" }}{{ weeks_data|json_script:"weeks-data" }}{{ w_colls_data|json_script:"w-colls-data" }}{{ w_sales_data|json_script:"w-sales-data" }}{{ product_labels_data|json_script:"product-labels-data" }}{{ product_data_data|json_script:"product-data-data" }}
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const monthlyLabels = JSON.parse('{{ months_json|safe }}');
-const monthlyColls = JSON.parse('{{ colls_json|safe }}');
-const monthlySales = JSON.parse('{{ sales_json|safe }}');
-const weeklyLabels = JSON.parse('{{ weeks_json|safe }}');
-const weeklyColls = JSON.parse('{{ w_colls_json|safe }}');
-const weeklySales = JSON.parse('{{ w_sales_json|safe }}');
-const productLabels = JSON.parse('{{ product_labels_json|safe }}');
-const productData = JSON.parse('{{ product_data_json|safe }}');
+const monthlyLabels = JSON.parse(document.getElementById('months-data').textContent);
+const monthlyColls = JSON.parse(document.getElementById('colls-data').textContent);
+const monthlySales = JSON.parse(document.getElementById('sales-data').textContent);
+const weeklyLabels = JSON.parse(document.getElementById('weeks-data').textContent);
+const weeklyColls = JSON.parse(document.getElementById('w-colls-data').textContent);
+const weeklySales = JSON.parse(document.getElementById('w-sales-data').textContent);
+const productLabels = JSON.parse(document.getElementById('product-labels-data').textContent);
+const productData = JSON.parse(document.getElementById('product-data-data').textContent);
 const blue = cssVar('--blue');
 const yellow = cssVar('--yellow');
 window.salesChart = new Chart(document.getElementById('salesTrendChart'), {type: 'bar', data: {labels: monthlyLabels, datasets: [{label: 'Collections', data: monthlyColls, backgroundColor: blue}, {label: 'Sales', data: monthlySales, backgroundColor: yellow}]}, options: {responsive: true}});

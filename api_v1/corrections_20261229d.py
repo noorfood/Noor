@@ -310,9 +310,21 @@ def md_cards(figures):
             "available": totals.get("company_available"),
             "pending": totals.get("company_pending"),
             "unit": "packs", "unknown_reason": None},
-        "owed_to_company": money_card(owed.get("owed_total")),
+        "owed_to_company": {
+            **money_card(owed.get("owed_total")),
+            "components": owed.get("components"),
+            "component_rows": owed.get("component_rows"),
+            "gm_to_md_pending": owed.get("gm_to_md_pending")},
         "owed_with_sales_managers": money_card(
             owed.get("with_sales_managers")),
+        "owed_with_warehouses": money_card(
+            owed.get("with_warehouses")),
+        "owed_warehouse_outstanding": money_card(
+            owed.get("warehouse_outstanding")),
+        "owed_with_general_manager": money_card(
+            owed.get("with_general_manager")),
+        "owed_gm_not_yet_sent_to_md": money_card(
+            owed.get("gm_not_yet_sent_to_md")),
         "owed_with_customers": money_card(owed.get("with_customers")),
         "customer_owed": money_card(totals.get("customer_owed_total")),
         "sales_today": {

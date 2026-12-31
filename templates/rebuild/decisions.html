@@ -28,7 +28,7 @@
 
 <section class="panel" style="margin-top:18px"><div class="panel-header"><div><div class="panel-kicker">DEVICES</div><h2>My signed-in devices</h2></div></div>
 <div class="table-scroll"><table><thead><tr><th>Device</th><th>Platform</th><th>Active</th><th>Last seen</th><th>Action</th></tr></thead><tbody>
-{% for d in my_devices %}<tr><td>{{ d.device_id }}</td><td>{{ d.platform|title }}</td><td>{% if d.is_active %}Signed in{% else %}Signed out{% endif %}</td><td>{{ d.last_seen_at }}</td>
+{% for d in my_devices %}<tr><td>Device …{{ d.device_id|slice:'-6:' }}</td><td>{{ d.platform|title }}</td><td>{% if d.is_active %}Signed in{% else %}Signed out{% endif %}</td><td>{{ d.last_seen_at }}</td>
 <td>{% if d.is_active %}<form method="post" style="display:inline">{% csrf_token %}<input type="hidden" name="id" value="{{ d.pk }}"><button class="button button-secondary" name="action" value="device_revoke">Sign out</button></form>{% endif %}</td></tr>
 {% empty %}<tr><td colspan="5" class="empty-state">No devices.</td></tr>{% endfor %}
 </tbody></table></div></section>

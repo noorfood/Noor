@@ -258,7 +258,12 @@ class CostsProfitTests(Base):
         self.assertEqual(D(perf["expenses"]), D("7000"))
         self.assertEqual(D(perf["expenses_excluded_as_cost_rates"]),
                          D("5000"))
-        self.assertEqual(D(perf["cards"]["other_expenses"]), D("79000"))
+        # 2026-12-31: expenses card is expenses only; commission
+        # and target bonus are separate cards, never combined.
+        self.assertEqual(D(perf["cards"]["other_expenses"]), D("7000"))
+        self.assertEqual(D(perf["cards"]["expenses"]), D("7000"))
+        self.assertEqual(D(perf["cards"]["commission"]), D("72000"))
+        self.assertEqual(D(perf["cards"]["target_bonus"]), D("0"))
         self.assertEqual(D(perf["net_profit"]), D("144325.30"))
         self.assertEqual(perf["cards"]["net_label"], "Net Profit")
 

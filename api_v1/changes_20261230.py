@@ -444,6 +444,134 @@ def _gross_sales_revenue(start, end, sm_id=None):
     return total
 
 
+
+def direct_rev_total(by_material):
+    return sum((dec(by_material[m]["revenue"]["direct"], D0)
+                for m in by_material), D0)
+
+
+def sm_rev_total(by_material):
+    return sum((dec(by_material[m]["revenue"]["sales_managers"], D0)
+                for m in by_material), D0)
+
+
+def wh_rev_total(by_material, legacy=D0):
+    return sum((dec(by_material[m]["revenue"]["warehouse"], D0)
+                for m in by_material), D0) + legacy
+
+
+def _labour_sold_total(by_material):
+    vals = [by_material[m]["production_costs"].get("labour")
+            for m in ("maize", "wheat")]
+    if any(v is None for v in vals):
+        return None
+    return money_s(sum((dec(v, D0) for v in vals), D0))
+
+
+def _fp_chart_data(direct, sales_managers, warehouse, bran,
+                   by_material=None, bran_rows=None):
+    """Direct / Sales Managers / Warehouse / Bran, separate rows
+    for pie and histogram. Amounts are revenue; bran quantity is
+    bags, never packs."""
+    packs = {"direct": D0, "sales_managers": D0, "warehouse": D0}
+    if by_material:
+        for src in packs:
+            packs[src] = sum(
+                (dec(by_material[m]["packs_sold"][src], D0)
+                 for m in by_material), D0)
+    bran_bags = sum((Decimal(r.qty_sacks or 0)
+                     for r in (bran_rows or [])), D0)
+    rows = [
+        {"key": "direct", "label": "Direct", "amount": money_s(direct),
+         "packs": s(packs["direct"]), "unit": "packs"},
+        {"key": "sales_managers", "label": "Sales Managers",
+         "amount": money_s(sales_managers),
+         "packs": s(packs["sales_managers"]), "unit": "packs"},
+        {"key": "warehouse", "label": "Warehouse",
+         "amount": money_s(warehouse),
+         "packs": s(packs["warehouse"]), "unit": "packs"},
+        {"key": "bran", "label": "Bran", "amount": money_s(bran),
+         "packs": "0", "bags": s(bran_bags), "unit": "bags"},
+    ]
+    total = direct + sales_managers + warehouse + bran
+    for row in rows:
+        row["share_pct"] = (
+            money_s(dec(row["amount"], D0) * Decimal("100") / total)
+            if total > 0 else "0.00")
+    return rows
+
+
+def _fp_normalise(perf):
+    """Separate expenses/commission/target bonus on any FP payload,
+    including a stored closed-month snapshot written before
+    2026-12-31 combined them into the expenses card. Net already
+    deducted each once, so net is unchanged."""
+    if not isinstance(perf, dict) or perf.get("month") == "all":
+        return perf
+    cards = perf.setdefault("cards", {})
+    expenses = perf.get("expenses")
+    if expenses is None:
+        expenses = cards.get("expenses")
+    commission = perf.get("commission", cards.get("commission"))
+    bonus = perf.get("target_bonus", perf.get(
+        "bonus", cards.get("target_bonus", cards.get("bonus"))))
+    if expenses is not None:
+        perf["expenses"] = expenses
+        perf["expenses_total"] = expenses
+        perf["expenses_card"] = expenses
+        perf["other_expenses"] = expenses
+        cards["expenses"] = expenses
+        cards["other_expenses"] = expenses
+    if commission is not None:
+        perf["commission"] = commission
+        perf["commission_total"] = commission
+        cards["commission"] = commission
+    if bonus is not None:
+        perf["bonus"] = bonus
+        perf["target_bonus"] = bonus
+        perf["bonus_total"] = bonus
+        perf["target_bonus_total"] = bonus
+        cards["bonus"] = bonus
+        cards["target_bonus"] = bonus
+    by_material = perf.get("by_material") or {}
+    if by_material:
+        cards.setdefault(
+            "production_cost_maize",
+            (by_material.get("maize") or {}).get(
+                "production_cost_total"))
+        cards.setdefault(
+            "production_cost_wheat",
+            (by_material.get("wheat") or {}).get(
+                "production_cost_total"))
+        if "labour_cost_sold_basis" not in perf:
+            try:
+                perf["labour_cost_sold_basis"] = _labour_sold_total(
+                    by_material)
+            except Exception:
+                perf["labour_cost_sold_basis"] = None
+    if "chart_data" not in perf:
+        revenue = perf.get("revenue") or {}
+        perf["chart_data"] = _fp_chart_data(
+            dec(revenue.get("direct"), D0),
+            dec(revenue.get("sales_managers"), D0),
+            dec(revenue.get("warehouse"), D0),
+            dec(revenue.get("bran"), D0), by_material or None)
+        perf.setdefault("charts", {})["revenue_by_source"] = \
+            perf["chart_data"]
+    if "owed_to_company" not in perf and perf.get("month"):
+        try:
+            from .aggregates import owed_to_company as _owed_fn
+            owed = _owed_fn(month=perf["month"])
+            perf["owed_to_company"] = owed
+            perf["owed_total"] = owed["owed_total"]
+            perf["money_still_owed"] = owed["owed_total"]
+            perf["owed_by_source"] = dict(owed["components"])
+            perf["owed_basis"] = owed["basis"]
+        except Exception:
+            pass
+    return perf
+
+
 def _fp_period(start, end, key):
     """Financial Performance (contract 2026-12-30b).
 
@@ -453,8 +581,8 @@ def _fp_period(start, end, key):
     Production cost: packs sold / 8.3 bags per material x raw,
     labour and single cleaner rates effective on each sale date
     (snapshot, never repriced), plus empty sack cost x packs sold.
-    No staff cost. Expenses card includes commission + bonus +
-    MD expenses, never twice."""
+    No staff cost. Expenses, commission and target bonus are
+    separate figures, each deducted once in net, never combined."""
     Reported = _m("commerce.ReportedSale")
     Team = _m("sales.SalesResult")
     Direct = _m("sales.DirectSalePayment")
@@ -540,11 +668,16 @@ def _fp_period(start, end, key):
                 if r.unit_price else D0)
             events[mat].append((r.date, packs))
             collected_by["warehouse"] += Decimal(r.amount or 0)
-        # Snapshot costing per sale date.
+        # Snapshot costing per sale date. Dash/null ONLY for a cost
+        # that is not set for packs actually sold (2026-12-31): a
+        # set cost always shows its amount, and a material with no
+        # packs sold shows 0 (its production cost is truly zero,
+        # never a dash). One unset cost never blanks the set costs
+        # beside it.
         parts = {"raw_material": D0, "labour": D0, "cleaner": D0,
                  "cleaning": D0, "bill": D0, "electricity": D0,
                  "empty_sacks": D0, "packaging": D0}
-        known = True
+        part_known = {k: True for k in parts}
         if packs_sold > 0:
             for on, packs in events[mat]:
                 if packs <= 0:
@@ -555,15 +688,20 @@ def _fp_period(start, end, key):
                 bill_rate = current_bill_rate(on)
                 pack_cfg = Packaging.get_active_config(on) if Packaging else None
                 sack_rate = pack_cfg.cost_per_sack if pack_cfg else None
-                for label, rate_value in (
-                        (f"raw material cost per bag ({mat})", raw_rate),
-                        ("labour cost per bag", labour_rate),
-                        ("cleaner cost per bag", cleaner_rate),
-                        ("bill cost per bag (electricity)", bill_rate),
-                        ("empty sack cost per pack", sack_rate)):
+                for label, rate_value, part_keys in (
+                        (f"raw material cost per bag ({mat})", raw_rate,
+                         ("raw_material",)),
+                        ("labour cost per bag", labour_rate, ("labour",)),
+                        ("cleaner cost per bag", cleaner_rate,
+                         ("cleaner", "cleaning")),
+                        ("bill cost per bag (electricity)", bill_rate,
+                         ("bill", "electricity")),
+                        ("empty sack cost per pack", sack_rate,
+                         ("empty_sacks", "packaging"))):
                     if rate_value is None:
                         missing.append(label)
-                        known = False
+                        for _pk in part_keys:
+                            part_known[_pk] = False
                 if raw_rate is not None:
                     parts["raw_material"] += bags * raw_rate
                 if labour_rate is not None:
@@ -578,7 +716,12 @@ def _fp_period(start, end, key):
                     parts["empty_sacks"] += packs * sack_rate
                     parts["packaging"] += packs * sack_rate
         bags_equiv = packs_sold / PACKS_PER_BAG if packs_sold else D0
-        if packs_sold > 0 and not known:
+        known = all(part_known[k] for k in
+                    ("raw_material", "labour", "cleaner", "bill",
+                     "empty_sacks"))
+        if not known:
+            # Total is unknown while a needed cost is unset; the
+            # set parts still show their own amounts below.
             mat_production = None
             production_known = False
         else:
@@ -608,9 +751,10 @@ def _fp_period(start, end, key):
             "packaging_sacks_used": s(packs_sold),
             "production_costs": {
                 k: money_s(v.quantize(Decimal("0.01"))
-                           if packs_sold == 0 or known else None)
+                           if part_known[k] else None)
                 for k, v in parts.items()},
             "production_cost_total": money_s(mat_production),
+            "production_cost_known": known,
             "rates": {
                 "raw_material_per_bag": rates_now["raw_material_cost_per_bag"][mat],
                 "labour_per_bag": rates_now["labour_per_bag"],
@@ -706,13 +850,21 @@ def _fp_period(start, end, key):
             else:
                 expenses_total += e.amount
                 expense_refs.append(e.pk)
-    expenses_card = commission_total + bonus_total + expenses_total
+    # Expenses, commission and target bonus are separate figures,
+    # never combined into one card/total (2026-12-31); net deducts
+    # each of them once.
     production_costs = production_total if production_known else None
     gross = revenue_total - production_costs \
         if production_costs is not None else None
-    net = gross - expenses_card if gross is not None else None
+    net = (gross - expenses_total - commission_total - bonus_total
+           if gross is not None else None)
     collected = sum(collected_by.values(), D0)
-    still_owed = sum(owed_by.values(), D0)
+    # Owed: the one owed-to-company source for this month
+    # (outstanding at month end; live for the current month).
+    from .aggregates import owed_to_company as _owed_fn
+    _owed = (_owed_fn(month=key) if parse_month(key)
+             else _owed_fn(as_of=end))
+    still_owed = dec(_owed["owed_total"], D0)
     missing = sorted(set(missing))
     net_label = ("Break-even" if net is not None and net == 0
                  else "Net Loss" if net is not None and net < 0
@@ -723,8 +875,15 @@ def _fp_period(start, end, key):
         "cards": {
             "total_revenue": money_s(revenue_total),
             "production_costs": money_s(production_costs),
-            "expenses": money_s(expenses_card),
-            "other_expenses": money_s(expenses_card),
+            "production_cost_maize":
+                by_material["maize"]["production_cost_total"],
+            "production_cost_wheat":
+                by_material["wheat"]["production_cost_total"],
+            "expenses": money_s(expenses_total),
+            "other_expenses": money_s(expenses_total),
+            "commission": money_s(commission_total),
+            "target_bonus": money_s(bonus_total),
+            "bonus": money_s(bonus_total),
             "net_profit": money_s(net),
             "net_label": net_label,
         },
@@ -745,29 +904,62 @@ def _fp_period(start, end, key):
         "bran_revenue": money_s(bran_received),
         "gross_profit": money_s(gross),
         "commission": money_s(commission_total),
+        "commission_total": money_s(commission_total),
         "bonus": money_s(bonus_total),
+        "target_bonus": money_s(bonus_total),
+        "bonus_total": money_s(bonus_total),
+        "target_bonus_total": money_s(bonus_total),
         "expenses": money_s(expenses_total),
-        "expenses_card": money_s(expenses_card),
+        "expenses_total": money_s(expenses_total),
+        "expenses_card": money_s(expenses_total),
         "expenses_excluded_as_cost_rates": money_s(expenses_excluded),
-        "other_expenses": money_s(expenses_card),
+        "other_expenses": money_s(expenses_total),
         "production_costs": money_s(production_costs),
         "net_profit": money_s(net),
         "net_label": net_label,
         "money_collected": money_s(collected),
         "money_still_owed": money_s(still_owed),
+        "owed_to_company": _owed,
+        "owed_total": _owed["owed_total"],
         "collected_by_source": {k: money_s(v) for k, v in collected_by.items()},
-        "owed_by_source": {k: money_s(v) for k, v in owed_by.items()},
+        # Owed by the three owed-to-company components.
+        "owed_by_source": {
+            "sales_managers": _owed["components"]["sales_managers"],
+            "warehouses": _owed["components"]["warehouses"],
+            "general_manager":
+                _owed["components"]["general_manager"]},
+        # Period-sale detail kept separate (not the owed total):
+        # unpaid on this period's direct/SM/bran sales.
+        "period_owed_detail": {k: money_s(v)
+                               for k, v in owed_by.items()},
         "followup_collected": {
             "direct": money_s(direct_follow_period),
             "reported": money_s(reported_follow_period)},
         "collected_basis": ("Money received in the period, "
                             "including direct/reported follow-up "
                             "payments dated in the period."),
-        "owed_basis": ("Direct/reported/team/bran: still owed on "
-                       "this period's sales. Warehouse: "
-                       "outstanding at period end on all "
-                       "deliveries up to period end."),
+        "owed_basis": _owed["basis"],
         "warehouse_owed_scope": "outstanding_at_period_end",
+        # Chart data: Direct / Sales Managers / Warehouse / Bran
+        # always separate (bran bags are never packs).
+        "chart_data": _fp_chart_data(
+            direct_rev_total(by_material), sm_rev_total(by_material),
+            wh_rev_total(by_material, legacy_wh_rev), bran_received,
+            by_material, bran_rows),
+        "charts": {
+            "revenue_by_source": _fp_chart_data(
+                direct_rev_total(by_material),
+                sm_rev_total(by_material),
+                wh_rev_total(by_material, legacy_wh_rev),
+                bran_received, by_material, bran_rows),
+            "production_cost_by_material": [
+                {"key": m, "label": m.title(),
+                 "amount": by_material[m]["production_cost_total"]}
+                for m in ("maize", "wheat")],
+        },
+        # Labour deducted on the sold basis (packs sold / 8.3 bags
+        # x labour rate); null only when the labour rate is unset.
+        "labour_cost_sold_basis": _labour_sold_total(by_material),
         "rates": cost_rates(end),
         "missing_rates": missing,
         "missing_cost_prompt": (
@@ -820,18 +1012,50 @@ def financial_performance(month=None):
             start, end, _k = parse_month(key)
             rows.append(_fp_period(start, end, key))
         def _sum_rows(field):
-            vals = [dec(r["cards"][field]) for r in rows]
+            vals = [dec(r["cards"].get(field)) for r in rows]
             if any(v is None for v in vals):
                 return None
             return money_s(sum(vals, D0))
+        def _sum_top(field):
+            vals = [dec(r.get(field)) for r in rows]
+            if any(v is None for v in vals):
+                return None
+            return money_s(sum(vals, D0))
+        from .aggregates import owed_to_company as _owed_fn
+        _owed = _owed_fn()
+        _rev = {src: sum((dec(r["revenue"][src], D0) for r in rows), D0)
+                for src in ("direct", "sales_managers", "warehouse",
+                            "bran")}
+        _chart = _fp_chart_data(_rev["direct"], _rev["sales_managers"],
+                                _rev["warehouse"], _rev["bran"])
+        # Packs/bags on the chart from the month rows, separate.
+        for row in _chart:
+            if row["key"] == "bran":
+                row["bags"] = s(sum(
+                    (dec(next((c["bags"] for c in r["chart_data"]
+                               if c["key"] == "bran"), 0), D0)
+                     for r in rows), D0))
+            else:
+                row["packs"] = s(sum(
+                    (dec(next((c["packs"] for c in r["chart_data"]
+                               if c["key"] == row["key"]), 0), D0)
+                     for r in rows), D0))
         return {
             "month": "all", "period": "all",
             "months": rows,
             "cards": {
                 "total_revenue": _sum_rows("total_revenue"),
                 "production_costs": _sum_rows("production_costs"),
-                "expenses": _sum_rows("other_expenses"),
-                "other_expenses": _sum_rows("other_expenses"),
+                "production_cost_maize":
+                    _sum_rows("production_cost_maize"),
+                "production_cost_wheat":
+                    _sum_rows("production_cost_wheat"),
+                # Separate, never combined.
+                "expenses": _sum_rows("expenses"),
+                "other_expenses": _sum_rows("expenses"),
+                "commission": _sum_rows("commission"),
+                "target_bonus": _sum_rows("target_bonus"),
+                "bonus": _sum_rows("target_bonus"),
                 "net_profit": _sum_rows("net_profit"),
                 "net_label": ("Break-even" if dec(_sum_rows("net_profit")) == 0
                     else "Net Loss" if (
@@ -839,10 +1063,33 @@ def financial_performance(month=None):
                     dec(_sum_rows("net_profit")) < 0)
                     else "Net Profit"),
             },
+            "expenses": _sum_top("expenses"),
+            "expenses_total": _sum_top("expenses"),
+            "other_expenses": _sum_top("expenses"),
+            "commission": _sum_top("commission"),
+            "commission_total": _sum_top("commission"),
+            "target_bonus": _sum_top("target_bonus"),
+            "bonus": _sum_top("target_bonus"),
+            "bonus_total": _sum_top("target_bonus"),
+            "chart_data": _chart,
+            "charts": {"revenue_by_source": _chart},
+            "owed_to_company": _owed,
+            "owed_total": _owed["owed_total"],
+            "money_still_owed": _owed["owed_total"],
+            "owed_by_source": dict(_owed["components"]),
+            "owed_basis": _owed["basis"],
             "grand_total": {
                 "revenue": _sum_rows("total_revenue"),
                 "production_costs": _sum_rows("production_costs"),
-                "other_expenses": _sum_rows("other_expenses"),
+                "production_cost_maize":
+                    _sum_rows("production_cost_maize"),
+                "production_cost_wheat":
+                    _sum_rows("production_cost_wheat"),
+                "expenses": _sum_rows("expenses"),
+                "other_expenses": _sum_rows("expenses"),
+                "commission": _sum_rows("commission"),
+                "target_bonus": _sum_rows("target_bonus"),
+                "bonus": _sum_rows("target_bonus"),
                 "net_profit": _sum_rows("net_profit"),
             },
             "missing_rates": sorted({
@@ -863,9 +1110,10 @@ def financial_performance(month=None):
         obj = Summary.objects.filter(month=key).first()
         if obj is not None and (obj.summary or {}).get(
                 "financial_performance"):
-            return obj.summary["financial_performance"]
+            return _fp_normalise(
+                obj.summary["financial_performance"])
     start, end, _k = parse_month(key)
-    return _fp_period(start, end, key)
+    return _fp_normalise(_fp_period(start, end, key))
 
 
 # ---------------------------------------------------------------- monthly
@@ -879,21 +1127,36 @@ def _opening_position(as_of=None):
         opening["bran"] = bran_balances()
     except Exception:
         opening["stock_by_location"] = {}
+    # Opening at `as_of` (the 1st of the new month) is the owed
+    # position at the previous month end, carried forward.
+    _owed_as_of = as_of - timedelta(days=1) if as_of else None
     try:
         from .aggregates import owed_to_company, aged_handovers
-        opening["owed_to_company"] = owed_to_company()
+        opening["owed_to_company"] = owed_to_company(
+            as_of=_owed_as_of) if _owed_as_of else owed_to_company()
         aged = aged_handovers("md", None)
         opening["pending_handovers"] = {
             k: aged.get(k) for k in ("total", "buckets") if k in aged}
     except Exception:
         pass
-    wh = warehouse_accounts()
-    opening["warehouse_outstanding"] = money_s(
-        sum((dec(a["outstanding"], D0) for a in wh), D0))
-    opening["warehouses"] = [
-        {"warehouse_name": a["warehouse_name"],
-         "outstanding": a["outstanding"],
-         "packs_received": a["packs_received"]} for a in wh]
+    try:
+        from .contract_b import warehouse_account_rows
+        wh = warehouse_account_rows(as_of=_owed_as_of) \
+            if _owed_as_of else warehouse_account_rows()
+        opening["warehouse_outstanding"] = money_s(
+            sum((dec(a["owe"], D0) for a in wh), D0))
+        opening["warehouses"] = [
+            {"warehouse_name": a["warehouse_name"],
+             "outstanding": a["outstanding"],
+             "packs_received": a["packs_received"]} for a in wh]
+    except Exception:
+        wh = warehouse_accounts()
+        opening["warehouse_outstanding"] = money_s(
+            sum((dec(a["outstanding"], D0) for a in wh), D0))
+        opening["warehouses"] = [
+            {"warehouse_name": a["warehouse_name"],
+             "outstanding": a["outstanding"],
+             "packs_received": a["packs_received"]} for a in wh]
     return opening
 
 
@@ -910,7 +1173,15 @@ def month_summary(month):
         "revenue_total": perf["cards"]["total_revenue"],
         "revenue": perf["revenue"],
         "production_costs": perf["production_costs"],
+        "expenses": perf["expenses"],
+        "expenses_total": perf["expenses"],
         "other_expenses": perf["other_expenses"],
+        "commission": perf["commission"],
+        "commission_total": perf["commission"],
+        "target_bonus": perf["target_bonus"],
+        "bonus": perf["bonus"],
+        "owed_to_company": perf.get("owed_to_company"),
+        "money_still_owed": perf.get("money_still_owed"),
         "profit": perf["net_profit"],
         "net_profit": perf["net_profit"],
         "gross_profit": perf["gross_profit"],

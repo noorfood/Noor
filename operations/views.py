@@ -30,6 +30,55 @@ def access(*roles, store_types=('raw',), md_read=False):
         return wrapper
     return decorate
 
+def shortage_context(user, obj, unit='bags'):
+    """Shortage record (Sarah 2026-12-31): shown as its own record
+    waiting for the MD — OK, close / Send back — never as a Settle."""
+    qty = getattr(obj, 'shortage_qty', 0) or 0
+    if not qty and getattr(obj, 'status', '') not in (
+            'shortage_waiting_md', 'closed_with_shortage'):
+        return {'shortage': None}
+    return {'shortage': {
+        'status': obj.status,
+        'status_label': obj.get_status_display()
+        if hasattr(obj, 'get_status_display') else obj.status,
+        'qty': qty, 'unit': unit,
+        'reason': getattr(obj, 'shortage_reason', ''),
+        'by_name': getattr(obj, 'shortage_by_name', ''),
+        'at': getattr(obj, 'shortage_at', None),
+        'md_decision': getattr(obj, 'shortage_md_decision', ''),
+        'md_decided_by_name': getattr(
+            obj, 'shortage_md_decided_by_name', ''),
+        'md_decision_note': getattr(obj, 'shortage_md_decision_note', ''),
+        'can_decide': user.role == 'md'
+        and obj.status == 'shortage_waiting_md',
+    }}
+
+
+def handle_shortage_post(request, resource, obj):
+    if request.method != 'POST' or \
+            request.POST.get('action') != 'shortage_decision':
+        return False
+    from api_v1.handover_ops import shortage_decision
+    from api_v1 import enforcement as _E
+    user = request.ops_user
+    try:
+        with transaction.atomic():
+            shortage_decision(
+                resource, obj.pk,
+                {'decision': request.POST.get('decision', ''),
+                 'note': request.POST.get('note', '')},
+                user, _api_role(user))
+            log_action(request, user, 'operations', 'SHORTAGE_DECISION',
+                       'Shortage record decided by MD',
+                       type(obj).__name__, obj.pk)
+        messages.success(request, 'Shortage record updated.')
+    except _E.ApiError as e:
+        messages.error(request, e.message)
+    except ValidationError as e:
+        messages.error(request, '; '.join(e.messages))
+    return True
+
+
 def dispute_context(user, resource, obj):
     from api_v1.handover_ops import dispute_info
     return {'dispute': dispute_info(resource, obj, user=user,
@@ -115,6 +164,8 @@ def production_decide(request, pk):
     if user.role == 'production_officer': qs = qs.filter(recipient=user)
     elif user.role == 'store_officer': qs = qs.filter(sent_by=user)
     handover = get_object_or_404(qs,pk=pk)
+    if handle_shortage_post(request, 'production-handovers', handover):
+        return redirect('operations:production_decide', pk=pk)
     if handle_dispute_post(request, 'production-handovers', handover):
         return redirect('operations:production_decide', pk=pk)
     form = DecisionForm(request.POST or None)
@@ -129,13 +180,17 @@ def production_decide(request, pk):
             form.add_error(None, exc)
     return render(request,'operations/decision.html',{'current_user':request.ops_user,'handover':handover,'form':form,
         'can_decide': user.role == 'production_officer' and handover.recipient_id == user.pk and handover.status in ('pending','partial') and not handover.dispute_stage,
-        **dispute_context(user, 'production-handovers', handover)})
+        **dispute_context(user, 'production-handovers', handover),
+        **shortage_context(user, handover, 'bags')})
 
 @access('store_officer','manager','md')
 def cleaning_detail(request, pk):
     job=get_object_or_404(CleaningJob.objects.select_related('issued_by').annotate(returned_bags=Coalesce(Sum('returns__clean_bags'),Value(0))),pk=pk)
+    if handle_shortage_post(request, 'cleaning-jobs', job):
+        return redirect('operations:cleaning_detail', pk=pk)
     returns=job.returns.select_related('received_by').order_by('date','created_at')
-    return render(request,'operations/cleaning_detail.html',{'current_user':request.ops_user,'job':job,'returns':returns})
+    return render(request,'operations/cleaning_detail.html',{'current_user':request.ops_user,'job':job,'returns':returns,
+        **shortage_context(request.ops_user, job, 'bags')})
 
 
 @access('production_officer','manager','md')
@@ -236,6 +291,8 @@ def finished_detail(request,pk):
     can_return=False
     can_resolve=False
     can_note=item.status=='disputed'
+    if handle_shortage_post(request, 'finished-handovers', item):
+        return redirect('operations:finished_detail', pk=pk)
     if handle_dispute_post(request, 'finished-handovers', item):
         return redirect('operations:finished_detail', pk=pk)
     action=request.POST.get('action') if request.method=='POST' else None
@@ -269,7 +326,8 @@ def finished_detail(request,pk):
     history=[{'row':r,'kind':'receipt'} for r in item.partial_receipts.select_related('recorded_by')]+[{'row':r,'kind':'return'} for r in item.partial_returns.select_related('recorded_by')]
     history.sort(key=lambda e:(e['row'].created_at,e['row'].pk))
     return render(request,'operations/finished_detail.html',{'current_user':user,'item':item,'remaining':remaining,'can_receive':can_receive,'can_flag':can_flag,'can_return':can_return,'can_resolve':can_resolve,'receipt_form':receipt_form,'flag_form':flag_form,'return_form':return_form,'resolve_form':resolve_form,'history':history,'can_note':can_note,'note_form':note_form,'review_notes':item.review_notes.select_related('recorded_by'),
-        **dispute_context(user, 'finished-handovers', item)})
+        **dispute_context(user, 'finished-handovers', item),
+        **shortage_context(user, item, 'packs')})
 
 @access('store_officer','manager','md',store_types=('finished',))
 def finished_counts(request):
@@ -292,6 +350,10 @@ def finished_counts(request):
 @access('store_officer','manager','md',store_types=('finished',))
 def finished_count_detail(request,pk):
     item=get_object_or_404(FinishedStoreCount.objects.select_related('recorded_by'),pk=pk)
+    from .website_balances import friendly_code
+    item.scope_label = ('Finished goods store'
+                        if item.scope == 'finished_store'
+                        else friendly_code(item.scope))
     return render(request,'operations/finished_count_detail.html',{'current_user':request.ops_user,'item':item})
 
 @access('store_officer','sales_manager','manager','md',store_types=('finished',))
@@ -328,6 +390,8 @@ def sales_goods_detail(request,pk):
     obj=get_object_or_404(qs,pk=pk)
     can_decide=user.role=='sales_manager' and obj.recipient_id==user.pk and obj.status in ('pending','partial') and not obj.dispute_stage
     can_return=False
+    if handle_shortage_post(request, 'sales-handovers', obj):
+        return redirect('operations:sales_goods_detail', pk=pk)
     if handle_dispute_post(request, 'sales-handovers', obj):
         return redirect('operations:sales_goods_detail', pk=pk)
     action=request.POST.get('action') if request.method=='POST' else None
@@ -353,4 +417,5 @@ def sales_goods_detail(request,pk):
             except ValidationError as exc:form.add_error(None,exc)
         else:return forbidden_response(request)
     return render(request,'operations/sales_goods_detail.html',{'current_user':user,'item':obj,'form':form,'can_decide':can_decide,'can_return':can_return,'events':obj.events.select_related('recorded_by'),
-        **dispute_context(user, 'sales-handovers', obj)})
+        **dispute_context(user, 'sales-handovers', obj),
+        **shortage_context(user, obj, 'packs')})

@@ -40,8 +40,9 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Maize</span></div><span class="metric-value">{{ holding_maize|floatformat:0 }} packs</span>{% if pieces_maize > 0 %}<span class="metric-label">{{ pieces_maize }} packs (1 kg)</span>{% endif %}</div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Wheat</span></div><span class="metric-value">{{ holding_wheat|floatformat:0 }} packs</span>{% if pieces_wheat > 0 %}<span class="metric-label">{{ pieces_wheat }} packs (1 kg)</span>{% endif %}</div>
 </div></section>
+{{ price_map|json_script:"price-map-data" }}
 <script>
-const PRICE_MAP = {{ price_map_json|safe }};
+const PRICE_MAP = JSON.parse(document.getElementById('price-map-data').textContent);
 function formatMoney(num){if(!num||isNaN(num))return "0.00";return Number(num).toLocaleString('en-NG',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function calcTotal(){
   const mat=document.getElementById('material_type').value;

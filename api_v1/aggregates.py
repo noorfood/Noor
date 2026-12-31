@@ -293,14 +293,28 @@ def _month_money_summary(role, user, month):
             "amount_received": _s(_sum(
                 _m("sales.SalesResult"), "amount_returned",
                 is_corrected=False, **flt, **own))},
+        # Owed to company: one source, outstanding at month end;
+        # components sum to the total (2026-12-31).
         "owed_to_company": owed_to_company(month=month),
-        "with_sales_managers": _s(money["owed_with_sales_managers"]),
-        "with_customers": _s(money["customer_owed"]),
-        # owed_total is the company total everywhere; customer
-        # owed is a separate component/subset, never added again.
-        "owed_total": _s(money["owed_total"]),
-        "owed_to_company_total": _s(money["owed_total"]),
-        "customer_owed_total": _s(money["customer_owed"]),
+        "with_sales_managers":
+            owed_to_company(month=month)["with_sales_managers"],
+        "with_warehouses":
+            owed_to_company(month=month)["with_warehouses"],
+        "warehouse_outstanding":
+            owed_to_company(month=month)["warehouse_outstanding"],
+        "with_general_manager":
+            owed_to_company(month=month)["with_general_manager"],
+        "gm_not_yet_sent_to_md":
+            owed_to_company(month=month)["gm_not_yet_sent_to_md"],
+        "gm_to_md_pending":
+            owed_to_company(month=month)["gm_to_md_pending"],
+        "with_customers":
+            owed_to_company(month=month)["with_customers"],
+        "owed_total": owed_to_company(month=month)["owed_total"],
+        "owed_to_company_total":
+            owed_to_company(month=month)["owed_to_company_total"],
+        "customer_owed_total":
+            owed_to_company(month=month)["customer_owed_total"],
         "sales_amount": _s(money["sales_amount"]),
         "sales_packs": _s(money["sales_packs"]),
     }
@@ -394,9 +408,21 @@ def _money_summary_impl(role=None, user=None, month=None):
         },
         "owed_to_company": owed_to_company(),
         "owed_total": owed_to_company()["owed_total"],
+        "owed_to_company_total":
+            owed_to_company()["owed_to_company_total"],
         "total_owed": owed_to_company()["total_owed"],
         "with_sales_managers": owed_to_company()["with_sales_managers"],
+        "with_warehouses": owed_to_company()["with_warehouses"],
+        "warehouse_outstanding":
+            owed_to_company()["warehouse_outstanding"],
+        "with_general_manager":
+            owed_to_company()["with_general_manager"],
+        "gm_not_yet_sent_to_md":
+            owed_to_company()["gm_not_yet_sent_to_md"],
+        "gm_to_md_pending": owed_to_company()["gm_to_md_pending"],
         "with_customers": owed_to_company()["with_customers"],
+        "customer_owed_total":
+            owed_to_company()["customer_owed_total"],
         "direct_sales": {"total_value": _s(_sum(
                              Direct, "total_sale_value",
                              status__in=DIRECT_SALE_STATUSES)),
@@ -940,133 +966,282 @@ def _sales_channel_totals_impl(start=None, end=None):
     }
 
 
-def owed_to_company(month=None):
-    return _memo(("agg", "owed_to_company", (month,)),
-                 lambda: _owed_to_company_impl(month))
+def owed_to_company(month=None, as_of=None):
+    """Single source for OWED TO COMPANY (2026-12-31).
 
-
-def _owed_to_company_impl(month=None):
-    from .month_scope import is_past_month
-    if is_past_month(month):
-        from .month_scope import month_money
-        money = month_money(month)
-        return {
-            "month": month, "month_basis": "month_activity",
-            "with_sales_managers": _s(
-                money["owed_with_sales_managers"]),
-            "with_customers": _s(money["customer_owed"]),
-            "direct_customer_owed": _s(money["customer_owed"]),
-            "sm_owing": _s(money["owed_with_sales_managers"]),
-            "sales_manager_owing": _s(
-                money["owed_with_sales_managers"]),
-            "direct_owing": _s(money["owed_direct"]),
-            "owed_to_company_total": _s(money["owed_total"]),
-            "owed_total": _s(money["owed_total"]),
-            "total_owed": _s(money["owed_total"]),
-            "components": {
-                "with_sales_managers": _s(
-                    money["owed_with_sales_managers"]),
-                "direct_owing": _s(money["owed_direct"])},
-            "basis": ("Selected month's recorded expected sales "
-                      "money less money the MD accepted that month; "
-                      "owed_total = with_sales_managers + "
-                      "direct_owing. Customer owed is separate "
-                      "and never added again. Zero when the "
-                      "month has no records."),
-        }
-    """Owed to company without double counting (2026-12-29c 17).
-
-    SM channel: expected company money from SM/team sales not yet
-    received by MD + expected value of unsold SM/team packs. Money
-    the GM has confirmed from SMs but not yet sent to MD is part of
-    the first term, never added again.
-    Direct channel: expected direct-sale money not yet received by
-    MD + expected value of unsold GM packs.
-    Customer unpaid balances are not added: the expected sold money
-    already carries that accountability. Bran is separate.
+    Three disjoint components sum to the total:
+    * sales_managers -- expected company money from Sales Manager
+      own + team sales (customer unpaid is inside this, never added
+      again) less SM money the GM has CONFIRMED receiving. A pending
+      SM->GM send still sits here; GM confirmation moves it.
+    * warehouses -- warehouse outstanding (snapshot value of packs
+      received, less result payments and accepted returns).
+    * general_manager -- direct-sale money held + direct customer
+      unpaid, plus SM money confirmed to the GM, less everything
+      the GM has SENT to the MD. A GM->MD send is Pending the moment
+      it is sent: it leaves the GM component (not GM debt) and is
+      never MD owing; MD confirmation only clears the Pending.
+    Unsold goods expected value and bran are NOT in this total.
+    ``month`` (past month) / ``as_of`` give the outstanding position
+    at that month/period end; no month is the live position.
     """
-    from .custody import (direct_sales_money, manager_sales_money,
-                          sm_expected_goods_money, _expected_pack_value)
-    Receipt = _m("commerce.MoneyHandoverReceipt")
-    def _md_received(source):
-        if Receipt is None:
-            return Decimal("0")
-        return _sum(Receipt, "amount", handover__route="gm_to_md",
-                    handover__source=source)
-    # Legacy GM->MD sends with no source: attribute by sold mix so
-    # they still reduce what is owed exactly once.
-    legacy = _md_received("")
-    sm_sold = sum((manager_sales_money(m) for m in ("maize", "wheat")),
-                  Decimal("0"))
-    direct_sold = sum((direct_sales_money(m) for m in ("maize", "wheat")),
-                      Decimal("0"))
-    pool = sm_sold + direct_sold
-    legacy_sm = legacy * sm_sold / pool if pool > 0 else Decimal("0")
-    legacy_direct = legacy - legacy_sm
-    md_sm = _md_received("sales_manager_money") + legacy_sm
-    md_direct = _md_received("direct_sales") + legacy_direct
-    # Unsold goods expected value.
-    User = _m("accounts.User")
-    sm_unsold = Decimal("0")
-    if User is not None:
-        from . import auth as _A
-        for u in User.objects.all():
-            if _A.role_of(u) == "sales_manager":
-                sm_unsold += sum(sm_expected_goods_money(u).values(),
-                                 Decimal("0"))
-    Stock = _m("bag_stock.SalesManagerStock")
-    gm_unsold = Decimal("0")
-    if Stock is not None and User is not None:
-        from . import auth as _A
-        gm_ids = [u.pk for u in User.objects.all()
-                  if _A.role_of(u) == "gm"]
-        for row in Stock.objects.filter(officer_id__in=gm_ids):
-            gm_unsold += _dec(row.packs) * _expected_pack_value(
-                "gm", row.material, row.pack_size_kg)
-    sm_owing = sm_sold - md_sm + sm_unsold
-    direct_owing = direct_sold - md_direct + gm_unsold
-    # GM-held confirmed SM money (subset of sm_owing, for display).
-    gm_held = Decimal("0")
-    if Receipt is not None:
-        gm_held = _sum(Receipt, "amount",
-                       handover__route="sales_to_gm") - md_sm
-    # App hero breakdown (non-overlapping): with_sales_managers +
-    # with_customers (direct/gate customer unpaid only).
+    return _memo(("agg", "owed_to_company",
+                  (month, as_of.isoformat() if as_of else None)),
+                 lambda: _owed_to_company_impl(month, as_of))
+
+
+def _owed_to_company_impl(month=None, as_of=None):
+    from .month_scope import is_past_month, parse as _parse_month
+    if as_of is None and is_past_month(month):
+        as_of = _parse_month(month)[1]
+    D0 = Decimal("0")
+
+    def dflt(field="date"):
+        return {f"{field}__lte": as_of} if as_of else {}
+
+    Reported = _m("commerce.ReportedSale")
+    Team = _m("sales.SalesResult")
     Direct = _m("sales.DirectSalePayment")
-    direct_customer_owed = _sum(
-        Direct, "balance", status__in=DIRECT_SALE_STATUSES)
-    with_customers = direct_customer_owed
+    CustPay = _m("commerce.ReportedCustomerPayment")
+    Follow = _m("sales.DirectSaleFollowUpPayment")
+    Handover = _m("commerce.MoneyHandover")
+    Receipt = _m("commerce.MoneyHandoverReceipt")
+
+    # --- Sales Manager component (own + team; customers inside) ---
+    sm_expected = _sum(Reported, "expected_company_amount", **dflt()) \
+        + _sum(Team, "net_due_to_company", is_corrected=False, **dflt())
+    sm_customer_owed = D0
+    if Reported is not None:
+        follow_by_sale = {}
+        if CustPay is not None:
+            for row in CustPay.objects.filter(**dflt()).values(
+                    "sale_id").annotate(t=Sum("amount")):
+                follow_by_sale[row["sale_id"]] = _dec(row["t"])
+        for pk, expected, paid in Reported.objects.filter(
+                **dflt()).values_list(
+                    "pk", "expected_company_amount", "amount_paid"):
+            unpaid = _dec(expected) - _dec(paid) \
+                - follow_by_sale.get(pk, D0)
+            if unpaid > 0:
+                sm_customer_owed += unpaid
+    team_customer_owed = D0
+    if Team is not None:
+        for net_due, returned in Team.objects.filter(
+                is_corrected=False, **dflt()).values_list(
+                    "net_due_to_company", "amount_returned"):
+            unpaid = _dec(net_due) - _dec(returned)
+            if unpaid > 0:
+                team_customer_owed += unpaid
+    sm_customer_owed += team_customer_owed
+
+    def receipts(route=None, sources=None):
+        if Receipt is None:
+            return D0
+        flt = {}
+        if route:
+            flt["handover__route"] = route
+        if sources is not None:
+            flt["handover__source__in"] = sources
+        return _dec(Receipt.objects.filter(
+            **flt, **dflt("created_at__date")).exclude(
+                corrections__status="approved").aggregate(
+                    t=Sum("amount"))["t"])
+
+    # SM money moves to the GM component only on GM confirmation.
+    sm_confirmed_to_gm = receipts(route="sales_to_gm")
+
+    # --- Direct sales (GM): money held + customer unpaid ---
+    direct_held = D0
+    direct_unpaid = D0
+    direct_total = D0
+    if Direct is not None:
+        follow_by_sale = {}
+        if Follow is not None:
+            for row in Follow.objects.filter(
+                    sale__status__in=DIRECT_SALE_STATUSES,
+                    **dflt()).values("sale_id").annotate(
+                        t=Sum("amount")):
+                follow_by_sale[row["sale_id"]] = _dec(row["t"])
+        for pk, total, cash, transfer in Direct.objects.filter(
+                status__in=DIRECT_SALE_STATUSES, **dflt()).values_list(
+                    "pk", "total_sale_value", "amount_received_cash",
+                    "amount_received_transfer"):
+            held = _dec(cash) + _dec(transfer) \
+                + follow_by_sale.get(pk, D0)
+            direct_held += held
+            direct_total += _dec(total)
+            if _dec(total) > held:
+                direct_unpaid += _dec(total) - held
+    direct_base = direct_held + direct_unpaid
+
+    # --- GM -> MD: sent = Pending + MD-confirmed; both leave GM ---
+    # Bran-source sends are not part of owed to company and never
+    # deduct from these components.
+    sent_sources = ("direct_sales", "sales_manager_money", "")
+    gm_confirmed_by_md = receipts(route="gm_to_md",
+                                  sources=sent_sources)
+    confirmed_by_source = {
+        src: receipts(route="gm_to_md", sources=(src,))
+        for src in sent_sources}
+    pending_by_source = {src: D0 for src in sent_sources}
+    if Handover is not None:
+        receipt_by_handover = {}
+        if Receipt is not None:
+            for row in Receipt.objects.filter(
+                    handover__route="gm_to_md",
+                    **dflt("created_at__date")).exclude(
+                        corrections__status="approved").values(
+                            "handover_id").annotate(t=Sum("amount")):
+                receipt_by_handover[row["handover_id"]] = _dec(row["t"])
+        for h in Handover.objects.filter(
+                route="gm_to_md", source__in=sent_sources, **dflt()):
+            remainder = _dec(h.amount) \
+                - receipt_by_handover.get(h.pk, D0)
+            if remainder <= 0:
+                continue
+            decided_after = bool(
+                as_of and h.decided_at
+                and h.decided_at.date() > as_of)
+            if h.status in ("pending", "review", "partial") \
+                    or decided_after:
+                pending_by_source[h.source or ""] += remainder
+    gm_pending_to_md = sum(pending_by_source.values(), D0)
+    gm_sent_to_md = gm_pending_to_md + gm_confirmed_by_md
+    sent_by_source = {src: pending_by_source[src]
+                      + confirmed_by_source[src]
+                      for src in sent_sources}
+
+    # --- Opening money baselines, by the holder's role ---
+    opening = {"sales_manager": D0, "gm": D0}
+    Opening = _m("api_v1.OpeningBalance")
+    User = _m("accounts.User")
+    if Opening is not None and User is not None:
+        from . import auth as _A
+        roles = {u.pk: _A.role_of(u) for u in User.objects.all()}
+        for staff_id, delta in Opening.objects.filter(
+                balance_type="money",
+                **dflt("created_at__date")).values_list(
+                    "staff_id", "delta"):
+            role = roles.get(staff_id)
+            if role in opening:
+                opening[role] += _dec(delta)
+
+    # --- Warehouses outstanding (same rows as Warehouse accounts) ---
+    warehouse_owing = D0
+    warehouse_unpriced_packs = 0
+    try:
+        from .contract_b import warehouse_account_rows
+        wh_rows = warehouse_account_rows(as_of=as_of) if as_of \
+            else warehouse_account_rows()
+        warehouse_owing = sum(
+            (_dec(r["owe"]) for r in wh_rows), D0)
+        warehouse_unpriced_packs = sum(
+            int(r.get("unpriced_packs") or 0) for r in wh_rows)
+    except Exception:
+        wh_rows = []
+
+    sm_owing = sm_expected + opening["sales_manager"] \
+        - sm_confirmed_to_gm
+    gm_owing = direct_base + opening["gm"] + sm_confirmed_to_gm \
+        - gm_sent_to_md
+    total = sm_owing + warehouse_owing + gm_owing
+    with_customers = sm_customer_owed + direct_unpaid
+    basis_label = ("outstanding_at_month_end" if as_of and month
+                   else "outstanding_at_period_end" if as_of
+                   else "current_outstanding")
     return {
+        "month": month,
+        "as_of": as_of.isoformat() if as_of else None,
+        "month_basis": basis_label,
+        "owed_basis": basis_label,
+        # The three disjoint components; they sum to the total.
+        "components": {
+            "sales_managers": _s(sm_owing),
+            "warehouses": _s(warehouse_owing),
+            "general_manager": _s(gm_owing),
+        },
+        "component_rows": [
+            {"key": "sales_managers",
+             "label": "Sales Managers (with team and customers)",
+             "amount": _s(sm_owing)},
+            {"key": "warehouses", "label": "Warehouses outstanding",
+             "amount": _s(warehouse_owing)},
+            {"key": "general_manager",
+             "label": "General Manager (not yet sent to MD)",
+             "amount": _s(gm_owing)},
+        ],
+        "owed_to_company_total": _s(total),
+        "owed_total": _s(total),
+        "total_owed": _s(total),
+        # Sales Manager component and its detail.
         "with_sales_managers": _s(sm_owing),
-        "with_customers": _s(with_customers),
-        "direct_customer_owed": _s(direct_customer_owed),
+        "sales_managers_owing": _s(sm_owing),
         "sm_owing": _s(sm_owing),
         "sales_manager_owing": _s(sm_owing),
-        "direct_owing": _s(direct_owing),
-        "owed_to_company_total": _s(sm_owing + direct_owing),
-        # One definition (2026-12-30g): owed_total IS the company
-        # total, and its components sum to it. with_customers is
-        # the unpaid-customer subset of the direct channel, shown
-        # separately and never added again.
-        "owed_total": _s(sm_owing + direct_owing),
-        "total_owed": _s(sm_owing + direct_owing),
-        "components": {"with_sales_managers": _s(sm_owing),
-                       "direct_owing": _s(direct_owing)},
-        "sm_sold_expected": _s(sm_sold),
-        "sm_received_by_md": _s(md_sm),
-        "sm_unsold_goods_expected": _s(sm_unsold),
-        "direct_sold_expected": _s(direct_sold),
-        "direct_received_by_md": _s(md_direct),
-        "direct_unsold_goods_expected": _s(gm_unsold),
-        "gm_held_confirmed_sm_money": _s(gm_held),
-        "basis": ("SM owing = SM/team expected sold money not yet "
-                  "received by MD + unsold SM/team goods expected "
-                  "value. Direct owing likewise. GM-held confirmed "
-                  "money is inside SM owing, not added again. "
-                  "owed_total = owed_to_company_total = "
-                  "with_sales_managers + direct_owing. Customer "
-                  "unpaid (with_customers, inside direct) and bran "
-                  "are shown separately, never added again."),
+        "sm_expected_company_money": _s(sm_expected),
+        "sm_customer_owed": _s(sm_customer_owed),
+        "team_customer_owed": _s(team_customer_owed),
+        "sm_confirmed_to_gm": _s(sm_confirmed_to_gm),
+        # Warehouse component and its detail.
+        "with_warehouses": _s(warehouse_owing),
+        "warehouses_owing": _s(warehouse_owing),
+        "warehouse_outstanding": _s(warehouse_owing),
+        "warehouse_owing": _s(warehouse_owing),
+        "warehouse_unpriced_packs": warehouse_unpriced_packs,
+        "warehouse_price_unknown": warehouse_unpriced_packs > 0,
+        # GM component and its detail.
+        "with_general_manager": _s(gm_owing),
+        "general_manager_owing": _s(gm_owing),
+        "gm_owing": _s(gm_owing),
+        "gm_not_yet_sent_to_md": _s(gm_owing),
+        "not_yet_sent_to_md": _s(gm_owing),
+        "direct_sales_held": _s(direct_held),
+        "direct_customer_unpaid": _s(direct_unpaid),
+        "direct_customer_owed": _s(direct_unpaid),
+        "direct_sales_total": _s(direct_total),
+        # Direct sub-part of the GM component (direct held/unpaid
+        # less direct-source sends to MD); the rest of the GM
+        # component is confirmed SM money not yet sent, less any
+        # legacy unsourced sends.
+        "direct_owing": _s(direct_base
+                           - sent_by_source["direct_sales"]),
+        "gm_held_confirmed_sm_money": _s(
+            sm_confirmed_to_gm - sent_by_source["sales_manager_money"]),
+        "gm_confirmed_sm_money": _s(sm_confirmed_to_gm),
+        # GM -> MD Pending: sent, not GM debt, never MD owing.
+        "gm_to_md_pending": _s(gm_pending_to_md),
+        "pending_to_md": _s(gm_pending_to_md),
+        "md_pending_receipt": _s(gm_pending_to_md),
+        "gm_to_md_confirmed": _s(gm_confirmed_by_md),
+        "gm_to_md_sent_total": _s(gm_sent_to_md),
+        "gm_to_md_pending_by_source": {
+            k or "unsourced": _s(v)
+            for k, v in pending_by_source.items()},
+        "gm_to_md_confirmed_by_source": {
+            k or "unsourced": _s(v)
+            for k, v in confirmed_by_source.items()},
+        "md_owing": "0.00",
+        # Customer unpaid is a subset of the SM + GM components,
+        # shown separately and never added again.
+        "with_customers": _s(with_customers),
+        "customer_owed_total": _s(with_customers),
+        "basis": (
+            "Owed to company = Sales Managers + Warehouses "
+            "outstanding + General Manager not yet sent to MD. "
+            "Sales Managers = expected company money from own and "
+            "team sales (customer unpaid inside it) less SM money "
+            "the GM confirmed receiving; a pending SM to GM send "
+            "stays with Sales Managers until the GM confirms. "
+            "Warehouses = snapshot value received less warehouse "
+            "result payments and accepted returns. General Manager "
+            "= direct-sale money held plus direct customer unpaid "
+            "plus SM money confirmed to the GM, less all GM money "
+            "sent to the MD; a GM to MD send is Pending from when "
+            "it is sent (not GM debt, never MD owing) and MD "
+            "confirmation only clears that Pending. Unsold goods "
+            "and bran are not in this total."
+            + (" Position at the end of the selected month/period."
+               if as_of else " Live position.")),
     }
 
 
@@ -1162,9 +1337,12 @@ def _month_md_totals(role, user, month):
         "owed_today": "0.00",
         "sales_today_packs": _s(money["sales_packs"]),
         "sales_today_amount": _s(money["sales_amount"]),
-        "customer_owed_total": _s(money["customer_owed"]),
+        "customer_owed_total": owed["customer_owed_total"],
         "owed_customers": 0,
         **owed,
+        # Dashboard cards are month activity; the owed object keeps
+        # its own outstanding-at-month-end basis inside itself.
+        "month": _key, "month_basis": "month_activity",
         "sales_by_channel": sales_channel_totals(start, end),
         "sales_week_packs": _s(money["sales_packs"]),
         "sales_week_amount": _s(money["sales_amount"]),
@@ -2633,6 +2811,7 @@ def _report_extras(start, end, user, role):
         "packs_made": _s(sum((_dec(r.packs)
                               for r in _period_qs(_Packaging)), Decimal("0"))),
         "sold_packs": _s(_sales_packs), "sold_amount": _s(_sales_total)}
+    _owed = owed_to_company(as_of=end) if end else owed_to_company()
     return {
         "sales_total": _s(_sales_total), "sales_packs": _s(_sales_packs),
         "sales_by_channel": {
@@ -2706,31 +2885,52 @@ def _report_extras(start, end, user, role):
         "top_sellers": top_sellers,
         "customer_owed_total": _s(owed_total),
         "period_customer_owed": _s(owed_total),
-        "owed_to_company": owed_to_company(),
-        "owed_to_company_total": owed_to_company()[
-            "owed_to_company_total"],
-        "owed_total": (owed_to_company()["owed_total"]
+        # Owed to company from the one source, outstanding at the
+        # period end (live when the period is open-ended). Other
+        # roles fail closed: no company owed figures.
+        "owed_to_company": (_owed if role in ("md", "gm") else None),
+        "owed_to_company_total": (_owed["owed_to_company_total"]
+                                  if role in ("md", "gm")
+                                  else _s(owed_total)),
+        "owed_total": (_owed["owed_total"]
                        if role in ("md", "gm") else _s(owed_total)),
         "sales_total": _s(_sales_total),
         "sales_packs": _s(_sales_packs),
         "share_by_seller": top_sellers,
         "owed_customers": owed_customers,
-        "owed": {"total": owed_to_company()["owed_total"],
-                 "owed_to_company_total": owed_to_company()[
-                     "owed_to_company_total"],
-                 "with_sales_managers": owed_to_company()[
-                     "with_sales_managers"],
-                 "direct_owing": owed_to_company()["direct_owing"],
-                 "with_customers": owed_to_company()["with_customers"],
-                 "customer_total": _s(owed_total),
-                 "period_customer_owed": _s(owed_total),
-                 "customers": owed_customers,
-                 "count": len(owed_rows),
-                 "basis": "owed total = owed_to_company_total = "
-                          "with_sales_managers + direct_owing. "
-                          "customer_total is the unpaid balance on "
-                          "reported/direct sales dated in the "
-                          "selected period, shown separately."},
+        "owed": ({"total": _owed["owed_total"],
+                  "owed_to_company_total":
+                      _owed["owed_to_company_total"],
+                  "components": _owed["components"],
+                  "component_rows": _owed["component_rows"],
+                  "with_sales_managers": _owed["with_sales_managers"],
+                  "with_warehouses": _owed["with_warehouses"],
+                  "warehouse_outstanding":
+                      _owed["warehouse_outstanding"],
+                  "with_general_manager":
+                      _owed["with_general_manager"],
+                  "gm_not_yet_sent_to_md":
+                      _owed["gm_not_yet_sent_to_md"],
+                  "gm_to_md_pending": _owed["gm_to_md_pending"],
+                  "direct_owing": _owed["direct_owing"],
+                  "with_customers": _owed["with_customers"],
+                  "customer_total": _s(owed_total),
+                  "period_customer_owed": _s(owed_total),
+                  "customers": owed_customers,
+                  "count": len(owed_rows),
+                  "basis": "owed total = Sales Managers + "
+                           "Warehouses outstanding + General "
+                           "Manager not yet sent to MD, outstanding "
+                           "at the period end. customer_total is "
+                           "the unpaid balance on reported/direct "
+                           "sales dated in the selected period, "
+                           "shown separately."}
+                 if role in ("md", "gm") else
+                 {"total": _s(owed_total),
+                  "customer_total": _s(owed_total),
+                  "period_customer_owed": _s(owed_total),
+                  "customers": owed_customers,
+                  "count": len(owed_rows)}),
     }
 
 

@@ -598,6 +598,11 @@ def sales_report(request):
                       + float(rpay['wheat']) + float(w['wheat']))
     maize_comm = float(p['maize_comm']) + float(r['maize_comm'])
     wheat_comm = float(p['wheat_comm']) + float(r['wheat_comm'])
+    # Period outstanding on these sales (net due - received in the
+    # period). The current owed balance is shown separately below
+    # from the same aggregate the app uses (SM / Warehouse / GM).
+    from operations.website_balances import owed_breakdown
+    owed = owed_breakdown()
     maize_outstanding = max(0, (maize_value - maize_comm) - maize_received)
     wheat_outstanding = max(0, (wheat_value - wheat_comm) - wheat_received)
 
@@ -622,6 +627,7 @@ def sales_report(request):
         'wheat_received': wheat_received,
         'maize_outstanding': maize_outstanding,
         'wheat_outstanding': wheat_outstanding,
+        'owed': owed,
         'all_persons': all_persons,
         'f_from': f_from, 'f_to': f_to, 'f_person': f_person, 'f_material': f_material,
     })
@@ -715,11 +721,13 @@ def outstanding_report(request):
             })
 
     recon_flags = ReconciliationFlag.objects.filter(resolved=False).order_by('-date', '-created_at')
+    from operations.website_balances import owed_breakdown
     return render(request, 'reports/outstanding.html', {
         'current_user': user,
         'prod_outstanding': prod_balances,
         'sales_balances': sales_balances,
         'recon_flags': recon_flags,
+        'owed': owed_breakdown(),
     })
 
 
@@ -1205,17 +1213,17 @@ def md_insights(request):
         'fg_wheat': fg_wheat,
         'sm_holdings': sm_holdings,
         'top_sps': top_sps,
-        'months_json': json.dumps(months_list),
-        'colls_json': json.dumps(colls_list),
-        'sales_json': json.dumps(sales_list),
-        'weeks_json': json.dumps(weeks_list),
-        'w_colls_json': json.dumps(w_colls_list),
-        'w_sales_json': json.dumps(w_sales_list),
+        'months_data': months_list,
+        'colls_data': colls_list,
+        'sales_data': sales_list,
+        'weeks_data': weeks_list,
+        'w_colls_data': w_colls_list,
+        'w_sales_data': w_sales_list,
         'brand_revenue': brand_revenue,
         'brand_received': brand_received,
         'brand_outstanding': brand_outstanding,
-        'product_labels_json': json.dumps(product_labels),
-        'product_data_json': json.dumps(product_data),
+        'product_labels_data': product_labels,
+        'product_data_data': product_data,
         'this_year': this_year,
         'this_month_name': today.strftime('%B'),
         'f_from': f_from, 'f_to': f_to,
@@ -1533,7 +1541,9 @@ def dashboard(request):
     sales_week = DirectSalePayment.objects.filter(date__gte=week_start)
     cash_week = sum(s.total_received for s in sales_week)
     from api_v1.custody import custody_payload
+    from operations.website_balances import owed_breakdown
     return render(request, 'rebuild/overview.html', {
+        'owed': owed_breakdown(),
         'current_user': user, 'today': timezone.localdate(),
         'custody': custody_payload(user),
         'pending_sales': pending_sales,
@@ -1837,8 +1847,9 @@ def oversight(request):
     # GM: company goods in hand + money to remit.
     gm_holding_m = get_gm_goods_holding('maize')
     gm_holding_w = get_gm_goods_holding('wheat')
+    from api_v1.custody import money_in_hand
     gm_money = sum(
-        get_gm_direct_money_outstanding(m)
+        float(money_in_hand(m, 'gm'))
         for m in User.objects.filter(role='manager', status='active')
     )
     holdings.append({
@@ -1854,7 +1865,9 @@ def oversight(request):
         'link': 'reports:bran_sales',
     })
 
+    from operations.website_balances import owed_breakdown
     return render(request, 'reports/oversight.html', {
+        'owed': owed_breakdown(),
         'current_user': user,
         'pending_sales': DirectSalePayment.objects.filter(status='pending_md').count(),
         'outstanding_count': owing.count(),

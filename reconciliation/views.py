@@ -22,22 +22,16 @@ def dashboard(request):
     receipts = MoneyReceipt.objects.all().order_by('-date', '-created_at')[:10]
     flags = ReconciliationFlag.objects.filter(resolved=False).order_by('-date', '-created_at')[:5]
 
-    # Overall Stats
-    # Actual money collected from personnel: Remittances + Initial Handovers
-    remittances = MoneyReceipt.objects.aggregate(t=Sum('cash_received') + Sum('transfer_received'))['t'] or 0
-    initial_handovers = SalesResult.objects.filter(is_corrected=False).aggregate(t=Sum('amount_returned'))['t'] or 0
-    total_actual = float(remittances) + float(initial_handovers)
-    
-    # Expected money from sales results
-    total_expected = SalesResult.objects.filter(is_corrected=False).aggregate(t=Sum('net_due_to_company'))['t'] or 0
-
+    # Owed is the same figure the app shows, split SM/Warehouse/GM —
+    # never legacy team-history sums (Sarah 2026-12-31).
+    from operations.website_balances import owed_breakdown
+    owed = owed_breakdown()
     return render(request, 'reconciliation/dashboard.html', {
         'current_user': user,
         'receipts': receipts,
         'flags': flags,
-        'total_actual': float(total_actual),
-        'total_expected': float(total_expected),
-        'total_diff': float(total_expected) - float(total_actual),
+        'owed': owed,
+        'total_diff': float(owed['total']),
         'today_activities': today_activities,
     })
 

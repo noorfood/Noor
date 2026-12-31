@@ -2,6 +2,7 @@
 {% block title %}Money & Bags Still Owed — Noor Foods{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Money & Bags Still Owed{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">OUTSTANDING</div><h1>Money and bags still owed</h1></div></div>
+{% include 'includes/owed_breakdown.html' %}
 <div class="notice">Production balances are bags issued and not yet milled or returned. Sales balances are goods held and money outstanding per sales manager.</div>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">PRODUCTION</span><h2>Bags on the factory floor</h2></div></div><div class="table-scroll"><table>
 <thead><tr><th>Production officer</th><th class="number">Maize bags</th><th class="number">Wheat bags</th><th class="number">Total bags</th></tr></thead>

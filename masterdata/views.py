@@ -22,5 +22,6 @@ def master_list(request):
         return redirect(f'/masterdata/?kind={kind}')
     return render(request, 'masterdata/list.html', {
         'current_user': user, 'kind': kind,
+        'kind_label': dict(MasterRecord.KINDS).get(kind, kind.title()),
         'can_add': MasterRecord.can_add(kind, user),
         'records': MasterRecord.objects.filter(kind=kind, status='active')})

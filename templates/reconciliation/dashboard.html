@@ -1,10 +1,9 @@
 {% extends 'rebuild/base.html' %}{% block title %}Financial Reconciliation{% endblock %}{% block nav_finance %}active{% endblock %}{% block breadcrumb %}Reconciliation{% endblock %}
 {% block content %}<div class="page-heading"><div><div class="eyebrow">RECONCILIATION</div><h1>Reconciliation</h1></div></div>
 
-<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Expected</span></div><span class="metric-value">₦{{ total_expected|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Actual received</span></div><span class="metric-value">₦{{ total_actual|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Difference</span></div><span class="metric-value">₦{{ total_diff|floatformat:0 }}</span></div>
+<div class="metric-grid"><div class="metric-card"><div class="metric-top"><span class="metric-label">Total owed now</span></div><span class="metric-value">₦{{ total_diff|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Money differences to check</span></div><span class="metric-value">{{ flags|length }}</span></div></div>
+{% include 'includes/owed_breakdown.html' %}
 {% if flags %}<section class="panel" style="margin-top:20px"><div class="panel-header"><h2>Money differences to check</h2><a class="button button-secondary" href="{% url 'reconciliation:flags' %}">View differences</a></div><p class="simple-empty">{{ flags|length }} open flags awaiting review.</p></section>{% endif %}
 <section class="panel" style="margin-top:20px"><div class="panel-header"><div><span class="panel-kicker">RECEIPTS</span><h2>Recent receipts</h2></div><a class="button button-secondary" href="{% url 'reconciliation:list' %}">View list</a></div>
 <div class="table-scroll"><table><thead><tr><th>Date</th><th>Sales person</th><th>Team member type</th><th class="number">Cash (₦)</th><th class="number">Transfer (₦)</th><th class="number">Total (₦)</th></tr></thead><tbody>

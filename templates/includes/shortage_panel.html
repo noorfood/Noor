@@ -1,0 +1,14 @@
+{% if shortage %}<section class="panel form-panel action-panel"><div class="form-heading"><h2>Shortage record</h2></div>
+<div class="handover-details"><dl>
+<div><dt>Status</dt><dd>{% if shortage.status == 'shortage_waiting_md' %}Shortage: waiting for MD{% elif shortage.status == 'closed_with_shortage' %}Closed with shortage{% else %}{{ shortage.status_label }}{% endif %}</dd></div>
+<div><dt>Short by</dt><dd>{{ shortage.qty }} {{ shortage.unit }}</dd></div>
+{% if shortage.reason %}<div><dt>Reason</dt><dd>{{ shortage.reason }}</dd></div>{% endif %}
+{% if shortage.by_name %}<div><dt>Recorded by</dt><dd>{{ shortage.by_name }}</dd></div>{% endif %}
+{% if shortage.at %}<div><dt>Recorded</dt><dd>{{ shortage.at|date:'d M Y, H:i' }}</dd></div>{% endif %}
+{% if shortage.md_decision %}<div><dt>MD decision</dt><dd>{% if shortage.md_decision == 'closed' %}OK, close{% else %}Sent back for correction{% endif %}{% if shortage.md_decided_by_name %} · {{ shortage.md_decided_by_name }}{% endif %}{% if shortage.md_decision_note %} · {{ shortage.md_decision_note }}{% endif %}</dd></div>{% endif %}
+</dl></div>
+{% if shortage.can_decide %}<form method="post" novalidate>{% csrf_token %}<input type="hidden" name="action" value="shortage_decision">
+<div class="field"><label for="shortage-note">Note <span class="optional">Required when sending back</span></label><textarea id="shortage-note" name="note" rows="2"></textarea></div>
+<div class="form-actions"><button class="button button-primary" type="submit" name="decision" value="close">OK, close</button><button class="button button-secondary" type="submit" name="decision" value="return">Send back for correction</button></div></form>
+{% elif shortage.status == 'shortage_waiting_md' %}<p class="panel-intro">This shortage is waiting for the Managing Director. It is a shortage record, not a settle.</p>{% endif %}
+</section>{% endif %}

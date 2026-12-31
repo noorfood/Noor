@@ -28,8 +28,56 @@ def financial_performance(request):
     if month not in ('current', 'last', 'all') and len(month) != 7:
         month = 'current'
     data = fp(month)
+    # Sarah 2026-12-31: expenses, commission and bonus separate;
+    # owed split Sales Managers / Warehouses / GM; chart colours
+    # Sales Managers yellow, bran red, warehouses deep blue.
+    # All figures are the API payload's own fields; for All time the
+    # per-month rows carry the same fields and are summed here.
+    def dec(v):
+        try:
+            return Decimal(str(v))
+        except Exception:
+            return Decimal('0')
+    rows = data.get('months') or [data]
+    def total(field):
+        return sum((dec(r.get(field)) for r in rows), Decimal('0'))
+    def nested_total(section, field):
+        return sum((dec((r.get(section) or {}).get(field))
+                    for r in rows), Decimal('0'))
+    revenue = {k: nested_total('revenue', k) for k in
+               ('direct', 'sales_managers', 'warehouse', 'bran')}
+    revenue_total = sum(revenue.values(), Decimal('0'))
+    chart = []
+    for key, label, colour in (
+            ('sales_managers', 'Sales Managers', '#E8B400'),
+            ('warehouse', 'Warehouses', '#0B3D91'),
+            ('bran', 'Bran', '#C0392B'),
+            ('direct', 'Direct sales (GM)', '#1E7A4C')):
+        amount = revenue[key]
+        pct = (amount * 100 / revenue_total) if revenue_total else Decimal('0')
+        chart.append({'key': key, 'label': label, 'colour': colour,
+                      'amount': amount, 'pct': round(float(pct), 1)})
+    # Owed components (2026-12-31): SM / Warehouses / GM not yet
+    # sent to MD; bran is not part of owed to company. Owed is a
+    # position (live, or month-end), never summed across months.
+    _owed_src = data.get('owed_by_source') or {}
+    owed = {
+        'sales_managers': dec(_owed_src.get('sales_managers')),
+        'warehouses': dec(_owed_src.get('warehouses')),
+        'general_manager': dec(_owed_src.get('general_manager')),
+        'bran': Decimal('0'),
+    }
+    owed['total'] = (owed['sales_managers'] + owed['warehouses']
+                     + owed['general_manager'])
+    split = {
+        'expenses': total('expenses'),
+        'commission': total('commission'),
+        'bonus': total('bonus'),
+    }
+    split['total'] = split['expenses'] + split['commission'] + split['bonus']
     return render(request, 'operations/parity/financial_performance.html',
-                  _ctx(request, data=data, month=month))
+                  _ctx(request, data=data, month=month, chart=chart,
+                       owed=owed, split=split))
 
 
 @role_required('md')
@@ -41,6 +89,10 @@ def records_history(request):
         month = current_month()
     search = request.GET.get('search') or ''
     rows = _history_rows(month, search)
+    from .website_balances import friendly_code, friendly_reference
+    rows = [dict(r, reference=friendly_reference(r.get('reference')),
+                 material=friendly_code(r.get('material')),
+                 status=friendly_code(r.get('status'))) for r in rows]
     fmt = (request.GET.get('format') or '').lower()
     if fmt == 'csv':
         buf = io.StringIO()
@@ -136,8 +188,13 @@ def labour(request):
     user = get_current_user(request)
     error = None
     if request.method == 'POST':
-        action = request.POST.get('action')
-        path = '/labour/rates/' if action == 'rates' else '/labour/payments/'
+        # Sarah 2026-12-31: labour has no payment / paid / remaining
+        # on the website — rates and the accrued total only.
+        if request.POST.get('action') != 'rates':
+            messages.error(request, 'Labour payments are not recorded '
+                                    'here. Set the labour rates only.')
+            return redirect('operations:labour')
+        path = '/labour/rates/'
         data = {k: v for k, v in request.POST.items() if v != ''}
         resp = labour_api(request, {'method': 'POST', 'path': path},
                           user, 'md', {}, data)

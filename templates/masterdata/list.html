@@ -1,3 +1,12 @@
-{% extends 'rebuild/base.html' %}{% block content %}<h1>Master records: {{ kind }}</h1>
-<form method="post">{% csrf_token %}<input name="name" required placeholder="Name"><input name="phone" placeholder="Phone"><input name="state" placeholder="State"><button>Add / find by phone</button></form>
-<ul>{% for r in records %}<li>{{ r.name }} {{ r.phone }}</li>{% empty %}<li>No records</li>{% endfor %}</ul>{% endblock %}
+{% extends 'rebuild/base.html' %}{% block title %}{{ kind_label }}{% endblock %}{% block breadcrumb %}{{ kind_label }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">NAMES</div><h1>{{ kind_label }}</h1></div></div>
+<section class="panel form-panel"><div class="form-heading"><h2>Add a name</h2></div>
+<form method="post">{% csrf_token %}<div class="form-grid">
+<div class="field"><label for="md-name">Name</label><input id="md-name" name="name" required></div>
+<div class="field"><label for="md-phone">Phone <span class="optional">Optional</span></label><input id="md-phone" name="phone" inputmode="tel"></div>
+<div class="field"><label for="md-state">State <span class="optional">Optional</span></label><input id="md-state" name="state"></div>
+</div><div class="form-actions"><button class="button button-primary" type="submit">Add / find by phone</button></div></form></section>
+<section class="panel list-panel"><div class="panel-header"><h2>Saved names</h2></div>
+<div class="record-list">{% for r in records %}<div class="record-row"><div><strong>{{ r.name }}</strong>{% if r.phone %}<span>{{ r.phone }}</span>{% endif %}</div></div>{% empty %}<div class="simple-empty">No names saved yet.</div>{% endfor %}</div></section>
+{% endblock %}

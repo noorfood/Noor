@@ -1,0 +1,7 @@
+{% if owed %}<section class="panel list-panel"><div class="panel-header"><div><span class="panel-kicker">OWED TO THE COMPANY</span><h2>Who owes what</h2></div></div>
+<div class="record-list">
+<div class="record-row"><div><strong>Sales Managers</strong><span>Expected company money and unsold packs with Sales Managers</span></div><span class="record-value">₦{{ owed.sales_managers|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Warehouses</strong><span>Unpaid packs still with warehouses, at the MD warehouse price</span></div><span class="record-value">₦{{ owed.warehouses|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>General Manager</strong><span>Direct-sale money and unsold company packs with the GM{% if owed.customers %} · customers still owing ₦{{ owed.customers|floatformat:0 }} is inside this figure{% endif %}</span></div><span class="record-value">₦{{ owed.general_manager|floatformat:0 }}</span></div>
+<div class="record-row"><div><strong>Total owed</strong></div><span class="record-value"><strong>₦{{ owed.total|floatformat:0 }}</strong></span></div>
+</div></section>{% endif %}

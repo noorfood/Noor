@@ -122,14 +122,15 @@ class Pass3AggregatesTests(TestCase):
         self.assertEqual(totals["company_packs"], "27.00")
         self.assertEqual(totals["company_maize"], "19.00")
         self.assertEqual(totals["company_wheat"], "8.00")
-        # 2026-12-30g: owed_total = owed_to_company_total =
-        # with_sales_managers + direct_owing; customer owed is a
-        # separate subset, never added again.
-        self.assertEqual(totals["customer_owed_total"], "15000.00")
+        # 2026-12-31: owed_total = Sales Managers + Warehouses +
+        # General Manager; customer owed (SM own 10000 + team 9000
+        # + direct 5000) is a subset, never added again.
+        self.assertEqual(totals["customer_owed_total"], "24000.00")
         from decimal import Decimal as _D
         self.assertEqual(
-            _D(totals["with_sales_managers"])
-            + _D(totals["direct_owing"]),
+            _D(totals["components"]["sales_managers"])
+            + _D(totals["components"]["warehouses"])
+            + _D(totals["components"]["general_manager"]),
             _D(totals["owed_total"]))
         self.assertEqual(totals["owed_total"],
                          totals["owed_to_company_total"])

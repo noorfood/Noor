@@ -16,6 +16,7 @@ from api_v1 import custody
 from api_v1.auth import role_of
 from api_v1.models import BranCollection, RecordCorrection
 from audit.utils import log_action
+from .website_balances import friendly_code, friendly_reference
 
 
 def web_user(*roles, store_types=None):
@@ -71,7 +72,8 @@ def balance_history(request):
             continue
         balance = b
         break
-    history = [h for h in payload['history']
+    history = [dict(h, reference=friendly_reference(h.get('reference')))
+               for h in payload['history']
                if h.get('balance_key') == key
                and (not material or h.get('material') == material)]
     return render(request, 'operations/parity/balance_history.html', {
@@ -105,6 +107,19 @@ def bran_home(request):
             else:
                 messages.error(request, body.get(
                     'message', 'Could not record the collection.'))
+            return redirect('operations:bran_home')
+        if action == 'shortage_decision':
+            # Shortage record, not settle: MD OK, close / Send back.
+            from api_v1.handover_ops import shortage_decision
+            from api_v1 import enforcement as _E
+            try:
+                shortage_decision(
+                    'bran-collections', request.POST.get('collection_id'),
+                    {'decision': request.POST.get('decision', ''),
+                     'note': request.POST.get('note', '')}, user, role)
+                messages.success(request, 'Shortage record updated.')
+            except _E.ApiError as e:
+                messages.error(request, e.message)
             return redirect('operations:bran_home')
         if action == 'confirm' and user.role == 'manager':
             pk = request.POST.get('collection_id')
@@ -150,7 +165,8 @@ def view_as(request, pk):
                f'Viewed {target.full_name} read-only', 'User', target.pk)
     return render(request, 'operations/parity/view_as.html', {
         'current_user': user, 'target': target, 'custody': payload,
-        'activity': payload['history']})
+        'activity': [dict(h, reference=friendly_reference(
+            h.get('reference'))) for h in payload['history']]})
 
 
 def _correction_call(request, user, path, method, data, pid=None):
@@ -183,9 +199,13 @@ def corrections_home(request):
     qs = RecordCorrection.objects.all()
     if user.role != 'md':
         qs = qs.filter(requested_by_id=user.pk)
+    corrections = list(qs[:100])
+    for c in corrections:
+        c.resource_label = friendly_code(c.resource)
     return render(request, 'operations/parity/corrections.html', {
-        'current_user': user, 'corrections': qs[:100],
-        'resources': sorted(custody.CORRECTION_WHITELIST),
+        'current_user': user, 'corrections': corrections,
+        'resources': [(r, friendly_code(r)) for r in
+                      sorted(custody.CORRECTION_WHITELIST)],
         'prefill_resource': request.GET.get('resource', ''),
         'prefill_record': request.GET.get('record_id', '')})
 
@@ -220,6 +240,22 @@ def correction_detail(request, pk):
         return redirect('operations:correction_detail', pk=pk)
     c.refresh_from_db()
     _label, allowed = custody.CORRECTION_WHITELIST.get(c.resource, (None, ()))
+    def plain(v):
+        if isinstance(v, dict):
+            return ', '.join(f'{friendly_code(k)}: {plain(x)}'
+                             for k, x in v.items())
+        if isinstance(v, (list, tuple)):
+            return ', '.join(plain(x) for x in v)
+        return '' if v is None else str(v)
+    keys = list((c.old_values or {}).keys()) + [
+        k for k in (c.new_values or {}) if k not in (c.old_values or {})]
+    change_rows = [{'field': friendly_code(k),
+                    'old': plain((c.old_values or {}).get(k)),
+                    'new': plain((c.new_values or {}).get(k))}
+                   for k in keys]
     return render(request, 'operations/parity/correction_detail.html', {
-        'current_user': user, 'c': c, 'allowed_fields': allowed,
+        'current_user': user, 'c': c,
+        'resource_label': friendly_code(c.resource),
+        'change_rows': change_rows,
+        'allowed_fields': [(f, friendly_code(f)) for f in allowed],
         'requester': User.objects.filter(pk=c.requested_by_id).first()})

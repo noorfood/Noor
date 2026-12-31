@@ -877,12 +877,13 @@ def shortage_decision(resource, pid, data, user, role):
     raw = str(data.get("decision") or data.get("action")
               or data.get("outcome") or "").strip().lower()
     raw = raw.replace("-", "_").replace(" ", "_")
-    if raw in ("close", "ok", "ok_close", "approve", "approved",
-               "closed", "close_with_shortage", "confirm"):
+    if raw in ("close", "ok", "ok_close", "ok_confirm", "approve",
+               "approved", "closed", "close_with_shortage",
+               "confirm", "confirmed"):
         decision = "close"
     elif raw in ("return", "send_back", "correction", "reopen",
                  "return_for_correction", "send_back_for_correction",
-                 "reject"):
+                 "reject", "rejected"):
         decision = "return"
     else:
         raise E.ApiError(
@@ -931,20 +932,33 @@ def shortage_decision(resource, pid, data, user, role):
         obj.shortage_md_decision_note = note[:500]
         if decision == "close":
             obj.status = SHORTAGE_CLOSED_STATUS
+            # Closed with shortage is final: no dispute stage may
+            # offer Settle/Confirm-return on this record.
+            if hasattr(obj, "dispute_stage"):
+                obj.dispute_stage = ""
+                obj.dispute_qty = None
         else:
             _credit_shortage_back(resource, obj, shortage_qty)
             obj.status = _reopened_status(resource, obj)
             if obj.status == "returned":
+                # A shortage that came from a short confirmed
+                # return: rejecting it reopens the handover itself
+                # (part received / pending) so staff can complete,
+                # fix or clear it. It does NOT go back into the
+                # reject/return dispute.
+                received = int(
+                    getattr(obj, "received_packs", 0)
+                    or getattr(obj, "received_bags", 0)
+                    or getattr(obj, "received_quantity", 0) or 0)
+                obj.status = "partial" if received > 0 else "pending"
                 obj.return_confirmed_qty = None
                 obj.return_confirmed_by_id = None
                 obj.return_confirmed_at = None
-                if dispute_stage_of(obj) == STAGE_RETURN_CONFIRMED:
-                    # The missing part is back with the sender to
-                    # confirm or go against, frozen Pending.
-                    obj.status = "review" if resource == \
-                        "money-handovers" else "disputed"
-                    obj.dispute_stage = STAGE_WAITING_SENDER
-                    obj.dispute_qty = Decimal(shortage_qty)
+                if resource == "finished-handovers":
+                    obj.returned_packs = 0
+            if hasattr(obj, "dispute_stage"):
+                obj.dispute_stage = ""
+                obj.dispute_qty = None
             # Shortage cleared: responsible staff correct the record
             # and may record a shortage again.
             obj.shortage_qty = 0
@@ -1573,6 +1587,11 @@ def settle_dispute(resource, pid, data, user, role):
 def dispute_info(resource, obj, user=None, role=None):
     """Serializer/queue shape: stage, label, next actor, the exact
     actions this viewer may take (Sarah's words), receipt lines."""
+    if getattr(obj, "status", "") in (SHORTAGE_STATUS,
+                                      SHORTAGE_CLOSED_STATUS):
+        # Shortage status wins: the MD decides OK, close / send
+        # back; there is no dispute Settle on a shortage record.
+        return None
     stage = dispute_stage_of(obj)
     if not stage and getattr(obj, "status", "") in ("returned",
                                                     "rejected") \

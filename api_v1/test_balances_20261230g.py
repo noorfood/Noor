@@ -150,10 +150,12 @@ class SalesBasisTests(Base):
         owed = AG.owed_to_company()
         self.assertEqual(D(owed["owed_total"]),
                          D(owed["owed_to_company_total"]))
+        # 2026-12-31: three disjoint components sum to the total.
         self.assertEqual(
             D(owed["owed_total"]),
-            D(owed["components"]["with_sales_managers"])
-            + D(owed["components"]["direct_owing"]))
+            D(owed["components"]["sales_managers"])
+            + D(owed["components"]["warehouses"])
+            + D(owed["components"]["general_manager"]))
 
     def test_md_rows_net_with_gross(self):
         self.seed_sales()

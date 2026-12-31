@@ -8,7 +8,7 @@
 </div></section>
 <section class="panel form-panel"><div class="form-heading"><h2>Purchase cost</h2></div>
 <form method="post" novalidate>{% csrf_token %}
-{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+{% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors|striptags }}</div>{% endif %}
 <div class="form-grid">
 <div class="field"><label for="{{ form.cost_per_bag.id_for_label }}">{{ form.cost_per_bag.label }}</label>{{ form.cost_per_bag }}{% if form.cost_per_bag.errors %}<div class="field-error" role="alert">{{ form.cost_per_bag.errors|striptags }}</div>{% endif %}</div>
 <div class="field field-wide"><label for="{{ form.revision_note.id_for_label }}">{{ form.revision_note.label }}{% if not form.revision_note.field.required %} <span class="optional">Optional</span>{% endif %}</label>{{ form.revision_note }}{% if form.revision_note.errors %}<div class="field-error" role="alert">{{ form.revision_note.errors|striptags }}</div>{% endif %}</div>

@@ -370,12 +370,14 @@ def _month_money_impl(month, role=None, user=None):
     bran_money = _sum(BranSale, "amount_cash", start, end) \
         + _sum(BranSale, "amount_transfer", start, end)
     expected = sum((v["total"] for v in by_mat.values()), Decimal("0"))
-    owed_sm = sum((v["manager"] for v in by_mat.values()),
-                  Decimal("0")) - md_received["sales_manager_money"]
-    owed_direct = sum((v["direct"] for v in by_mat.values()),
-                      Decimal("0")) - md_received["direct_sales"]
-    # Legacy unattributed GM->MD sends reduce the total once.
-    owed_total = owed_sm + owed_direct - md_received[""]
+    # Owed to company is the one source (2026-12-31): outstanding
+    # at month end, three components summing to the total. The
+    # month-activity sales/money figures above stay as they are.
+    from .aggregates import owed_to_company as _owed_fn
+    _owed = _owed_fn(month=month)
+    owed_sm = _dec(_owed["with_sales_managers"])
+    owed_direct = _dec(_owed["direct_owing"])
+    owed_total = _dec(_owed["owed_total"])
     money_sent = _sum(Money, "amount", start, end,
                       status__in=("pending", "confirmed", "review"))
     money_received = Decimal("0")
@@ -404,6 +406,11 @@ def _month_money_impl(month, role=None, user=None):
         "expected_total": expected,
         "owed_with_sales_managers": owed_sm,
         "owed_direct": owed_direct,
+        "owed_warehouses": _dec(_owed["with_warehouses"]),
+        "owed_general_manager": _dec(_owed["with_general_manager"]),
+        "owed_gm_not_yet_sent_to_md":
+            _dec(_owed["gm_not_yet_sent_to_md"]),
+        "owed_to_company": _owed,
         "owed_total": owed_total,
         "bran_money": bran_money,
         "md_received": md_received,

@@ -1483,6 +1483,10 @@ def aggregate(request, ep, user, role, params):
                            "company_packs", "sales_week_packs",
                            "sales_week_amount", "sales_today_packs",
                            "sales_today_amount", "owed_total",
+                           "with_sales_managers", "with_warehouses",
+                           "warehouse_outstanding",
+                           "with_general_manager",
+                           "gm_not_yet_sent_to_md", "gm_to_md_pending",
                            "customer_owed_total", "raw_clean_maize",
                            "raw_clean_wheat", "raw_clean_available",
                            "raw_clean_pending", "finished_maize",
@@ -1506,8 +1510,13 @@ def aggregate(request, ep, user, role, params):
                 role, user, month=request.GET.get("month"))
             if isinstance(data["figures"], dict):
                 for _k in ("month", "month_basis", "owed_to_company",
-                           "with_sales_managers", "with_customers",
-                           "owed_total", "customer_owed_total"):
+                           "with_sales_managers", "with_warehouses",
+                           "warehouse_outstanding",
+                           "with_general_manager",
+                           "gm_not_yet_sent_to_md", "gm_to_md_pending",
+                           "with_customers", "owed_total",
+                           "owed_to_company_total",
+                           "customer_owed_total"):
                     if _k in data["figures"]:
                         data[_k] = data["figures"][_k]
         elif _path.startswith("/api/v1/money/trace/"):
@@ -1557,7 +1566,8 @@ def aggregate(request, ep, user, role, params):
                 data["figures"].update({
                     "custodians": _custodians,
                     **_who_payload,
-                    "owed_to_company": _AG.owed_to_company(),
+                    "owed_to_company": _AG.owed_to_company(
+                        month=request.GET.get("month")),
                     "sales_by_channel": _AG.sales_channel_totals()})
                 data["custodians"] = _custodians
                 data.update(_who_payload)

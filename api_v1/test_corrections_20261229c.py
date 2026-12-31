@@ -335,16 +335,18 @@ class MdOwedSalesTests(Base):
         r = self.get("md1", "/api/v1/dashboards/md/")
         self.assertEqual(r.status_code, 200, r.content)
         owed = r.json()["data"]["figures"]["owed_to_company"]
-        # SM: sold 8100 not at MD + unsold 4 packs expected
-        # (4 x 9000 x 90% = 32400) = 40500. GM-held 8100 inside,
-        # not added again.
-        self.assertEqual(D(owed["sm_owing"]), Decimal("40500"))
+        # 2026-12-31: GM confirmed the SM 8100, so it moved from
+        # the Sales Manager component to the GM component (no
+        # double count); unsold packs are not owed money.
+        self.assertEqual(D(owed["sm_owing"]), Decimal("0"))
         self.assertEqual(D(owed["gm_held_confirmed_sm_money"]),
                          Decimal("8100"))
-        # Direct: sold 15000 + unsold 2 x 7500 = 30000.
-        self.assertEqual(D(owed["direct_owing"]), Decimal("30000"))
+        # Direct sub-part: sold 15000 held (unsold excluded).
+        self.assertEqual(D(owed["direct_owing"]), Decimal("15000"))
+        # GM component = direct 15000 + confirmed SM 8100.
+        self.assertEqual(D(owed["gm_owing"]), Decimal("23100"))
         self.assertEqual(D(owed["owed_to_company_total"]),
-                         Decimal("70500"))
+                         Decimal("23100"))
         # GM sends SM money to MD; MD confirms -> SM owing falls.
         r = self.post("gm1", "/api/v1/money-handovers/",
                       {"method": "cash", "amount": "8100",
@@ -355,7 +357,14 @@ class MdOwedSalesTests(Base):
                   {"amount": "8100", "entry_type": "full"})
         r = self.get("md1", "/api/v1/dashboards/md/")
         owed = r.json()["data"]["figures"]["owed_to_company"]
-        self.assertEqual(D(owed["sm_owing"]), Decimal("32400"))
+        # Sent to MD (Pending) then MD-confirmed: GM component
+        # falls by 8100 once, SM stays 0, nothing owing by MD.
+        self.assertEqual(D(owed["sm_owing"]), Decimal("0"))
+        self.assertEqual(D(owed["gm_owing"]), Decimal("15000"))
+        self.assertEqual(D(owed["gm_to_md_pending"]), Decimal("0"))
+        self.assertEqual(D(owed["md_owing"]), Decimal("0"))
+        self.assertEqual(D(owed["owed_to_company_total"]),
+                         Decimal("15000"))
         # Sales report SM + direct = total.
         r = self.get("md1", "/api/v1/reports/sales/?period=all")
         self.assertEqual(r.status_code, 200, r.content)
@@ -578,11 +587,15 @@ class AppContractTests(Base):
                    "payment_status": "partial"})
         r = self.get("md1", "/api/v1/dashboards/md/")
         owed = r.json()["data"]["figures"]["owed_to_company"]
-        # 2026-12-30g one definition.
+        # 2026-12-31 one definition: three components sum to the
+        # total; customer unpaid (SM 8100 + direct 5000) is a
+        # subset inside the SM/GM components, never added again.
         self.assertEqual(
-            D(owed["with_sales_managers"]) + D(owed["direct_owing"]),
+            D(owed["components"]["sales_managers"])
+            + D(owed["components"]["warehouses"])
+            + D(owed["components"]["general_manager"]),
             D(owed["owed_total"]))
         self.assertEqual(D(owed["owed_total"]),
                          D(owed["owed_to_company_total"]))
         self.assertEqual(D(owed["with_customers"]),
-                         D(owed["direct_customer_owed"]))
+                         Decimal("13100"))

@@ -23,16 +23,17 @@
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Commission</span></div><span class="metric-value">₦{{ total_commission|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Net due</span></div><span class="metric-value">₦{{ total_net|floatformat:0 }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Received</span></div><span class="metric-value">₦{{ total_received|floatformat:0 }}</span></div>
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding</span></div><span class="metric-value">₦{{ total_outstanding|floatformat:0 }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Outstanding on these sales</span></div><span class="metric-value">₦{{ total_outstanding|floatformat:0 }}</span></div>
 </div>
+{% include 'includes/owed_breakdown.html' %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">BY MATERIAL</span><h2>Maize and wheat</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Material</th><th class="number">Value (₦)</th><th class="number">Received (₦)</th><th class="number">Outstanding (₦)</th></tr></thead>
+<thead><tr><th>Material</th><th class="number">Value (₦)</th><th class="number">Received (₦)</th><th class="number">Outstanding on these sales (₦)</th></tr></thead>
 <tbody>
 <tr><td><strong>Maize</strong></td><td class="number">{{ maize_value|floatformat:0 }}</td><td class="number">{{ maize_received|floatformat:0 }}</td><td class="number">{{ maize_outstanding|floatformat:0 }}</td></tr>
 <tr><td><strong>Wheat</strong></td><td class="number">{{ wheat_value|floatformat:0 }}</td><td class="number">{{ wheat_received|floatformat:0 }}</td><td class="number">{{ wheat_outstanding|floatformat:0 }}</td></tr>
 </tbody></table></div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">TEAM SALES</span><h2>Sales results</h2></div></div><div class="table-scroll"><table>
-<thead><tr><th>Sales person / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Net due (₦)</th><th class="number">Money returned (₦)</th></tr></thead>
+<thead><tr><th>Sales person / Date</th><th>Material</th><th class="number">Packs sold</th><th class="number">Money returned (₦)</th></tr></thead>
 <tbody>
 {% for r in promoter_sales %}
 <tr><td class="cell-main"><strong>{{ r.sales_person.name }}</strong><span>{{ r.date }} · By {{ r.recorded_by.full_name }}</span></td><td><span class="status-pill">{{ r.get_material_type_display }}</span></td><td class="number">{{ r.equivalent_sacks_sold|floatformat:1 }}</td><td class="number">{{ r.net_due_to_company|floatformat:0 }}</td><td class="number">{{ r.amount_returned|floatformat:0 }}</td></tr>
