@@ -78,17 +78,19 @@ class WarehouseContractTests(Base):
                       {"decision": "verified", "received_quantity": 10,
                        "entry_type": "full"})
         self.assertIn(r.status_code, (200, 201), r.content)
-        # Owed 80,000. Partial == owed rejected.
+        # Owed 80,000. Pay 16,000 part (labelled full: derived
+        # Partial, 2027-01-01).
         r = self.post("gm1", "/api/v1/warehouse-results/", {
             "warehouse_id": wid, "material": "maize",
-            "returned_packs": 0, "amount_paid": "80000",
-            "payment_type": "partial", "method": "cash"})
-        self.assertEqual(r.status_code, 422, r.content)
-        # Return 2 packs + pay full remainder 64,000.
+            "returned_packs": 0, "amount_paid": "16000",
+            "payment_type": "full", "method": "cash"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["data"]["payment_type"], "partial")
+        # Return 2 packs + pay full remainder 48,000.
         r = self.post("gm1", "/api/v1/warehouse-results/", {
             "warehouse_id": wid, "material": "maize",
-            "returned_packs": 2, "amount_paid": "64000",
-            "payment_type": "full", "method": "transfer"})
+            "returned_packs": 2, "amount_paid": "48000",
+            "payment_type": "partial", "method": "transfer"})
         self.assertIn(r.status_code, (200, 201), r.content)
         r = self.get("md1", "/api/v1/warehouse-accounts/")
         self.assertEqual(r.status_code, 200, r.content)

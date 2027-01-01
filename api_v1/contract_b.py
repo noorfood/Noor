@@ -530,12 +530,17 @@ def warehouse_results(request, ep, user, role, params, data):
         if sold_in is None or sold_in < 0:
             fields["packs_sold"] = ["Enter packs sold of zero or more."]
             sold_in = None
+    # Full/Partial is derived from the money against the amount
+    # owed for the material (Sarah 2027-01-01): the client's
+    # label -- "auto", blank, or even the wrong one -- never
+    # blocks or mislabels the result.
     ptype = str(data.get("payment_type") or data.get("payment_status")
                 or data.get("type") or "").strip().lower()
     ptype = {"part": "partial", "part_paid": "partial",
-             "paid_in_full": "full", "complete": "full"}.get(ptype, ptype)
-    if ptype not in ("full", "partial"):
-        fields["payment_type"] = ["Choose Full or Partial."]
+             "paid_in_full": "full", "complete": "full",
+             "auto": "", "automatic": ""}.get(ptype, ptype)
+    if ptype not in ("full", "partial", ""):
+        ptype = ""
     method_pay = str(data.get("method") or data.get("payment_method")
                      or data.get("how_paid") or "").strip().lower()
     method_pay = {"bank_transfer": "transfer"}.get(method_pay, method_pay)
@@ -581,7 +586,7 @@ def warehouse_results(request, ep, user, role, params, data):
         due = D0
     due = due.quantize(CENT, rounding=ROUND_HALF_UP)
     if amount is None:
-        if ptype == "full" and sold_in is not None:
+        if sold_in is not None and ptype in ("full", ""):
             if not price:
                 return err(422, "validation_failed",
                            "The MD has not set the warehouse price for "
@@ -618,26 +623,16 @@ def warehouse_results(request, ep, user, role, params, data):
                    "Never accept more than is owed for this material.",
                    {"amount_paid": [
                        f"Amount owed for {material} is {money(due)}."]})
-    # Full = the whole amount owed for the material is paid (after
-    # returns), or, on the old payload, the claimed packs are paid
-    # in full. Partial = part of the amount owed; the shortfall
-    # stays outstanding with its packs still at the warehouse.
-    claimed_full = (sold_in is not None and price
-                    and amount == (sold_in * price).quantize(
-                        CENT, rounding=ROUND_HALF_UP))
-    if ptype == "full":
-        if amount != due and not claimed_full:
-            return err(422, "validation_failed", "This is partial, not full.",
-                       {"payment_type": ["This is partial, not full."],
-                        "amount_paid": [f"Full payment is {money(due)}."]})
-    else:
-        if amount <= 0 and not (returned and due == 0):
-            return err(422, "validation_failed",
-                       "Enter the money paid.",
-                       {"amount_paid": ["Enter an amount above zero."]})
-        if amount == due and due > 0:
-            return err(422, "validation_failed", "This is full, not partial.",
-                       {"payment_type": ["This is full, not partial."]})
+    # Derived, always consistent: Full = money equals the whole
+    # amount owed for the material (after returns); Partial =
+    # less, and the shortfall stays outstanding with its packs
+    # still at the warehouse. A claimed-packs figure does not
+    # make a part payment "full" while money is still owed.
+    if amount <= 0 and not returned:
+        return err(422, "validation_failed",
+                   "Enter the money paid.",
+                   {"amount_paid": ["Enter an amount above zero."]})
+    ptype = "full" if amount == due else "partial"
     if amount == 0 and returned == 0:
         return err(422, "nothing_owed",
                    "Record returned packs or money paid.",
@@ -739,7 +734,10 @@ def _result_out(p):
             "warehouse_name": p.warehouse_name, "material": p.material,
             "returned_packs": p.returned_packs,
             "amount_paid": money(p.amount), "amount": money(p.amount),
-            "payment_type": p.payment_type, "method": p.method,
+            "payment_type": p.payment_type,
+            "payment_type_label": (p.payment_type or "").title(),
+            "payment_status": p.payment_type,
+            "method": p.method,
             "unit_price": money(p.unit_price),
             "snapshot_price": money(p.unit_price),
             "price_snapshot": money(p.unit_price),
@@ -878,8 +876,10 @@ def warehouse_returns(request, ep, user, role, params, data):
 
 # ---------------------------------------------------------------- labour
 def current_labour_rate(on=None):
-    """(labour_per_bag, cleaner_per_bag) in force, or (None, None).
-    New LabourRate rows win; legacy Labour/Cleaning configs are the
+    """(labour_per_bag, cleaner_per_bag) in force, each independent
+    (Sarah 2027-01-01): the latest non-null value per rate wins, so
+    setting labour alone never requires or resets cleaner, and
+    vice versa. Legacy Labour/Cleaning configs are the per-rate
     fallback so old MD settings keep working. Cleaner is ONE rate:
     if legacy rows differ per material, the latest single value is
     used, never two rates."""
@@ -887,20 +887,31 @@ def current_labour_rate(on=None):
     when = on or timezone.now()
     if isinstance(when, date) and not isinstance(when, datetime):
         when = timezone.make_aware(datetime.combine(when, time.max))
-    row = Rate.objects.filter(effective_at__lte=when).first() if Rate else None
-    if row is not None:
-        return row.labour_per_bag, row.cleaner_per_bag
+
+    def latest(field):
+        if Rate is None:
+            return None
+        row = (Rate.objects.filter(
+            effective_at__lte=when, **{f"{field}__isnull": False})
+            .first())
+        return getattr(row, field) if row is not None else None
+
+    labour = latest("labour_per_bag")
+    cleaner = latest("cleaner_per_bag")
+    if labour is not None and cleaner is not None:
+        return labour, cleaner
     Labour = _m("pricing.LabourCostConfig")
     Cleaning = _m("pricing.CleaningCostConfig")
     on_date = when.date()
-    labour = Labour.get_active_config(on_date) if Labour else None
-    cleaner = None
-    if Cleaning is not None:
+    if labour is None and Labour is not None:
+        cfg = Labour.get_active_config(on_date)
+        labour = cfg.labour_cost_per_sack if cfg else None
+    if cleaner is None and Cleaning is not None:
         cfg = Cleaning.objects.filter(
             effective_from__lte=on_date).order_by(
             "-effective_from", "-id").first()
         cleaner = cfg.cleaning_cost_per_bag if cfg else None
-    return (labour.labour_cost_per_sack if labour else None, cleaner)
+    return labour, cleaner
 
 
 labour_rates_at = current_labour_rate
@@ -941,15 +952,21 @@ def labour_accrual():
         if Rate else []
 
     def rate_at(when):
-        chosen = None
+        # Each rate independently: latest non-null value at/before
+        # the milling time (rows carry only the rate changed).
+        labour = cleaner = None
         for r in rates:
-            if r.effective_at <= when:
-                chosen = r
-            else:
+            if r.effective_at > when:
                 break
-        if chosen is not None:
-            return chosen.labour_per_bag, chosen.cleaner_per_bag
-        return current_labour_rate(when)
+            if r.labour_per_bag is not None:
+                labour = r.labour_per_bag
+            if r.cleaner_per_bag is not None:
+                cleaner = r.cleaner_per_bag
+        if labour is None or cleaner is None:
+            hist_labour, hist_cleaner = current_labour_rate(when)
+            labour = labour if labour is not None else hist_labour
+            cleaner = cleaner if cleaner is not None else hist_cleaner
+        return labour, cleaner
 
     for rec in Milling.objects.all().iterator():
         bags = int(rec.bags or 0)
@@ -997,6 +1014,9 @@ def labour_payload():
         "bill_cost_per_bag": money(bill),
         "electricity_cost_per_bag": money(bill),
         "rates_set": labour is not None and cleaner is not None,
+        "labour_set": labour is not None,
+        "cleaner_set": cleaner is not None,
+        "bill_set": bill is not None,
         "bags_milled": bags, "unpriced_bags": unpriced,
         # Total labour money and the rates remain (2026-12-31);
         # labour and cleaner totals are separate figures. The
@@ -1023,7 +1043,10 @@ def labour(request, ep, user, role, params, data):
     path = ep["path"]
     if ep["method"] == "GET":
         return ok(labour_payload())
-    if path.endswith("/rates/"):
+    if path.endswith("/rates/") or path.rstrip("/").endswith("/labour"):
+        # Each rate set/edited independently (Sarah 2027-01-01):
+        # send labour alone, cleaner alone, or bill alone; the
+        # others keep their current value (or stay not set).
         fields = {}
         labour_v = dec(data.get("labour_per_bag",
                                 data.get("labour_cost_per_bag")))
@@ -1034,17 +1057,13 @@ def labour(request, ep, user, role, params, data):
                               data.get("bill_cost_per_bag",
                                        data.get("electricity_cost_per_bag",
                                                 data.get("electricity_per_bag")))))
-        cur_labour, cur_cleaner = current_labour_rate()
-        if labour_v is None:
-            labour_v = cur_labour
-        if cleaner_v is None:
-            cleaner_v = cur_cleaner
-        if bill_v is None:
-            bill_v = current_bill_rate()
-        if labour_v is None or labour_v < 0:
-            fields["labour_per_bag"] = ["Enter the labour cost per bag."]
-        if cleaner_v is None or cleaner_v < 0:
-            fields["cleaner_per_bag"] = ["Enter the cleaner cost per bag."]
+        if labour_v is None and cleaner_v is None and bill_v is None:
+            fields["labour_per_bag"] = [
+                "Enter the labour, cleaner or bill cost per bag."]
+        if labour_v is not None and labour_v < 0:
+            fields["labour_per_bag"] = ["Enter zero or more."]
+        if cleaner_v is not None and cleaner_v < 0:
+            fields["cleaner_per_bag"] = ["Enter zero or more."]
         if bill_v is not None and bill_v < 0:
             fields["bill_per_bag"] = ["Enter zero or more."]
         if fields:
@@ -1055,17 +1074,21 @@ def labour(request, ep, user, role, params, data):
             bill_per_bag=bill_v,
             effective_at=timezone.now(), created_by_id=user.pk,
             created_by_name=_name(user))
-        # Keep legacy configs in step for older readers (single
-        # cleaner rate written for both materials).
+        # Keep legacy configs in step for older readers, only for
+        # the rate actually changed (single cleaner rate written
+        # for both materials).
         try:
-            _m("pricing.LabourCostConfig").objects.create(
-                labour_cost_per_sack=labour_v, effective_from=date.today(),
-                created_by=user)
-            Cleaning = _m("pricing.CleaningCostConfig")
-            for mat in MATERIALS:
-                Cleaning.objects.create(
-                    material_type=mat, cleaning_cost_per_bag=cleaner_v,
+            if labour_v is not None:
+                _m("pricing.LabourCostConfig").objects.create(
+                    labour_cost_per_sack=labour_v,
                     effective_from=date.today(), created_by=user)
+            if cleaner_v is not None:
+                Cleaning = _m("pricing.CleaningCostConfig")
+                for mat in MATERIALS:
+                    Cleaning.objects.create(
+                        material_type=mat,
+                        cleaning_cost_per_bag=cleaner_v,
+                        effective_from=date.today(), created_by=user)
         except Exception:
             pass
         return ok(labour_payload(), 201)

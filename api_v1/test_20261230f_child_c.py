@@ -106,17 +106,20 @@ class WarehouseMoneyFirstTests(WarehouseSetup):
                         payment_type="partial", method="cash")
         self.assertEqual(r.status_code, 422, r.content)
         self.assertEqual(WarehousePayment.objects.count(), 0)
-        # Full must be the whole amount owed; partial cannot equal it.
+        # Full/Partial derived from money vs owed (2027-01-01):
+        # "full" label with half the money is stored Partial.
         r = self.result(amount_paid="85000", payment_type="full",
                         method="cash")
-        self.assertEqual(r.status_code, 422, r.content)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["data"]["payment_type"], "partial")
         r = self.result(amount_paid="170000", payment_type="partial",
                         method="cash")
         self.assertEqual(r.status_code, 422, r.content)
-        r = self.result(amount_paid="170000", payment_type="full",
+        r = self.result(amount_paid="85000", payment_type="partial",
                         method="transfer")
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(D(r.json()["data"]["packs_sold"]), D("20"))
+        self.assertEqual(r.json()["data"]["payment_type"], "full")
+        self.assertEqual(D(r.json()["data"]["packs_sold"]), D("10"))
         bm = self.account()["by_material"]["maize"]
         self.assertEqual(D(bm["remaining_unpaid_packs"]), D("0"))
         self.assertEqual(D(bm["outstanding"]), D("0"))

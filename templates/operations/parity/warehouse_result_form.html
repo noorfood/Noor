@@ -15,7 +15,7 @@
 <div class="field"><label for="amount_paid">Money paid (₦)</label><input id="amount_paid" name="amount_paid" type="number" min="0" step="any" inputmode="decimal" value="{{ posted.amount_paid|default:'' }}"></div>
 <div class="field"><label for="returned_packs">Packs returned <span class="optional">Optional</span></label><input id="returned_packs" name="returned_packs" type="number" min="0" step="1" value="{{ posted.returned_packs|default:'0' }}" inputmode="numeric"></div>
 <div class="field"><label for="payment_type">Payment</label>
-<select id="payment_type" name="payment_type" required><option value="">Select</option><option value="full"{% if posted.payment_type == 'full' %} selected{% endif %}>Full</option><option value="partial"{% if posted.payment_type == 'partial' %} selected{% endif %}>Partial</option></select></div>
+<select id="payment_type" name="payment_type"><option value="auto" selected>Auto — Full if the money pays all owed for the product, otherwise Partial</option></select></div>
 <div class="field"><label for="method">How they paid</label>
 <select id="method" name="method"><option value="">Select</option><option value="cash"{% if posted.method == 'cash' %} selected{% endif %}>Cash</option><option value="transfer"{% if posted.method == 'transfer' %} selected{% endif %}>Transfer</option></select></div>
 </div>

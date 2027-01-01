@@ -529,13 +529,17 @@ class WarehouseReturn(models.Model):
 
 
 class LabourRate(models.Model):
-    """One labour rate + one cleaner rate + one bill (electricity)
-    rate per raw bag, effective now (Sarah 2026-12-30d).
+    """Labour, cleaner and bill (electricity) rates per raw bag,
+    each set/edited independently (Sarah 2027-01-01): a history row
+    carries only the rate(s) the MD changed, the rest null, and
+    the rate in force is the latest non-null value per rate.
     History rows are the snapshot source for milling accrual and
-    Financial Performance. bill_per_bag is null until the MD sets
-    it: unknown, never an invented zero."""
-    labour_per_bag = models.DecimalField(max_digits=14, decimal_places=2)
-    cleaner_per_bag = models.DecimalField(max_digits=14, decimal_places=2)
+    Financial Performance. A rate is null until the MD sets it:
+    unknown, never an invented zero."""
+    labour_per_bag = models.DecimalField(max_digits=14, decimal_places=2,
+                                         null=True, blank=True)
+    cleaner_per_bag = models.DecimalField(max_digits=14, decimal_places=2,
+                                          null=True, blank=True)
     bill_per_bag = models.DecimalField(max_digits=14, decimal_places=2,
                                        null=True, blank=True)
     effective_at = models.DateTimeField(db_index=True)

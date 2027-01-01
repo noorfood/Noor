@@ -333,6 +333,12 @@ def officer_ids_for_role(role):
     """Staff ids whose effective role is `role` (small staff list;
     role_of is request-memoised). GM officer stock is never Sales
     Manager stock, however large the sales history is."""
+    from .request_cache import memo as _memo
+    return _memo(("officer_ids_for_role", role),
+                 lambda: _officer_ids_for_role_impl(role))
+
+
+def _officer_ids_for_role_impl(role):
     User = _model("accounts.User")
     from . import auth as _auth
     return [u.pk for u in User.objects.all()
@@ -513,9 +519,18 @@ def _location_totals_impl():
 
 # ------------------------------------------------------- GM money pools --
 def gm_money_pools(gm):
+    from .request_cache import memo as _memo
+    return _memo(("gm_money_pools", getattr(gm, "pk", None)),
+                 lambda: _gm_money_pools_impl(gm))
+
+
+def _gm_money_pools_impl(gm):
     """GM money split by source pool, each {total,pending,available}.
 
     direct_sales        = GM direct-sale money received, still held
+                          (plus any unattributed opening money in
+                          his hands, so the pool is what he can
+                          actually send / owes)
     sales_manager_money = SM money the GM has accepted, still held
     bran_money          = bran cash recorded by the GM, still held
     Sends to MD recorded with a source deduct from that pool only;
@@ -546,8 +561,13 @@ def gm_money_pools(gm):
     bran_transfer = dec(BrandSale.objects.filter(recorded_by_id=gm.pk)
                         .aggregate(n=Sum("amount_transfer"))["n"])
 
+    Opening = _model("api_v1.OpeningBalance")
+    opening_money = dec(Opening.objects.filter(
+        staff_id=gm.pk, balance_type="money").aggregate(
+        n=Sum("delta"))["n"]) if Opening is not None else Decimal("0")
     gross = {
-        "direct_sales": sum(direct_gross.values(), Decimal("0")),
+        "direct_sales": sum(direct_gross.values(), Decimal("0"))
+        + opening_money,
         "sales_manager_money": manager_received,
         "bran_money": bran_cash + bran_transfer,
     }
@@ -583,6 +603,7 @@ def gm_money_pools(gm):
             "available": num(total - pending[k]),
             "balance": num(total - pending[k]),
         }
+    pools["direct_sales"]["opening_money"] = num(opening_money)
     pools["direct_sales"]["by_material"] = {
         m: num(direct_gross[m]) for m in MATERIALS}
     pools["sales_manager_money"]["by_material"] = {

@@ -61,14 +61,22 @@ def num(value):
 
 
 def normalize_role(value, store_type=None):
-    value = str(value or "").strip().lower()
+    # Exact role names and codes alike (Sarah 2027-01-01):
+    # "Production Officer", "Finished Goods Store Officer",
+    # "General Manager (GM)", "production", "gm", ... all land
+    # on the same permanent role.
+    import re as _re
+    value = _re.sub(r"[\s\-()]+", "_",
+                    str(value or "").strip().lower()).strip("_")
     aliases = {
         "procurement": "raw_store", "procurement_officer": "raw_store",
         "raw": "raw_store", "production_officer": "production",
         "finished": "finished_store", "finished_goods": "finished_store",
         "finished_goods_store_officer": "finished_store",
+        "finished_store_officer": "finished_store",
         "manager": "gm", "general_manager": "gm",
-        "managing_director": "md",
+        "general_manager_gm": "gm",
+        "managing_director": "md", "managing_director_md": "md",
     }
     if value in ROLE_TITLES:
         return value
@@ -667,6 +675,10 @@ def create_request(data, actor):
         if holder and holder.pk == incoming.pk:
             return err(409, "already_holder",
                        "This staff member already holds the role.")
+        # Vacant role: direct assignment below, no count (Sarah
+        # 2027-01-01, even with no GM). Occupied role: this is a
+        # replacement, so the existing counted transfer flow
+        # (pending_count) stands, like swap/removal.
     elif action == "resolve_conflict":
         if incoming is None or incoming.pk not in [u.pk for u in conflicts]:
             return err(422, "validation_failed",

@@ -220,8 +220,23 @@ def _parse_web_role(value, store_type=''):
     'md' is never accepted here.
     """
     value = (value or '').strip()
-    if value == 'unassigned':
+    if value.lower().replace('-', '_').replace(' ', '_') in (
+            '', 'unassigned', 'none', 'no_role', 'select'):
         return ('unassigned', None, None)
+    if value.lower().replace(' ', '_') == 'store_officer' \
+            and store_type not in ('raw', 'finished'):
+        return None
+    # Exact role names and codes alike (Sarah 2027-01-01).
+    try:
+        from api_v1.role_management import normalize_role
+        code = normalize_role(value, store_type or None)
+    except Exception:
+        code = None
+    if code == 'md':
+        return None
+    for _code, _label, legacy, store in _WEB_ROLES:
+        if code == _code:
+            return (legacy, store, _code)
     for code, _label, legacy, store in _WEB_ROLES:
         if value == code:
             return (legacy, store, code)
@@ -254,10 +269,10 @@ def _vacant_role_options(current_staff=None):
     for code, label, legacy, store in _WEB_ROLES:
         if code == current_code or not _role_occupied(legacy, store):
             options.append((code, label))
-    if current_staff is not None and current_staff.role == 'unassigned':
+    # No role is always a choice when adding staff or editing
+    # unassigned staff (Sarah 2027-01-01), vacant roles or not.
+    if current_staff is None or current_code is None:
         options.append(('unassigned', 'No role (unassigned)'))
-    if not options:
-        options = [('unassigned', 'No role (unassigned) — all permanent roles have holders')]
     return options
 
 
@@ -291,9 +306,7 @@ def staff_register(request):
         elif password != confirm_password:
             error = "Passwords do not match."
         elif not parsed_role:
-            error = "Select a vacant permanent role."
-        elif role == 'unassigned' and _vacant_role_options()[0][0] != 'unassigned':
-            error = "Select a vacant permanent role."
+            error = "Select a vacant permanent role or No role."
         elif len(full_name)>200 or len(username)>150:
             error = "Name or username is too long."
         elif User.objects.filter(username=username).exists():
@@ -354,6 +367,18 @@ def staff_edit(request, pk):
         role, store_type = parsed_role[:2] if parsed_role else ('', '')
         notes = request.POST.get('notes', '').strip()
 
+        # MD assigns a vacant role to unassigned staff directly,
+        # no count-to-GM step (Sarah 2027-01-01). A holder moving
+        # or losing a role stays on the counted swap/removal path.
+        _new_code = parsed_role[2] if parsed_role else None
+        try:
+            from api_v1.role_management import holder_role as _held
+            _current_code = _held(staff)
+        except Exception:
+            _current_code = None
+        _direct_assign = bool(
+            _new_code and _new_code != 'md'
+            and _current_code is None)
         if not full_name or not role:
             error = "Full Name and Role are required."
         elif not parsed_role:
@@ -362,7 +387,10 @@ def staff_edit(request, pk):
             error = "Name is too long."
         elif staff.is_last_active_md and role != 'md':
             error = "This is the last active MD account. Create another MD first."
-        elif _role_changed(staff, role, store_type):
+        elif _direct_assign and _role_occupied(role, store_type):
+            error = "This permanent role already has a holder. Only vacant roles can be assigned directly."
+        elif _role_changed(staff, role, store_type) \
+                and not _direct_assign:
             error = "Use a counted role change to change this staff member's role."
         else:
             old_role = staff.role
@@ -372,6 +400,10 @@ def staff_edit(request, pk):
             staff.sales_user_type = None
             staff.notes = notes
             staff.save()
+            if _direct_assign:
+                from api_v1.role_management import _start_assignment
+                _start_assignment(_new_code, staff, user,
+                                  "Assigned directly by MD")
 
             log_msg = f'Updated staff profile for {staff.username}'
             if old_role != role:

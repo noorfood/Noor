@@ -1052,6 +1052,12 @@ def owed_to_company(month=None, as_of=None):
     give the outstanding position at that month/period end; no
     month is the live position.
     """
+    # A period ending today (report summary opens on today) is
+    # the live position, not a historical as-of reconstruction:
+    # the historical sums are unscoped and would resurrect the
+    # huge legacy figure on that one surface (2027-01-01).
+    if as_of is not None and as_of >= timezone.localdate():
+        as_of = None
     return _memo(("agg", "owed_to_company",
                   (month, as_of.isoformat() if as_of else None)),
                  lambda: _owed_to_company_impl(month, as_of))
@@ -1252,6 +1258,46 @@ def _owed_to_company_impl(month=None, as_of=None):
         - sent_by_source["sales_manager_money"] - legacy_manager
     gm_owing = direct_not_yet_sent + manager_not_yet_sent \
         + opening["gm"]
+    if not as_of:
+        # Live GM component = the current GM holder's own money
+        # pools, exactly the custody cards / Send-to-MD Available
+        # (Sarah 2027-01-01). The all-history sums above are
+        # unscoped (every recorder/actor/sender ever), so huge
+        # legacy records not in this GM's hands inflated owed to
+        # hundreds of millions while his cards showed 54,011.
+        # Gross sales and customer unpaid never enter the pools.
+        # With no GM holder the all-history position stands (the
+        # money is still the company's, held by nobody named).
+        try:
+            from .role_management import current_holder as _holder
+            _gm_holder, _gm_conflicts = _holder("gm")
+        except Exception:
+            _gm_holder = None
+        if _gm_holder is not None:
+            from .balances import gm_money_pools as _pools_fn
+            _pools = _pools_fn(_gm_holder)
+            direct_not_yet_sent = _dec(
+                _pools["direct_sales"]["available"])
+            manager_not_yet_sent = _dec(
+                _pools["sales_manager_money"]["available"])
+            # Opening money already sits in the direct pool.
+            gm_owing = direct_not_yet_sent + manager_not_yet_sent
+            pending_by_source = {
+                "direct_sales": _dec(
+                    _pools["direct_sales"]["pending"]),
+                "sales_manager_money": _dec(
+                    _pools["sales_manager_money"]["pending"]),
+                "": D0}
+            confirmed_by_source = {
+                "direct_sales": _dec(
+                    _pools["direct_sales"]["sent_to_md"]),
+                "sales_manager_money": _dec(
+                    _pools["sales_manager_money"]["sent_to_md"]),
+                "": D0}
+            gm_pending_to_md = sum(pending_by_source.values(), D0)
+            gm_confirmed_by_md = sum(
+                confirmed_by_source.values(), D0)
+            gm_sent_to_md = gm_pending_to_md + gm_confirmed_by_md
     total = sm_owing + warehouse_owing + gm_owing
     with_customers = sm_customer_owed + direct_unpaid
     basis_label = ("outstanding_at_month_end" if as_of and month
@@ -1629,9 +1675,6 @@ def _dashboard_figures_impl(role, user, month=None):
         else:
             figures["sm_liability"] = _sm_liability(user)
         _tot = figures.get("totals") or {}
-        if not _month and _tot.get("owes_company") is not None:
-            # SM debt definition: sold money not sent + unsold packs.
-            figures["sm_liability"]["amount"] = _tot.get("owes_company")
         figures["sm_figures"] = {
             "gross_sold": _tot.get("gross_sold_money"),
             "sold_still_held": _tot.get("sold_still_held"),

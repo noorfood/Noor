@@ -2758,38 +2758,29 @@ def _changes_20261230(request, ep, user, role, params, data):
                        {"warehouse_name": ["No goods given to this "
                                            "warehouse."]})
         outstanding = C.dec(account["outstanding"], _Dec("0"))
+        # Full/Partial derived from money vs amount owed, same as
+        # the material result (Sarah 2027-01-01); "auto"/blank or
+        # a mismatched label is accepted and corrected.
         ptype = str((data or {}).get("payment_type")
                     or (data or {}).get("type") or "").lower()
-        amount = C.dec((data or {}).get("amount"))
-        if ptype not in ("full", "partial"):
-            return err(422, "validation_failed",
-                       "Choose Full or Partial payment.",
-                       {"payment_type": ["Choose Full or Partial."]})
+        amount = C.dec((data or {}).get("amount")
+                       or (data or {}).get("amount_paid"))
         if outstanding <= 0:
             return err(422, "nothing_owed",
                        "This warehouse owes nothing.",
                        {"amount": ["Nothing is owed."]})
-        if ptype == "full":
-            if amount is not None and amount != outstanding:
-                return err(422, "validation_failed",
-                           "Full payment must equal the amount owed.",
-                           {"amount": [f"Amount owed is "
-                                       f"{C.money_s(outstanding)}."]})
+        if amount is None and ptype in ("full", "auto", ""):
             amount = outstanding
-        else:
-            if amount is None or amount <= 0:
-                return err(422, "validation_failed",
-                           "Enter the amount received.",
-                           {"amount": ["Enter an amount above zero."]})
-            if amount > outstanding:
-                return err(422, "validation_failed",
-                           "Never accept more than is owed.",
-                           {"amount": [f"Amount owed is "
-                                       f"{C.money_s(outstanding)}."]})
-            if amount == outstanding:
-                return err(422, "validation_failed",
-                           "This is full, not partial.",
-                           {"payment_type": ["This is full, not partial."]})
+        if amount is None or amount <= 0:
+            return err(422, "validation_failed",
+                       "Enter the amount received.",
+                       {"amount": ["Enter an amount above zero."]})
+        if amount > outstanding:
+            return err(422, "validation_failed",
+                       "Never accept more than is owed.",
+                       {"amount": [f"Amount owed is "
+                                   f"{C.money_s(outstanding)}."]})
+        ptype = "full" if amount == outstanding else "partial"
         pay_date = (data or {}).get("date") or date.today()
         if isinstance(pay_date, str):
             try:
@@ -2952,12 +2943,14 @@ def _changes_20261230(request, ep, user, role, params, data):
                 C.dec(cur["nylon_cost_per_piece"], _Dec("0")),
                 effective_from=eff, created_by=user)
         if labour_v is not None or cleaner_v is not None or bill_v is not None:
-            from .contract_b import current_bill_rate, current_labour_rate
-            cur_labour, cur_cleaner = current_labour_rate()
+            # Each cost independently (Sarah 2027-01-01): the row
+            # carries only the rate changed; the others keep their
+            # current value or stay not set -- never filled with
+            # the current value or an invented zero.
             apps.get_model("api_v1.LabourRate").objects.create(
-                labour_per_bag=labour_v if labour_v is not None else (cur_labour or _Dec("0")),
-                cleaner_per_bag=cleaner_v if cleaner_v is not None else (cur_cleaner or _Dec("0")),
-                bill_per_bag=bill_v if bill_v is not None else current_bill_rate(),
+                labour_per_bag=labour_v,
+                cleaner_per_bag=cleaner_v,
+                bill_per_bag=bill_v,
                 effective_at=timezone.now(), created_by_id=user.pk,
                 created_by_name=getattr(user, "full_name", "") or "")
             if labour_v is not None:
@@ -3004,6 +2997,48 @@ def handle(request, ep, user, role, params):
         _cb = handle_contract(request, ep, user, role, params, data)
         if _cb is not None:
             return _cb
+    if ep["resource"] == "prices" and method in ("POST", "PUT",
+                                                  "PATCH"):
+        # Set/edit one price independently (Sarah 2027-01-01):
+        # POST sets, PUT/PATCH edits -- each writes a new version
+        # row for that channel/material/size only, other prices
+        # untouched, old records keep their snapshot.
+        _normalise_price(data)
+        _fields = {}
+        if data.get("channel") not in ("sales_manager", "company",
+                                        "warehouse"):
+            _fields["channel"] = [
+                "Choose Sales Manager, Company or Warehouse."]
+        if data.get("material_type") not in ("maize", "wheat"):
+            _fields["material_type"] = ["Choose maize or wheat."]
+        from decimal import Decimal as _Dp, InvalidOperation as _Ip
+        try:
+            _price = _Dp(str(data.get("price_per_unit")))
+            if _price <= 0:
+                raise _Ip
+        except Exception:
+            _price = None
+            _fields["price_per_unit"] = ["Enter a price above zero."]
+        if _fields:
+            return err(422, "validation_failed", "Check the fields.",
+                       _fields)
+        _eff = data.get("effective_from") or date.today().isoformat()
+        try:
+            _eff = date.fromisoformat(str(_eff)[:10])
+        except ValueError:
+            _eff = date.today()
+        _obj = apps.get_model("pricing.PriceConfig").objects.create(
+            channel=data["channel"],
+            material_type=data["material_type"],
+            product_size=data.get("product_size") or "10kg",
+            price_per_unit=_price, effective_from=_eff,
+            created_by=user, notes=str(data.get("notes") or ""))
+        _config_changed(user, f"api:prices:{_obj.pk}",
+                        {"kind": "price", "channel": _obj.channel,
+                         "material": _obj.material_type})
+        _out = serialize(_obj, role, user=user)
+        _out["price_channel"] = _obj.channel
+        return ok(_out, 201 if method == "POST" else 200)
     if ep["resource"] in ("warehouse-prices",
                           "warehouse-payments", "financial-performance",
                           "monthly", "cost-rates"):
@@ -4164,8 +4199,11 @@ def create_staff(data, user, role):
                                   current_holder as _holder,
                                   sync_existing_assignments as _sync_roles,
                                   legacy_for as _legacy_for)
-    raw_role = str(data.get("role") or "").strip().lower()
-    if raw_role in ("", "unassigned", "none", "no_role"):
+    raw_role = str(data.get("role") or data.get("assigned_role")
+                   or data.get("role_code") or data.get("role_title")
+                   or "").strip().lower()
+    if raw_role.replace("-", "_").replace(" ", "_") in (
+            "", "unassigned", "none", "no_role", "select", "null"):
         _api_role = None
     else:
         # Canonical dropdown values; legacy store_officer without a
@@ -4232,6 +4270,74 @@ def staff_action(pid, action, data, role, actor=None):
     from django.utils import timezone as _tz
     u = A.user_model().objects.filter(pk=pid).first()
     if not u: return err(404, "not_found", "Staff member not found.")
+    if action == "{id}":
+        # Edit existing staff / MD assigns a role directly
+        # (Sarah 2027-01-01): exact names and codes, vacant only,
+        # never MD, no count-to-GM step. A holder moving roles or
+        # losing a role stays on the counted swap/removal path.
+        data = data or {}
+        if data.get("full_name"):
+            u.full_name = str(data["full_name"])[:200]
+            u.save(update_fields=["full_name"])
+        raw_role = data.get("role", data.get("assigned_role",
+                                             data.get("role_title")))
+        if raw_role is None:
+            return ok(A.public_user(u))
+        from .role_management import (normalize_role as _norm,
+                                      holder_role as _held,
+                                      current_holder as _holder,
+                                      sync_existing_assignments as _sync,
+                                      _start_assignment, _set_user_role)
+        squashed = str(raw_role).strip().lower().replace(
+            "-", "_").replace(" ", "_")
+        current = _held(u)
+        if squashed in ("", "unassigned", "none", "no_role",
+                        "select", "null"):
+            if current:
+                return err(409, "role_change_required",
+                           "Remove this role holder through a "
+                           "counted role change.")
+            return ok(A.public_user(u))
+        api_role = _norm(raw_role, data.get("store_type"))
+        if not api_role:
+            return err(422, "validation_failed", "Unknown role.",
+                       {"role": ["Unknown role."]})
+        if api_role == "md":
+            return err(422, "md_not_assignable",
+                       "MD cannot be assigned here.",
+                       {"role": ["MD is never in this list."]})
+        if current == api_role:
+            return ok(A.public_user(u))
+        if current:
+            return err(409, "staff_has_role",
+                       "This staff member already holds another "
+                       "role. Use change or swap.")
+        _sync(actor)
+        existing, conflicts = _holder(api_role)
+        if conflicts:
+            return err(409, "role_conflict",
+                       "This role has more than one holder. "
+                       "Resolve it in role management first.")
+        if existing is not None:
+            return err(409, "role_occupied",
+                       "This role already has a holder. Only "
+                       "vacant roles can be assigned directly.",
+                       {"role": ["Role occupied."]})
+        _start_assignment(api_role, u, actor,
+                          "Assigned directly by MD")
+        _set_user_role(u, api_role)
+        if u.status != "active":
+            u.status = "active"
+            u.save(update_fields=["status"])
+        _notify("staff_changed", actor=actor, sender=actor,
+                receiver=u, extra_users=(u,), extra_roles=("md",),
+                reference=f"api:staff:{u.pk}",
+                dedupe_suffix=f"role_assigned:{api_role}",
+                payload={"action": "role_assigned",
+                         "username": u.username, "role": api_role})
+        out = A.public_user(u)
+        out["assigned_role"] = api_role
+        return ok(out)
     if action == "reset-password":
         temp, _pw_err = _md_temporary_password(data, u.username)
         if _pw_err is not None:

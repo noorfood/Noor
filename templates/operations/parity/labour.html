@@ -6,12 +6,20 @@
 </div>
 {% if error %}<div class="form-errors" role="alert">{{ error }}</div>{% endif %}
 <section class="panel form-panel"><div class="form-heading"><h2>Labour rates</h2></div>
+<p class="panel-intro">Set or edit each cost on its own: labour, cleaner and bill (electricity), each per raw bag. Saving one never changes the others. There is no separate staff cost. New rates never change old records.</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="rates">
-<p class="panel-intro">One labour cost and one cleaner cost, both per raw bag, plus the bill (electricity) cost per bag. There is no separate staff cost. New rates never change old records.</p>
 <div class="form-grid">
 <div class="field"><label for="labour_per_bag">Labour cost per bag (₦)</label><input id="labour_per_bag" name="labour_per_bag" type="number" min="0" step="any" value="{{ data.labour_per_bag|default:'' }}">{% if not data.labour_per_bag %}<span class="field-hint">Not set yet</span>{% endif %}</div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Save labour cost</button></div></form>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="rates">
+<div class="form-grid">
 <div class="field"><label for="cleaner_per_bag">Cleaner cost per bag (₦)</label><input id="cleaner_per_bag" name="cleaner_per_bag" type="number" min="0" step="any" value="{{ data.cleaner_per_bag|default:'' }}">{% if not data.cleaner_per_bag %}<span class="field-hint">Not set yet</span>{% endif %}</div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Save cleaner cost</button></div></form>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="rates">
+<div class="form-grid">
 <div class="field"><label for="bill_per_bag">Bill cost per bag (₦)</label><input id="bill_per_bag" name="bill_per_bag" type="number" min="0" step="any" value="{{ data.bill_per_bag|default:'' }}">{% if not data.bill_per_bag %}<span class="field-hint">Not set yet — electricity the machine uses per bag</span>{% endif %}</div>
 </div>
-<div class="form-actions"><button class="button button-primary" type="submit">Save labour rates</button></div></form></section>
+<div class="form-actions"><button class="button button-primary" type="submit">Save bill cost</button></div></form></section>
 {% endblock %}

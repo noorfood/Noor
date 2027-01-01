@@ -92,7 +92,7 @@ def new_price(request):
                            'PriceConfig', price.pk)
                 
                 msg = (f"Price saved: {material_type.title()} 10 kg pack "
-                       f"({'sales manager' if channel == 'sales_manager' else 'company direct sale'}) "
+                       f"({'sales manager' if channel == 'sales_manager' else 'warehouse' if channel == 'warehouse' else 'company direct sale'}) "
                        f"→ ₦{price_per_unit:,.2f} per pack from {effective_from}. "
                        "Sales and collections already recorded keep the "
                        "price they were recorded at.")
@@ -109,6 +109,7 @@ def new_price(request):
         'channel_choices': [
             ('sales_manager', 'Sales Manager'),
             ('company', 'Company Direct'),
+            ('warehouse', 'Warehouse'),
         ],
         'material_choices': MATERIAL_CHOICES,
     })
@@ -392,12 +393,29 @@ def new_packaging_cost(request):
 
     if request.method == 'POST':
         try:
-            cost_per_sack = parse_decimal(request.POST.get('cost_per_sack'), 'Packaging cost per pack', default=0)
-            nylon_cost_per_piece = parse_decimal(request.POST.get('nylon_cost_per_piece'), 'Nylon cost per pack', default=0)
+            # Empty sack and nylon set/edited independently: a
+            # blank field keeps its current value, never zero.
+            _sack_raw = request.POST.get('cost_per_sack')
+            _nylon_raw = request.POST.get('nylon_cost_per_piece')
+            _current = PackagingCostConfig.get_active_config(
+                datetime.date.today())
+            cost_per_sack = parse_decimal(
+                _sack_raw, 'Packaging cost per pack',
+                default=_current.cost_per_sack if _current else 0) \
+                if _sack_raw not in (None, '') else (
+                    _current.cost_per_sack if _current else 0)
+            nylon_cost_per_piece = parse_decimal(
+                _nylon_raw, 'Nylon cost per pack',
+                default=_current.nylon_cost_per_piece
+                if _current else 0) \
+                if _nylon_raw not in (None, '') else (
+                    _current.nylon_cost_per_piece if _current else 0)
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
-            if not effective_from:
+            if _sack_raw in (None, '') and _nylon_raw in (None, ''):
+                error = 'Enter the empty sack cost or the nylon cost.'
+            elif not effective_from:
                 error = 'Effective date is required.'
             else:
                 cost = PackagingCostConfig.objects.create(
@@ -440,25 +458,37 @@ def new_cleaning_cost(request):
             effective_from = request.POST.get('effective_from')
             notes = request.POST.get('notes', '').strip()
 
-            if not material_type or not effective_from:
-                error = 'Material type and effective date are required.'
+            if not effective_from:
+                error = 'Effective date is required.'
             else:
-                cost = CleaningCostConfig.objects.create(
-                    material_type=material_type,
-                    cleaning_cost_per_bag=cleaning_cost_per_bag,
-                    effective_from=effective_from,
-                    created_by=user,
-                    notes=notes,
-                )
+                # One cleaner cost per bag, set independently of
+                # labour (Sarah 2027-01-01): written to the same
+                # rate history the app reads, legacy rows for both
+                # materials kept in step.
+                from django.utils import timezone as _tz
+                from api_v1.models import LabourRate
+                LabourRate.objects.create(
+                    cleaner_per_bag=cleaning_cost_per_bag,
+                    effective_at=_tz.now(), created_by_id=user.pk,
+                    created_by_name=user.full_name or '')
+                cost = None
+                for _mat in ('maize', 'wheat'):
+                    cost = CleaningCostConfig.objects.create(
+                        material_type=_mat,
+                        cleaning_cost_per_bag=cleaning_cost_per_bag,
+                        effective_from=effective_from,
+                        created_by=user,
+                        notes=notes,
+                    )
                 _config_changed(user,f'pricing:cleaning_cost:{cost.pk}',
-                                {'kind':'cleaning_cost','material':material_type})
+                                {'kind':'cleaning_cost'})
                 log_action(request, user, 'pricing', 'SET_CLEANING_COST',
-                           f'Set Cleaning Cost for {material_type}: ₦{cleaning_cost_per_bag}',
+                           f'Set cleaner cost per bag: ₦{cleaning_cost_per_bag}',
                            'CleaningCostConfig', cost.pk)
 
                 # New cost, new records only: existing issuances
                 # keep the cost snapshot they were recorded at.
-                messages.success(request, f'Cleaning fee updated for {material_type.title()} from {effective_from}.')
+                messages.success(request, f'Cleaner cost updated from {effective_from}. Labour cost unchanged.')
                 return redirect('pricing:packaging_costs')
         except Exception as e:
             error = f'Error: {str(e)}'
@@ -493,6 +523,14 @@ def new_labour_cost(request):
                     created_by=user,
                     notes=notes,
                 )
+                # Same rate history the app reads; labour alone,
+                # cleaner untouched (Sarah 2027-01-01).
+                from django.utils import timezone as _tz
+                from api_v1.models import LabourRate
+                LabourRate.objects.create(
+                    labour_per_bag=labour_cost_per_sack,
+                    effective_at=_tz.now(), created_by_id=user.pk,
+                    created_by_name=user.full_name or '')
                 
                 # New cost, new records only: existing milling
                 # records keep their recorded cost snapshot.

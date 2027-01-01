@@ -84,16 +84,20 @@ class WarehouseTests(Base):
             "warehouse_name": "Kano Warehouse",
             "payment_type": "partial", "amount": "50001"})
         self.assertEqual(r.status_code, 422)
-        # Full payment must equal owed; then nothing owed.
+        # Full/Partial is derived from money vs owed (2027-01-01):
+        # a "full" label with part money is stored Partial.
         r = self.post("md1", "/api/v1/warehouse-payments/", {
             "warehouse_name": "Kano Warehouse",
             "payment_type": "full", "amount": "49999"})
-        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["data"]["payment_type"], "partial")
+        self.assertEqual(D(r.json()["data"]["outstanding"]), D("1"))
         r = self.post("md1", "/api/v1/warehouse-payments/", {
             "warehouse_name": "Kano Warehouse",
-            "payment_type": "full"})
+            "payment_type": "auto"})
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertEqual(D(r.json()["data"]["amount"]), D("50000"))
+        self.assertEqual(r.json()["data"]["payment_type"], "full")
+        self.assertEqual(D(r.json()["data"]["amount"]), D("1"))
         self.assertEqual(D(r.json()["data"]["outstanding"]), D("0"))
         r = self.post("gm1", "/api/v1/warehouse-payments/", {
             "warehouse_name": "Kano Warehouse",
@@ -104,7 +108,7 @@ class WarehouseTests(Base):
             "warehouse_name": "Kano Warehouse",
             "payment_type": "full"})
         self.assertEqual(r.status_code, 403)
-        self.assertEqual(WarehousePayment.objects.count(), 2)
+        self.assertEqual(WarehousePayment.objects.count(), 3)
 
     def test_unpriced_delivery_owed_unknown_not_invented(self):
         # New deliveries are refused until MD sets warehouse price.

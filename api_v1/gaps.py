@@ -407,40 +407,83 @@ def staff_edit(user, role, data, pid):
     u = User.objects.filter(pk=pid).first() if str(pid).isdigit() else None
     if u is None:
         return err(404, "not_found", "Staff member not found.")
-    if data.get("role") and data["role"] not in ("md", "manager", "sales_manager",
-                                                 "production_officer", "store_officer"):
-        return err(422, "validation_failed", "Unknown role.", {"role": ["Unknown role."]})
     if data.get("store_type") not in (None, "", "raw", "finished"):
         return err(422, "validation_failed", "Unknown store type.", {"store_type": ["Choose raw store or finished store."]})
     if data.get("sales_user_type") not in (None, "", "promoter", "driver"):
         return err(422, "validation_failed", "Unknown sales user type.",
                    {"sales_user_type": ["Choose promoter or driver."]})
-    if getattr(u, "is_last_active_md", False) and data.get("role") and data["role"] != "md":
+    # Exact role names and codes (Sarah 2027-01-01). MD assigns a
+    # vacant role to unassigned staff directly, no count-to-GM;
+    # a holder moving/losing a role stays counted swap/removal.
+    from .role_management import (holder_role as _hr,
+                                  normalize_role as _nr,
+                                  current_holder as _holder,
+                                  sync_existing_assignments as _sync,
+                                  _start_assignment, _set_user_role)
+    _raw_role = data.get("role", data.get("assigned_role",
+                                          data.get("role_title")))
+    _squashed = str(_raw_role or "").strip().lower().replace(
+        "-", "_").replace(" ", "_")
+    _no_role = _squashed in ("", "unassigned", "none", "no_role",
+                             "select", "null")
+    _new_role = None if _no_role else _nr(
+        _raw_role, data.get("store_type"))
+    if _raw_role is not None and not _no_role and not _new_role:
+        return err(422, "validation_failed", "Unknown role.",
+                   {"role": ["Unknown role."]})
+    if getattr(u, "is_last_active_md", False) and _new_role != "md" \
+            and _raw_role is not None:
         return err(409, "last_md", "This is the last active MD account. Create another MD first.")
-    # Role/store changes go through counted role management, never a
-    # direct edit. Name/notes edits remain allowed.
-    from .role_management import holder_role as _hr, normalize_role as _nr
-    _new_role = _nr(data.get("role"), data.get("store_type")) if data.get("role") else None
-    if data.get("role") and _new_role != _hr(u):
-        return err(409, "role_change_required",
-                   "Use a counted role change to change this staff "
-                   "member's role.")
-    if "store_type" in data and (data.get("store_type") or None) != (u.store_type or None):
+    _current = _hr(u)
+    _direct_assign = False
+    if _raw_role is not None and _new_role != _current:
+        if _no_role or _current:
+            return err(409, "role_change_required",
+                       "Use a counted role change to change this "
+                       "staff member's role.")
+        if _new_role == "md":
+            return err(422, "md_not_assignable",
+                       "MD cannot be assigned here.",
+                       {"role": ["MD is never in this list."]})
+        _sync(user)
+        _existing, _conflicts = _holder(_new_role)
+        if _conflicts:
+            return err(409, "role_conflict",
+                       "This role has more than one holder. "
+                       "Resolve it in role management first.")
+        if _existing is not None:
+            return err(409, "role_occupied",
+                       "This role already has a holder. Only "
+                       "vacant roles can be assigned directly.",
+                       {"role": ["Role occupied."]})
+        _direct_assign = True
+    if "store_type" in data and not _direct_assign and \
+            (data.get("store_type") or None) != (u.store_type or None):
         return err(409, "role_change_required",
                    "Use a counted role change to change the store role.")
     if data.get("username") and data["username"] != u.username and \
             User.objects.filter(username=data["username"]).exists():
         return err(409, "username_taken", "Username already exists.")
-    for f in ("username", "full_name", "role", "store_type", "sales_user_type", "notes"):
+    for f in ("username", "full_name", "sales_user_type", "notes"):
         if f in data:
-            setattr(u, f, data[f] or None if f in ("store_type", "sales_user_type") else data[f])
+            setattr(u, f, data[f] or None
+                    if f == "sales_user_type" else data[f])
     u.save()
+    if _direct_assign:
+        _start_assignment(_new_role, u, user,
+                          "Assigned directly by MD")
+        _set_user_role(u, _new_role)
+        if u.status != "active":
+            u.status = "active"
+            u.save(update_fields=["status"])
     _notify("staff_changed", actor=user, sender=user, receiver=u, extra_users=(u,),
             extra_roles=("md",), reference=f"api:staff:{u.pk}",
             dedupe_suffix=f"edited:{timezone.now().isoformat()}",
             payload={"action": "edited", "username": u.username})
     return ok({**A.public_user(u), "store_type": u.store_type,
-               "sales_user_type": u.sales_user_type, "notes": u.notes})
+               "sales_user_type": u.sales_user_type, "notes": u.notes,
+               "assigned_role": _new_role if _direct_assign
+               else _current})
 
 
 def staff_delete(user, role, data, pid):

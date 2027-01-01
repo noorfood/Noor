@@ -121,18 +121,19 @@ def money_available(user, role, source=None):
         pools = gm_money_pools(user)
         pool = pools.get(source)
         available = dec(pool["available"]) if pool else Decimal("0")
-        # Unattributed opening money may be sent from any one source,
-        # but never spent twice across sources: pending/accepted
-        # sends from other sources that already consumed it reduce
-        # what this source may still send.
+        # Unattributed opening money sits in the direct pool (so
+        # cards/owed/send agree) but may be sent from any one
+        # source, never spent twice across sources: the cap is the
+        # pools' total Available, which counts it once.
         from .models import OpeningBalance
         opening = dec(OpeningBalance.objects.filter(
             staff_id=user.pk, balance_type="money").aggregate(
             n=Sum("delta"))["n"] or Decimal("0"))
         total_available = sum(
             (dec(p["available"]) for p in pools.values()),
-            Decimal("0")) + opening
-        return max(Decimal("0"), min(available + opening,
+            Decimal("0"))
+        extra = Decimal("0") if source == "direct_sales" else opening
+        return max(Decimal("0"), min(available + extra,
                                      total_available))
     from .custody import money_in_hand
     return money_in_hand(user, role) - money_pending(user.pk)

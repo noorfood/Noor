@@ -594,6 +594,12 @@ def _balance(key, label, material, unit, quantity, pack_size_kg=None,
 
 
 def money_in_hand(user, role):
+    from .request_cache import memo as _memo
+    return _memo(("money_in_hand", getattr(user, "pk", None), role),
+                 lambda: _money_in_hand_impl(user, role))
+
+
+def _money_in_hand_impl(user, role):
     """Expected company money physically with this person.
 
     Owner 2026-12-25: commission is retained by the seller at sale, so a
@@ -711,6 +717,13 @@ def direct_sales_money(material, user=None):
     """Direct-sale money actually received (cash + transfer +
     follow-up payments), per material. Unpaid balance is outstanding,
     never money in the GM's hands."""
+    from .request_cache import memo as _memo
+    return _memo(("direct_sales_money", material,
+                  getattr(user, "pk", None)),
+                 lambda: _direct_sales_money_impl(material, user))
+
+
+def _direct_sales_money_impl(material, user=None):
     Direct = _model("sales.DirectSalePayment")
     qs = Direct.objects.filter(
         material_type=material,
@@ -732,6 +745,12 @@ def direct_sales_money(material, user=None):
 
 def manager_sales_money(material):
     """Expected company money from SM sales (own + team), per material."""
+    from .request_cache import memo as _memo
+    return _memo(("manager_sales_money", material),
+                 lambda: _manager_sales_money_impl(material))
+
+
+def _manager_sales_money_impl(material):
     Sale = _model("commerce.ReportedSale")
     from .team_sales import team_expected_total
     return dec(_agg(Sale.objects.filter(material=material),
@@ -944,31 +963,92 @@ def _md_channel_money():
         "direct": {m: direct_gross_money(m) for m in MATERIALS},
         "manager": {m: manager_gross_money(m) for m in MATERIALS},
     }
-    base = {"direct": collected, "manager": expected}
-    channel_total = {k: sum(v.values(), Decimal("0"))
-                     for k, v in base.items()}
-    pool = sum(channel_total.values(), Decimal("0"))
-    legacy_accepted = accepted("")
-    legacy_pending = pending_sent("")
+    # One source (Sarah 2027-01-01, all figures): MD Direct is
+    # exactly the current GM's direct cards (Available + Pending);
+    # MD Manager is Sales Manager sold money not yet sent to the
+    # GM (owed source) plus the GM's manager cards. All-history
+    # collected/expected sums let huge legacy records recorded
+    # under other accounts inflate MD Money while the GM cards
+    # showed the small money actually in hand. Gross sold stays
+    # its own field. No GM holder: fall back to the history sums.
+    from .balances import gm_money_pools as _pools_fn
+    try:
+        from .role_management import current_holder as _holder
+        _gm, _conflicts = _holder("gm")
+    except Exception:
+        _gm = None
+    if _gm is not None:
+        _pools = _pools_fn(_gm)
+        # SM sold money not yet sent to the GM: the owed source's
+        # own formula (expected own+team + SM opening - GM-
+        # confirmed receipts), so it holds even with duplicate/
+        # vacant SM holders, where no single money_in_hand exists.
+        from .balances import legacy_sm_confirmed, \
+            officer_ids_for_role
+        _confirmed = dec(_agg(
+            Receipt.objects.filter(
+                handover__route="sales_to_gm").exclude(
+                corrections__status="approved"), "amount")) \
+            + dec(legacy_sm_confirmed())
+        _opening = dec(_agg(
+            _model("api_v1.OpeningBalance").objects.filter(
+                staff_id__in=officer_ids_for_role("sales_manager"),
+                balance_type="money"), "delta"))
+        _sm_sold_not_sent = sum(expected.values(), Decimal("0")) \
+            + _opening - _confirmed
+        _direct_collected = {
+            m: direct_sales_money(m, _gm) for m in MATERIALS}
+        net_total = {
+            "direct": dec(_pools["direct_sales"]["total"]),
+            "manager": dec(_sm_sold_not_sent)
+            + dec(_pools["sales_manager_money"]["total"]),
+        }
+        pending_total = {
+            "direct": dec(_pools["direct_sales"]["pending"]),
+            "manager": dec(_pools["sales_manager_money"]["pending"]),
+        }
+        received_total = {
+            "direct": dec(_pools["direct_sales"]["sent_to_md"]),
+            "manager": sum(expected.values(), Decimal("0"))
+            - net_total["manager"],
+        }
+        base = {"direct": _direct_collected, "manager": expected}
+    else:
+        base = {"direct": collected, "manager": expected}
+        channel_total = {k: sum(v.values(), Decimal("0"))
+                         for k, v in base.items()}
+        pool = sum(channel_total.values(), Decimal("0"))
+        legacy_accepted = accepted("")
+        legacy_pending = pending_sent("")
+        net_total, pending_total, received_total = {}, {}, {}
+        for channel, source in (("direct", "direct_sales"),
+                                ("manager", "sales_manager_money")):
+            share = (channel_total[channel] / pool
+                     if pool > 0 else Decimal("0"))
+            received_total[channel] = accepted(source) \
+                + legacy_accepted * share
+            pending_total[channel] = pending_sent(source) \
+                + legacy_pending * share
+            net_total[channel] = channel_total[channel] \
+                - received_total[channel]
     out = {}
-    for channel, source in (("direct", "direct_sales"),
-                            ("manager", "sales_manager_money")):
-        share = (channel_total[channel] / pool
-                 if pool > 0 else Decimal("0"))
-        received_md = accepted(source) + legacy_accepted * share
-        pending = pending_sent(source) + legacy_pending * share
+    for channel in ("direct", "manager"):
+        channel_base = sum(base[channel].values(), Decimal("0"))
         out[channel] = {}
         for mat in MATERIALS:
-            mat_share = (base[channel][mat] / channel_total[channel]
-                         if channel_total[channel] > 0
-                         else Decimal("0"))
-            net = base[channel][mat] - received_md * mat_share
+            if channel_base > 0:
+                mat_share = base[channel][mat] / channel_base
+            else:
+                # Pool balance with no material history (opening
+                # money): carry it on maize so cards sum to total.
+                mat_share = Decimal("1") if mat == "maize" \
+                    else Decimal("0")
             out[channel][mat] = {
                 "gross_sold": gross[channel][mat],
                 "collected_or_expected": base[channel][mat],
-                "received_by_md": received_md * mat_share,
-                "pending": pending * mat_share,
-                "net_held": net,
+                "received_by_md": received_total[channel] * mat_share,
+                "pending": pending_total[channel] * mat_share,
+                "net_held": net_total[channel] * mat_share,
             }
     return out
 
@@ -1044,8 +1124,10 @@ def gm_balances(gm):
     _direct_gross = {m: dec(direct_sales_money(m, gm)) for m in MATERIALS}
     _dg_pool = sum(_direct_gross.values())
     for mat in MATERIALS:
+        # No direct gross but a pool balance (opening money only):
+        # carry it on the maize card so cards sum to the pool.
         _share = (_direct_gross[mat] / _dg_pool) if _dg_pool > 0 \
-            else Decimal("0")
+            else (Decimal("1") if mat == "maize" else Decimal("0"))
         _pool = pools["direct_sales"]
         # Total = money still held (Available + Pending); gross sold
         # and sent-to-MD stay as their own fields, so the detail
@@ -2078,6 +2160,22 @@ def _custody_payload_impl(target, role_override=None, month=None):
             "gm_to_md_pending": money_str(
                 dec(_pools["direct_sales"]["pending"])
                 + dec(_pools["sales_manager_money"]["pending"])),
+            # GM home aggregate (Sarah 2027-01-01): direct +
+            # manager Available in hand only -- bran money, gross
+            # history and customer unpaid never enter it, so it
+            # equals the custody cards and the owed GM component.
+            "money_available": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])),
+            "cash_to_send": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])),
+            "money_pending": money_str(
+                dec(_pools["direct_sales"]["pending"])
+                + dec(_pools["sales_manager_money"]["pending"])),
+            "money_total": money_str(
+                dec(_pools["direct_sales"]["total"])
+                + dec(_pools["sales_manager_money"]["total"])),
             "money_sources": _pools,
             "send_to_md_sources": [
                 {"key": "direct_sales", "source": "direct_sales",
