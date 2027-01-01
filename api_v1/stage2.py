@@ -115,6 +115,8 @@ def bran_available(material):
 
 
 def money_available(user, role, source=None):
+    if source == "bran":
+        source = "bran_money"
     from .balances import money_pending
     if role == "gm" and source:
         from .balances import gm_money_pools
@@ -253,7 +255,10 @@ def check_create(ep, data, user, role):
         source = {"sales_manager": "sales_manager_money",
                   "manager_sales": "sales_manager_money",
                   "direct": "direct_sales",
-                  "direct_sale": "direct_sales"}.get(source, source)
+                  "direct_sale": "direct_sales",
+                  # App dropdown value "Bran" / source "bran"
+                  # lands on the bran_money pool.
+                  "bran": "bran_money"}.get(source, source)
         if role == "gm":
             # GM Send to MD: choose the pool; capped at that pool.
             if source not in ("direct_sales", "sales_manager_money",
@@ -262,19 +267,24 @@ def check_create(ep, data, user, role):
                 pools = gm_money_pools(user)
                 raise E.ApiError(
                     422, "validation_failed",
-                    "Choose whether this money is from direct sales or "
-                    "sales manager money.",
-                    {"source": ["Choose direct_sales or "
-                                "sales_manager_money."],
+                    "Choose whether this money is from direct sales, "
+                    "sales manager money or bran.",
+                    {"source": ["Choose direct_sales, "
+                                "sales_manager_money or bran_money."],
                      "direct_sales_balance": [
                          str(pools["direct_sales"]["available"])],
                      "sales_manager_money_balance": [
-                         str(pools["sales_manager_money"]["available"])]})
+                         str(pools["sales_manager_money"]["available"])],
+                     "bran_money_balance": [
+                         str(pools["bran_money"]["available"])],
+                     "bran_balance": [
+                         str(pools["bran_money"]["available"])]})
             data["source"] = source
             check_held(money_available(user, role, source),
                        _qty(data, "amount"),
-                       "direct sales money" if source == "direct_sales"
-                       else "sales manager money")
+                       {"direct_sales": "direct sales money",
+                        "sales_manager_money": "sales manager money",
+                        "bran_money": "bran money"}[source])
         else:
             if role == "sales_manager":
                 data["source"] = "sales_manager_money"

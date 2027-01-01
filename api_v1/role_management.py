@@ -159,6 +159,22 @@ def _current_holder_impl(role):
     return None, []
 
 
+def effective_holder(role):
+    """(user, is_cover, conflicts): permanent holder, else the
+    temporary cover acting in the role (incl. a vacant role with
+    no holder at all -- Sarah 2027-01-01). Balances/duties for the
+    role belong to this person while cover is active."""
+    holder, conflicts = current_holder(role)
+    if holder is not None or conflicts:
+        return holder, False, conflicts
+    cover = current_assignment(role, cover=True)
+    if cover is not None:
+        user = user_by_id(cover.user_id)
+        if user is not None and A.user_status(user) == "active":
+            return user, True, []
+    return None, False, []
+
+
 def holder_role(user):
     from .request_cache import memo as _memo
     return _memo(("holder_role", getattr(user,"pk",None)), lambda: _holder_role_impl(user))
@@ -536,6 +552,9 @@ def assignment_out(row):
         "changed_by_id": row.changed_by_id,
         "changed_by_name": row.changed_by_name,
         "request_id": row.request_id, "reason": row.reason,
+        "vacant_role": bool(row.is_cover and not row.covers_user_id),
+        "role_vacant": bool(row.is_cover and not row.covers_user_id),
+        "holder_vacant": bool(row.is_cover and not row.covers_user_id),
         "status": "active" if row.is_current else "ended",
         "status_label": "Active" if row.is_current else "Ended",
         "viewer_status": "active" if row.is_current else "ended",
@@ -616,6 +635,12 @@ def roles_payload():
             "conflict": bool(conflicts),
             "conflict_holders": [person(u) for u in conflicts],
             "vacant": holder is None and not conflicts,
+            "vacant_covered": bool(holder is None and cover_row),
+            "cover_vacant_role": bool(holder is None and cover_row),
+            # Cover may be assigned for any role except MD,
+            # vacant or held (Sarah 2027-01-01).
+            "coverable": code != "md" and not conflicts,
+            "can_assign_cover": code != "md" and not conflicts,
             "assignable_on_add_staff": bool(
                 holder is None and not conflicts and code != "md"),
         })
@@ -1165,6 +1190,9 @@ def cover_context(user):
         "covers_user_name": getattr(holder, "full_name", "") if holder else "",
         "covering_staff_id": user.pk,
         "covering_staff_name": getattr(user, "full_name", "") or "",
+        "vacant_role": row.covers_user_id is None,
+        "role_vacant": row.covers_user_id is None,
+        "holder_vacant": row.covers_user_id is None,
         "own_role": own,
         "own_role_title": ROLE_TITLES.get(own) if own else None,
         "started_at": row.started_at.isoformat() if row.started_at else None,
@@ -1234,10 +1262,12 @@ def start_cover(data, actor):
     if conflicts:
         return err(409, "role_conflict",
                    "Resolve duplicate holders before assigning cover.")
-    if holder is None:
-        return err(409, "role_vacant",
-                   "This role has no holder to cover. Assign it instead.")
-    if cover_user.pk == holder.pk:
+    # Sarah 2027-01-01: cover may be assigned for ANY role
+    # (except MD), including a vacant role with no holder. The
+    # cover then does that role's duties and holds its balances
+    # under their own name until cover ends.
+    vacant = holder is None
+    if holder is not None and cover_user.pk == holder.pk:
         return err(409, "already_holder",
                    "The holder cannot cover their own role.")
     if holder_role(cover_user) == "md":
@@ -1255,7 +1285,10 @@ def start_cover(data, actor):
     if current_assignment(role, cover=True):
         return err(409, "cover_active",
                    "This role already has a temporary cover.")
-    lines = expected_balances(holder, role)
+    # Vacant: no holder balances to move; snapshot the cover
+    # person's own lines in this role's context so ending cover
+    # can tell their own balance from the covered role's.
+    lines = expected_balances(holder or cover_user, role)
     # Snapshot cover person's own balances for the same personal lines
     # and pending work addressed to the holder, so ending cover can
     # return only the covered role's balances/work.
@@ -1269,13 +1302,14 @@ def start_cover(data, actor):
             dec(line.get("pack_size_kg"), Decimal("10")),
             role=holder_role(cover_user) or role))
     snapshot = {"own_role": holder_role(cover_user),
-                "own_balances": own_lines,
-                "pending_ids": _pending_ids(holder.pk)}
+                "own_balances": own_lines, "vacant_role": vacant,
+                "pending_ids": _pending_ids(holder.pk) if holder else {}}
     with transaction.atomic():
         assignment = _start_assignment(
             role, cover_user, actor,
             str(data.get("reason") or "Temporary cover")[:2000],
-            cover=True, covers_user_id=holder.pk)
+            cover=True,
+            covers_user_id=holder.pk if holder else None)
         assignment.cover_snapshot = snapshot
         assignment.cover_until = cover_until
         assignment.save(update_fields=["cover_snapshot", "cover_until",
@@ -1284,35 +1318,43 @@ def start_cover(data, actor):
         # location stock stays. Records are made under cover's name.
         # Covered amount is ADDED to cover person's own balance for the
         # same line, never overwriting their permanent-role balance.
-        for line in lines:
-            if line["balance_type"] in SHARED_TYPES:
-                continue
-            counted = dec(line["expected_quantity"], Decimal("0"))
-            own = dec(own_lines.get(_balance_key(line)), Decimal("0"))
-            line = dict(line, counted_quantity=counted)
-            _set_balance(holder, line, Decimal("0"), actor,
-                         f"Temporary cover {assignment.pk}")
-            _set_balance(cover_user, line, own + counted, actor,
-                         f"Temporary cover {assignment.pk}")
-        transfer_pending_work(holder.pk, cover_user.pk)
-        revoke_access(holder.pk)
+        if holder is not None:
+            for line in lines:
+                if line["balance_type"] in SHARED_TYPES:
+                    continue
+                counted = dec(line["expected_quantity"], Decimal("0"))
+                own = dec(own_lines.get(_balance_key(line)),
+                          Decimal("0"))
+                line = dict(line, counted_quantity=counted)
+                _set_balance(holder, line, Decimal("0"), actor,
+                             f"Temporary cover {assignment.pk}")
+                _set_balance(cover_user, line, own + counted, actor,
+                             f"Temporary cover {assignment.pk}")
+            transfer_pending_work(holder.pk, cover_user.pk)
+            revoke_access(holder.pk)
         revoke_access(cover_user.pk)
     _audit(actor, "role_cover_started",
-           f"{cover_user.full_name} covers {role} for "
-           f"{holder.full_name}", assignment.pk)
-    for _target, _title, _body in (
-            (cover_user, "You are covering a role",
-             f"You are covering {ROLE_TITLES.get(role, role)} for "
-             f"{holder.full_name}. Open that dashboard to do the duties."),
+           f"{cover_user.full_name} covers {role}"
+           + (f" for {holder.full_name}" if holder
+              else " (vacant role)"), assignment.pk)
+    _targets = [(cover_user, "You are covering a role",
+                 f"You are covering {ROLE_TITLES.get(role, role)}"
+                 + (f" for {holder.full_name}" if holder else "")
+                 + ". Open that dashboard to do the duties.")]
+    if holder is not None:
+        _targets.append(
             (holder, "Cover assigned for your role",
              f"{cover_user.full_name} is covering your role. "
-             "Your access to it is paused until cover ends.")):
+             "Your access to it is paused until cover ends."))
+    for _target, _title, _body in _targets:
         _notify(_target, actor, _title, _body,
                 f"api:roles-cover:{assignment.pk}")
     out = assignment_out(assignment)
     out["roles"] = effective_roles(cover_user)
     out["permanent_role"] = holder_role(cover_user)
     out["cover_role"] = role
+    out["vacant_role"] = vacant
+    out["role_vacant"] = vacant
     out["cover"] = cover_context(cover_user)
     out["cover_context"] = out["cover"]
     return ok(out, 201)
@@ -1326,24 +1368,35 @@ def end_cover(assignment_id, actor, expired=False):
         return err(404, "not_found", "Active cover not found.")
     cover_user = user_by_id(row.user_id)
     holder = user_by_id(row.covers_user_id)
+    if holder is None and cover_user is not None:
+        # Vacant-role cover: if a permanent holder has since been
+        # assigned, the covered remainder returns to them; if the
+        # role is still vacant there is nobody to return it to, so
+        # balances/pending stay with the cover person who
+        # physically holds them (never zeroed into nowhere).
+        _now_holder, _conf = current_holder(row.role)
+        if _now_holder is not None and _now_holder.pk != cover_user.pk:
+            holder = _now_holder
     lines = expected_balances(cover_user, row.role) if cover_user else []
     snapshot = row.cover_snapshot or {}
     own_balances = snapshot.get("own_balances") or {}
     with transaction.atomic():
-        for line in lines:
-            if line["balance_type"] in SHARED_TYPES:
-                continue
-            current = dec(line["expected_quantity"], Decimal("0"))
-            own = dec(own_balances.get(_balance_key(line)), Decimal("0"))
-            # Covered remainder = current above cover person's own
-            # pre-cover balance; their own balance stays with them.
-            # Total is preserved if merged balance was spent down.
-            keep = min(current, own)
-            give_back = max(current - own, Decimal("0"))
-            line = dict(line, counted_quantity=give_back)
-            _set_balance(cover_user, line, keep, actor,
-                         f"Temporary cover {row.pk} ended")
-            if holder is not None:
+        if holder is not None:
+            for line in lines:
+                if line["balance_type"] in SHARED_TYPES:
+                    continue
+                current = dec(line["expected_quantity"], Decimal("0"))
+                own = dec(own_balances.get(_balance_key(line)),
+                          Decimal("0"))
+                # Covered remainder = current above cover person's
+                # own pre-cover balance; their own balance stays
+                # with them. Total is preserved if merged balance
+                # was spent down.
+                keep = min(current, own)
+                give_back = max(current - own, Decimal("0"))
+                line = dict(line, counted_quantity=give_back)
+                _set_balance(cover_user, line, keep, actor,
+                             f"Temporary cover {row.pk} ended")
                 _set_balance(holder, line, give_back, actor,
                              f"Temporary cover {row.pk} ended")
         if holder is not None and cover_user is not None:
@@ -1375,8 +1428,27 @@ def end_cover(assignment_id, actor, expired=False):
                             status__in=statuses,
                             created_at__gte=row.started_at).update(
                             recipient_id=holder.pk)
-            else:
+            elif not snapshot.get("vacant_role"):
                 transfer_pending_work(cover_user.pk, holder.pk)
+            else:
+                # Vacant cover, holder assigned later: move only
+                # pending work created during cover for this role.
+                own_role = snapshot.get("own_role")
+                role_by_model = {
+                    "bag_stock.ProductionTransfer": {"production"},
+                    "bag_stock.FinishedHandover": {"finished_store"},
+                    "bag_stock.SalesGoodsHandover":
+                        {"sales_manager", "gm", "md"},
+                    "commerce.MoneyHandover": {"gm", "md"},
+                }
+                for label, statuses in PENDING_MODELS:
+                    possible = role_by_model.get(label, set())
+                    if row.role in possible and own_role not in possible:
+                        apps.get_model(label).objects.filter(
+                            recipient_id=cover_user.pk,
+                            status__in=statuses,
+                            created_at__gte=row.started_at).update(
+                            recipient_id=holder.pk)
         row.is_current = False
         row.ended_at = timezone.now()
         row.save(update_fields=["is_current", "ended_at", "updated_at"])
@@ -1404,6 +1476,8 @@ def end_cover(assignment_id, actor, expired=False):
     out["cover"] = None
     out["cover_context"] = None
     out["expired"] = expired
+    out["vacant_role"] = row.covers_user_id is None
+    out["role_vacant"] = row.covers_user_id is None
     return ok(out)
 
 

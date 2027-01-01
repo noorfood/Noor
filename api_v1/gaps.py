@@ -334,10 +334,20 @@ def money_confirm(user, role, data, pid):
     if obj.status in ("returned", "returned_confirmed"):
         return err(409, "invalid_transition", "This money was returned.",
                    {"current_status": [obj.status]})
+    if obj.status == "partial":
+        # Part-confirmed send is decided: the remainder already
+        # returned to the sender's Available to send again.
+        return err(409, "invalid_transition",
+                   "This money was part-confirmed. The remainder is "
+                   "back in the sender's available balance.",
+                   {"current_status": [obj.status]})
     # Stage 4: confirm is the receiver accepting -- it records the
     # receipt itself (amount given, else the full remaining amount),
-    # so the app need not call receipts/ first. Partial confirm
-    # records a part receipt and stays pending for the rest.
+    # so the app need not call receipts/ first. An explicit
+    # Partial confirm (entry_type="partial") decides the send:
+    # confirmed part is gone, remainder returns to the sender's
+    # Available (Sarah 2027-01-01, bran send). A part receipt with
+    # no entry type stays pending for the rest.
     _remaining = _dec(obj.amount) - received
     _amt_raw = data.get("amount", data.get("received_amount",
                         data.get("amount_received")))
@@ -355,6 +365,8 @@ def money_confirm(user, role, data, pid):
                    "Shortage closure is for goods, not money.",
                    {"shortage_confirmed": [
                        "Money cannot be closed with shortage."]})
+    from .handover_ops import entry_type_of as _entry_of
+    _entry = _entry_of(data)
     try:
         validate_entry(_remaining, _amt, data, goods=False, field="amount")
     except _E.ApiError as e:
@@ -365,9 +377,24 @@ def money_confirm(user, role, data, pid):
                            note=str(data.get("note") or "")[:500])
     received = money_received_total(obj.pk)
     if received < _dec(obj.amount):
+        _remainder = _dec(obj.amount) - received
+        if _entry == "partial":
+            obj.status = "partial"
+            obj.decided_by_id = user.pk
+            obj.decided_at = timezone.now()
+            obj.reason = str(data.get("note") or "")[:500]
+            flag = obj.evaluate_confirmation(received)
+            obj.save(update_fields=["status", "reason", "decided_by",
+                                    "decided_at", "variance_amount",
+                                    "confirmation_flag"])
+            return ok({**serialize(obj, role, user=user),
+                       "received_total": format(received.quantize(Decimal("0.01")), "f"),
+                       "remaining_amount": format(_remainder.quantize(Decimal("0.01")), "f"),
+                       "returned_to_available": format(_remainder.quantize(Decimal("0.01")), "f"),
+                       "confirmation_flag": obj.confirmation_flag})
         return ok({**serialize(obj, role, user=user),
                    "received_total": format(received.quantize(Decimal("0.01")), "f"),
-                   "remaining_amount": format((_dec(obj.amount)-received).quantize(Decimal("0.01")), "f"),
+                   "remaining_amount": format(_remainder.quantize(Decimal("0.01")), "f"),
                    "confirmation_flag": obj.confirmation_flag})
     obj.status = "confirmed"; obj.decided_by_id = user.pk; obj.decided_at = timezone.now()
     flag = obj.evaluate_confirmation(received)

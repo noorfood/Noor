@@ -1486,7 +1486,8 @@ def aggregate(request, ep, user, role, params):
                            "with_sales_managers", "with_warehouses",
                            "warehouse_outstanding",
                            "with_general_manager",
-                           "gm_not_yet_sent_to_md", "gm_to_md_pending",
+                           "gm_not_yet_sent_to_md", "bran_not_yet_sent_to_md",
+                           "gm_to_md_pending",
                            "customer_owed_total", "raw_clean_maize",
                            "raw_clean_wheat", "raw_clean_available",
                            "raw_clean_pending", "finished_maize",
@@ -1513,7 +1514,8 @@ def aggregate(request, ep, user, role, params):
                            "with_sales_managers", "with_warehouses",
                            "warehouse_outstanding",
                            "with_general_manager",
-                           "gm_not_yet_sent_to_md", "gm_to_md_pending",
+                           "gm_not_yet_sent_to_md", "bran_not_yet_sent_to_md",
+                           "gm_to_md_pending",
                            "with_customers", "owed_total",
                            "owed_to_company_total",
                            "customer_owed_total"):
@@ -1867,6 +1869,26 @@ def dispatch(request, ep, **params):
         _acting = (request.GET.get("acting_role")
                    or request.GET.get("cover_role")
                    or request.headers.get("X-Acting-Role", ""))
+        if not _acting and method != "GET":
+            # Duties from the covered dashboard may carry the
+            # acting role in the body instead of the header.
+            try:
+                _peek = json.loads(request.body or b"{}")
+            except Exception:
+                _peek = {}
+            if isinstance(_peek, dict):
+                _acting = (_peek.get("acting_role")
+                           or _peek.get("cover_role")
+                           or _peek.get("covered_role") or "")
+                # A GM-source money send (direct / manager / bran
+                # to MD) can only be the GM: a holder covering a
+                # vacant GM sends as GM, not as their own role.
+                if (not _acting and "gm" in _roles
+                        and ep["resource"] == "money-handovers"
+                        and str(_peek.get("source") or "").lower()
+                        in ("direct_sales", "sales_manager_money",
+                            "bran_money", "bran", "direct")):
+                    _acting = "gm"
         if _acting and _acting in _roles:
             role = _acting
         if ep["roles"] and role not in ep["roles"]:
@@ -2045,7 +2067,9 @@ def dispatch(request, ep, **params):
                     _Attr.objects.create(
                         actor_id=user.pk,
                         actor_name=getattr(user, "full_name", "") or "",
-                        target_id=_cover["for_user_id"],
+                        # Vacant role: no holder (0), recorder +
+                        # covered role still named.
+                        target_id=_cover["for_user_id"] or 0,
                         target_name=_cover["for_user_name"],
                         acted_role=_cover["covering_role"],
                         action=f"cover:{method} {request.path}",
@@ -2078,6 +2102,8 @@ def dispatch(request, ep, **params):
                             _data.setdefault("cover_context", _cover)
                             if method != "GET":
                                 _data["covering_staff_name"] = _cover["covering_staff_name"]
+                                _data["recorded_by_name"] = _cover["covering_staff_name"]
+                                _data["acted_role"] = _cover["covering_role"]
                                 _data["covered_role"] = _cover["covering_role"]
                                 _data["covered_role_title"] = _cover["covering_role_title"]
                                 _data["on_behalf_of"] = _cover["for_user_name"]

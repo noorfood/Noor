@@ -10,7 +10,8 @@ from functools import wraps
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
 
-from accounts.mixins import forbidden_response, get_current_user
+from accounts.mixins import (cover_legacy, effective_legacy_roles,
+                             forbidden_response, get_current_user)
 from accounts.models import User
 from api_v1 import custody
 from api_v1.auth import role_of
@@ -28,10 +29,14 @@ def web_user(*roles, store_types=None):
             user = get_current_user(request)
             if not user:
                 return forbidden_response(request)
-            if roles and user.role not in roles:
+            if roles and not (effective_legacy_roles(user)
+                              & set(roles)):
                 return forbidden_response(request)
+            _cover_role, _cover_store = cover_legacy(user)
             if (store_types and user.role == 'store_officer'
-                    and user.store_type not in store_types):
+                    and user.store_type not in store_types
+                    and not (_cover_role == 'store_officer'
+                             and _cover_store in store_types)):
                 return forbidden_response(request)
             request.ops_user = user
             return fn(request, *args, **kwargs)
@@ -86,6 +91,9 @@ def balance_history(request):
 def bran_home(request):
     user = request.ops_user
     role = role_of(user)
+    if 'manager' in effective_legacy_roles(user) \
+            and user.role != 'manager':
+        role = 'gm'  # covering GM confirms bran
     if request.method == 'POST':
         action = request.POST.get('action')
         if action == 'record' and user.role == 'store_officer':
@@ -121,7 +129,7 @@ def bran_home(request):
             except _E.ApiError as e:
                 messages.error(request, e.message)
             return redirect('operations:bran_home')
-        if action == 'confirm' and user.role == 'manager':
+        if action == 'confirm' and 'manager' in effective_legacy_roles(user):
             pk = request.POST.get('collection_id')
             resp = custody.bran_collections(
                 request, {'path': '/api/v1/bran/collections/{id}/confirm/',

@@ -128,20 +128,37 @@ def record_customer_payment(*,sale_id,actor,key,date,amount,method,note=''):
     return payment
 
 @transaction.atomic
-def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference='',note=''):
+def _is_gm_actor(actor):
+    if actor.role=='manager':return True
+    try:
+        from api_v1.role_management import cover_context
+        ctx=cover_context(actor)
+        return bool(ctx and ctx.get('covering_role')=='gm')
+    except Exception:
+        return False
+
+def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference='',note='',source=''):
     from .models import MoneyHandover, MoneyHandoverEvent
     actor=User.objects.get(pk=actor.pk)
-    if actor.status!='active' or actor.role not in ('sales_manager','manager'):raise ValidationError('Only an active sales manager or general manager can report this.')
+    if actor.status!='active' or not (actor.role=='sales_manager' or _is_gm_actor(actor)):raise ValidationError('Only an active sales manager or general manager can report this.')
     recipient=User.objects.filter(pk=recipient_id,status='active').first()
-    required_role='manager' if actor.role=='sales_manager' else 'md'
-    if not recipient or recipient.role!=required_role or recipient.pk==actor.pk:raise ValidationError('Select an active authorized recipient.')
+    required_role='manager' if actor.role=='sales_manager' and not _is_gm_actor(actor) else 'md'
+    if not recipient or recipient.pk==actor.pk or not (recipient.role==required_role or (required_role=='manager' and _is_gm_actor(recipient))):raise ValidationError('Select an active authorized recipient.')
     valid_date(date)
     if method not in ('cash','transfer'):raise ValidationError('Select a payment method.')
     if not isinstance(reference,str) or len(reference.strip())>150 or not isinstance(note,str) or len(note.strip())>500:raise ValidationError('Enter a valid reference and note.')
     amount=money(amount,MAX_TOTAL)
-    held=money_available_to_send(actor)
+    if source=='bran':source='bran_money'
+    if _is_gm_actor(actor) and source:
+        if source not in ('direct_sales','sales_manager_money','bran_money'):raise ValidationError('Choose Direct sales, Sales Manager money or Bran.')
+        from api_v1.balances import gm_money_pools
+        held=Decimal(str(gm_money_pools(actor)[source]['available']))
+    elif actor.role=='sales_manager':
+        source='sales_manager_money';held=money_available_to_send(actor)
+    else:
+        source='';held=money_available_to_send(actor)
     if amount>held:raise ValidationError(f'You cannot send more company money than you hold. You hold {max(held,Decimal("0"))} that is not already waiting to be confirmed.')
-    handover=MoneyHandover.objects.create(request_key=key,date=date,sender=actor,recipient=recipient,route='sales_to_gm' if actor.role=='sales_manager' else 'gm_to_md',method=method,amount=amount,reference=reference.strip(),note=note.strip())
+    handover=MoneyHandover.objects.create(request_key=key,date=date,sender=actor,recipient=recipient,route='sales_to_gm' if actor.role=='sales_manager' and not _is_gm_actor(actor) else 'gm_to_md',source=source,method=method,amount=amount,reference=reference.strip(),note=note.strip())
     MoneyHandoverEvent.objects.create(handover=handover,kind='sent',actor=actor)
     _notify('money_waiting',actor=actor,sender=actor,receiver=recipient,
             reference=f'commerce:money_handover:{handover.pk}',dedupe_suffix='waiting',
@@ -157,7 +174,7 @@ def report_money_handover(*,actor,recipient_id,key,date,method,amount,reference=
 def _money_recipient(handover, actor):
     actor=User.objects.get(pk=actor.pk)
     expected='manager' if handover.route=='sales_to_gm' else 'md' if handover.route=='gm_to_md' else None
-    if actor.status!='active' or actor.pk!=handover.recipient_id or actor.role!=expected:
+    if actor.status!='active' or actor.pk!=handover.recipient_id or not (actor.role==expected or (expected=='manager' and _is_gm_actor(actor))):
         raise ValidationError('Only the assigned authorized recipient can review this handover.')
     return actor
 
@@ -166,7 +183,7 @@ def _received_total(handover):
     return handover.receipts.exclude(corrections__status='approved').aggregate(total=Sum('amount'))['total'] or Decimal('0')
 
 @transaction.atomic
-def record_money_receipt(*,handover_id,actor,key,amount,note=''):
+def record_money_receipt(*,handover_id,actor,key,amount,note='',entry_type=''):
     from .models import MoneyHandover, MoneyHandoverEvent, MoneyHandoverReceipt
     h=MoneyHandover.objects.select_for_update().get(pk=handover_id)
     actor=_money_recipient(h,actor)
@@ -186,8 +203,17 @@ def record_money_receipt(*,handover_id,actor,key,amount,note=''):
                                         kind='review').latest(
                                         'created_at').created_at).exists()):
         raise ValidationError('Enter a note resolving the review before completing this handover.')
+    if entry_type=='partial' and amount==remaining:raise ValidationError('This is full, not partial.')
+    if entry_type=='full' and amount<remaining:raise ValidationError('This is partial, not full.')
     receipt=MoneyHandoverReceipt.objects.create(handover=h,request_key=key,actor=actor,amount=amount,note=note.strip())
-    if amount==remaining:
+    if entry_type=='partial' and amount<remaining:
+        # Part-confirm decides the send: remainder returns to
+        # the sender's Available (bran/direct/manager alike).
+        h.status='partial';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor
+        flag=h.evaluate_confirmation(_received_total(h))
+        h.save(update_fields=['status','reason','decided_at','decided_by','variance_amount','confirmation_flag'])
+        MoneyHandoverEvent.objects.create(handover=h,kind='confirmed',actor=actor,reason=note.strip())
+    elif amount==remaining:
         h.status='confirmed';h.reason=note.strip();h.decided_at=timezone.now();h.decided_by=actor
         flag=h.evaluate_confirmation(_received_total(h))
         h.save(update_fields=['status','reason','decided_at','decided_by','variance_amount','confirmation_flag'])

@@ -70,6 +70,7 @@
 <div class="workspace"><header class="desktop-header"><span class="header-crumb">Noor-Am Foods <span class="header-separator">/</span> {% block breadcrumb %}Overview{% endblock %}</span><div class="header-person"><div class="header-greeting"><span class="greet">{% now "H" as hour %}{% if hour|add:0 < 12 %}Good morning{% elif hour|add:0 < 17 %}Good afternoon{% else %}Good evening{% endif %}</span><span class="who">{{ current_user.full_name }}</span></div><div class="avatar" aria-hidden="true">{{ request.session.user_name|default:'N'|slice:':1'|upper }}</div></div></header>
 <main class="content-wrap" id="main">
 {% if request.session.impersonate_id %}<div class="notice">Viewing as {{ request.session.user_name }}. <a href="{% url 'accounts:md_stop_impersonating' %}">Exit view</a></div>{% endif %}
+{% if cover and '/notifications/' not in request.path %}<div class="notice" role="status">Covering {{ cover.covering_role_title }}{% if cover.for_user_name %} for {{ cover.for_user_name }}{% endif %}. <a href="{% url 'dashboard' %}">Return to my account</a></div>{% endif %}
 {% for message in messages %}<div class="notice notice-success" role="status">{{ message }}</div>{% endfor %}
 {% block content %}{% endblock %}</main></div>
 <script>

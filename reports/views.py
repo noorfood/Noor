@@ -1498,13 +1498,14 @@ def record_monthly_snapshot(request):
         import calendar
         month_name = calendar.month_name[month]
         # GM owed: direct-sale money not sent to MD + Sales
-        # Manager money with the GM not sent to MD (unsold GM
+        # Manager + bran money with the GM not sent to MD (unsold GM
         # packs never debt; sent-unconfirmed is Pending separate).
         from operations.website_balances import owed_breakdown
         _owed = owed_breakdown()
         gm_debt = float(_owed['general_manager'])
         gm_direct_not_sent = float(_owed['direct_not_yet_sent'])
         gm_manager_not_sent = float(_owed['manager_not_yet_sent'])
+        gm_bran_not_sent = float(_owed.get('bran_not_yet_sent') or 0)
         gm_pending_all = float(_owed['gm_to_md_pending'])
 
         description = (
@@ -1512,7 +1513,7 @@ def record_monthly_snapshot(request):
             f"PRODUCTION: Maize {total_maize_hand} Hand/{total_maize_transit} Transit, Wheat {total_wheat_hand} Hand/{total_wheat_transit} Transit. | "
             f"STORE: Maize {clean_maize} Clean/{dirty_maize} Dirty, Wheat {clean_wheat} Clean/{dirty_wheat} Dirty. | "
             f"SALES: Sacks Holding {sm_m_holding + sm_w_holding}, Money Owed ₦{sm_money_out:,.2f}. | "
-            f"GM: Sacks {gm_m_hand + gm_w_hand}, Direct Sales Not Yet Sent ₦{gm_direct_not_sent:,.2f}, Sales Manager Money Not Yet Sent ₦{gm_manager_not_sent:,.2f}, Pending ₦{gm_pending_all:,.2f}, Owed ₦{gm_debt:,.2f}."
+            f"GM: Sacks {gm_m_hand + gm_w_hand}, Direct Sales Not Yet Sent ₦{gm_direct_not_sent:,.2f}, Sales Manager Money Not Yet Sent ₦{gm_manager_not_sent:,.2f}, Bran Not Yet Sent ₦{gm_bran_not_sent:,.2f}, Pending ₦{gm_pending_all:,.2f}, Owed ₦{gm_debt:,.2f}."
         )
         from audit.utils import log_action
         log_action(request, user, 'REPORTS', 'MONTHLY_SNAPSHOT', description, 'MonthlySnapshot', snapshot.pk)
@@ -1538,7 +1539,9 @@ def dashboard(request):
     from commerce.models import MoneyHandover
     my_money_reviews = MoneyHandover.objects.filter(recipient=user, status__in=['pending', 'review']).count()
     pending_sales = DirectSalePayment.objects.filter(status='pending_md').count() if user.role == 'md' else None
-    pending_payments = SalesManagerPayment.objects.filter(status='pending_gm').count() if user.role == 'manager' else None
+    from accounts.mixins import effective_legacy_roles
+    _is_gm = 'manager' in effective_legacy_roles(user)
+    pending_payments = SalesManagerPayment.objects.filter(status='pending_gm').count() if _is_gm else None
     owing = DirectSalePayment.objects.filter(status__in=['completed', 'confirmed'], balance__gt=0)
     outstanding_count = owing.count()
     outstanding_total = sum(float(s.balance) for s in owing)
@@ -1551,7 +1554,11 @@ def dashboard(request):
     return render(request, 'rebuild/overview.html', {
         'owed': owed_breakdown(),
         'current_user': user, 'today': timezone.localdate(),
-        'custody': custody_payload(user),
+        # Covering GM (incl. vacant GM) sees GM balances: money
+        # in hand = direct + manager + bran Available.
+        'custody': custody_payload(
+            user, role_override='gm' if _is_gm and user.role != 'manager' else None),
+        'is_gm': _is_gm,
         'pending_sales': pending_sales,
         'pending_payments': pending_payments,
         'my_money_reviews': my_money_reviews,

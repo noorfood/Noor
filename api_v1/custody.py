@@ -490,8 +490,16 @@ def bran_collections(request, ep, user, role, data, pid):
                              "action_label": "Review"})
         out = _bran_out(c, user, role)
         out["bran_balance"] = bran_balance()
-        from .balances import bran_balances as _brows
+        from .balances import bran_balances as _brows, gm_money_pools
         out["balances"] = list(_brows().values())
+        # Customer-paid bran money is now in the GM's hand
+        # (bran pool), part of money in hand and owed GM part.
+        _bran_pool = gm_money_pools(user)["bran_money"]
+        out["bran_money"] = _bran_pool["available"]
+        out["bran_money_available"] = _bran_pool["available"]
+        out["bran_money_pending"] = _bran_pool["pending"]
+        out["bran_money_total"] = _bran_pool["total"]
+        out["bran_not_yet_sent_to_md"] = _bran_pool["available"]
         out["flagged_for_md"] = bool(
             over or c.status in ("closed_with_shortage", "shortage_waiting_md"))
         return ok(out)
@@ -973,8 +981,8 @@ def _md_channel_money():
     # its own field. No GM holder: fall back to the history sums.
     from .balances import gm_money_pools as _pools_fn
     try:
-        from .role_management import current_holder as _holder
-        _gm, _conflicts = _holder("gm")
+        from .role_management import effective_holder as _holder
+        _gm, _is_cover, _conflicts = _holder("gm")
     except Exception:
         _gm = None
     if _gm is not None:
@@ -2138,11 +2146,19 @@ def _custody_payload_impl(target, role_override=None, month=None):
             "sales_managers_money_pending": money_str(
                 dec(_pools["sales_manager_money"]["pending"])),
             "bran_money": money_str(dec(_pools["bran_money"]["available"])),
-            # GM debt (Sarah 2026-12-31) = direct-sale money not
-            # sent to MD + Sales Manager money with the GM not
-            # sent to MD, each exactly that Send-to-MD source's
-            # Available. Unsold GM packs are never GM debt;
-            # sent-unconfirmed money is Pending, separate.
+            "bran_money_available": money_str(
+                dec(_pools["bran_money"]["available"])),
+            "bran_money_pending": money_str(
+                dec(_pools["bran_money"]["pending"])),
+            "bran_money_total": money_str(
+                dec(_pools["bran_money"]["total"])),
+            "bran_balance": money_str(
+                dec(_pools["bran_money"]["available"])),
+            # GM debt / money in hand (Sarah 2027-01-01) = direct
+            # + Sales Manager + bran money Available in his hand,
+            # each exactly that Send-to-MD source's Available.
+            # Unsold GM packs are never GM debt; sent-unconfirmed
+            # money is Pending, separate.
             "direct_not_yet_sent_to_md": money_str(
                 dec(_pools["direct_sales"]["available"])),
             "direct_sales_not_yet_sent": money_str(
@@ -2151,31 +2167,56 @@ def _custody_payload_impl(target, role_override=None, month=None):
                 dec(_pools["sales_manager_money"]["available"])),
             "sales_manager_money_not_yet_sent": money_str(
                 dec(_pools["sales_manager_money"]["available"])),
+            "bran_not_yet_sent_to_md": money_str(
+                dec(_pools["bran_money"]["available"])),
+            "bran_money_not_yet_sent": money_str(
+                dec(_pools["bran_money"]["available"])),
             "gm_not_yet_sent_to_md": money_str(
                 dec(_pools["direct_sales"]["available"])
-                + dec(_pools["sales_manager_money"]["available"])),
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
             "owes_company": money_str(
                 dec(_pools["direct_sales"]["available"])
-                + dec(_pools["sales_manager_money"]["available"])),
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
             "gm_to_md_pending": money_str(
                 dec(_pools["direct_sales"]["pending"])
-                + dec(_pools["sales_manager_money"]["pending"])),
-            # GM home aggregate (Sarah 2027-01-01): direct +
-            # manager Available in hand only -- bran money, gross
-            # history and customer unpaid never enter it, so it
-            # equals the custody cards and the owed GM component.
+                + dec(_pools["sales_manager_money"]["pending"])
+                + dec(_pools["bran_money"]["pending"])),
+            # Money in your hand = direct + manager + bran
+            # Available; Pending separate; total = both.
+            "money_in_your_hand": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
+            "money_in_hand": money_str(
+                dec(_pools["direct_sales"]["available"])
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
+            "money_in_your_hand_pending": money_str(
+                dec(_pools["direct_sales"]["pending"])
+                + dec(_pools["sales_manager_money"]["pending"])
+                + dec(_pools["bran_money"]["pending"])),
+            "money_in_your_hand_total": money_str(
+                dec(_pools["direct_sales"]["total"])
+                + dec(_pools["sales_manager_money"]["total"])
+                + dec(_pools["bran_money"]["total"])),
             "money_available": money_str(
                 dec(_pools["direct_sales"]["available"])
-                + dec(_pools["sales_manager_money"]["available"])),
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
             "cash_to_send": money_str(
                 dec(_pools["direct_sales"]["available"])
-                + dec(_pools["sales_manager_money"]["available"])),
+                + dec(_pools["sales_manager_money"]["available"])
+                + dec(_pools["bran_money"]["available"])),
             "money_pending": money_str(
                 dec(_pools["direct_sales"]["pending"])
-                + dec(_pools["sales_manager_money"]["pending"])),
+                + dec(_pools["sales_manager_money"]["pending"])
+                + dec(_pools["bran_money"]["pending"])),
             "money_total": money_str(
                 dec(_pools["direct_sales"]["total"])
-                + dec(_pools["sales_manager_money"]["total"])),
+                + dec(_pools["sales_manager_money"]["total"])
+                + dec(_pools["bran_money"]["total"])),
             "money_sources": _pools,
             "send_to_md_sources": [
                 {"key": "direct_sales", "source": "direct_sales",
@@ -2186,7 +2227,8 @@ def _custody_payload_impl(target, role_override=None, month=None):
                  "label": "Sales manager money",
                  **_pools["sales_manager_money"]},
                 {"key": "bran_money", "source": "bran_money",
-                 "label": "Bran money", **_pools["bran_money"]}],
+                 "value": "bran_money", "alias": "bran",
+                 "label": "Bran", **_pools["bran_money"]}],
         })
     if role == "md":
         Receipt = _model("commerce.MoneyHandoverReceipt")
@@ -3746,6 +3788,8 @@ def corrections(request, ep, user, role, data, pid):
                 proposed.pop(_alias, None)
         if proposed.get("source") == "sales_manager":
             proposed["source"] = "sales_manager_money"
+        if proposed.get("source") == "bran":
+            proposed["source"] = "bran_money"
         if not proposed:
             proposed = None
         if not proposed:

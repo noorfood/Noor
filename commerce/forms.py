@@ -34,6 +34,7 @@ class MoneyHandoverForm(forms.Form):
     request_key=forms.UUIDField(widget=forms.HiddenInput,initial=uuid.uuid4)
     date=forms.DateField(label='Date sent',initial=timezone.localdate,widget=forms.DateInput(attrs={'type':'date'}))
     recipient=forms.ModelChoiceField(label='Recipient',queryset=None,empty_label='Select recipient')
+    source=forms.ChoiceField(label='Source',required=False,choices=[('','Select source'),('direct_sales','Direct sales'),('sales_manager_money','Sales Manager money'),('bran_money','Bran')])
     method=forms.ChoiceField(label='Payment method',choices=[('','Select method'),('cash','Cash'),('transfer','Transfer')])
     amount=forms.DecimalField(label='Amount (₦)',max_digits=14,decimal_places=2,min_value=Decimal('0.01'),widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
     reference=forms.CharField(label='Reference',max_length=150,required=False)
@@ -41,8 +42,15 @@ class MoneyHandoverForm(forms.Form):
     def __init__(self,*args,actor,**kwargs):
         from accounts.models import User
         super().__init__(*args,**kwargs)
-        role='manager' if actor.role=='sales_manager' else 'md'
-        self.fields['recipient'].queryset=User.objects.filter(status='active',role=role).exclude(pk=actor.pk).order_by('full_name','pk')
+        from .services import _is_gm_actor
+        if actor.role=='sales_manager' and not _is_gm_actor(actor):
+            # GM holder or GM cover receives SM money.
+            from api_v1.role_management import effective_holder
+            gm,_cover,_conf=effective_holder('gm')
+            self.fields['recipient'].queryset=(User.objects.filter(pk=gm.pk) if gm else User.objects.filter(status='active',role='manager').order_by('full_name','pk'))
+            self.fields.pop('source',None)
+        else:
+            self.fields['recipient'].queryset=User.objects.filter(status='active',role='md').exclude(pk=actor.pk).order_by('full_name','pk')
     def clean_date(self):
         d=self.cleaned_data['date']
         if d>timezone.localdate():raise forms.ValidationError('Date cannot be in the future.')
@@ -58,6 +66,7 @@ class MoneyDecisionForm(forms.Form):
 
 class MoneyReceiptForm(forms.Form):
     request_key=forms.UUIDField(widget=forms.HiddenInput,initial=uuid.uuid4)
+    entry_type=forms.ChoiceField(label='Confirmation',required=False,choices=[('','Select'),('full','Full'),('partial','Partial')])
     amount=forms.DecimalField(label='Amount received now (₦)',max_digits=14,decimal_places=2,min_value=Decimal('0.01'),widget=forms.NumberInput(attrs={'min':'0.01','step':'0.01','inputmode':'decimal'}))
     note=forms.CharField(label='Note',max_length=500,required=False,widget=forms.Textarea(attrs={'rows':3}))
 

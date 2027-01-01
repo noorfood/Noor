@@ -1,7 +1,7 @@
 {% extends 'rebuild/base.html' %}{% load humanize %}
 {% block title %}GM Remittance Log — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}GM Remittance Log{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">REMITTANCES</div><h1>GM direct sale remittances</h1></div>{% if current_user.role == 'manager' %}<a class="button button-primary" href="{% url 'sales:record_gm_remittance' %}">Send money</a>{% endif %}</div>
+<div class="page-heading"><div><div class="eyebrow">REMITTANCES</div><h1>GM direct sale remittances</h1></div>{% if current_user.role == 'manager' or cover.covering_role == 'gm' %}<a class="button button-primary" href="{% url 'sales:record_gm_remittance' %}">Send money</a>{% endif %}</div>
 {% if pending %}
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">{% if current_user.role == 'md' %}WAITING{% else %}PENDING{% endif %}</span><h2>{% if current_user.role == 'md' %}Waiting for you to confirm money received{% else %}Pending MD confirmation of money sent{% endif %}</h2></div><div><span class="status-pill">{{ pending|length }} new</span></div></div>
 <div class="table-scroll"><table>

@@ -22,4 +22,17 @@
 </td></tr>
 {% empty %}<tr><td colspan="7" class="empty-state">No staff accounts found.</td></tr>{% endfor %}
 </tbody></table></div></section>
+
+<section class="panel form-panel"><div class="panel-header"><div><span class="panel-kicker">TEMPORARY COVER</span><h2>Assign cover</h2></div></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="assign_cover">
+<div class="form-grid">
+<div class="field"><label for="id_cover_role">Role</label><select id="id_cover_role" name="cover_role" required><option value="">Select role</option>{% for r in cover_roles %}{% if r.coverable %}<option value="{{ r.code }}">{{ r.title }}{% if r.vacant %} (vacant){% elif r.holder %} — {{ r.holder.full_name }}{% endif %}</option>{% endif %}{% endfor %}</select></div>
+<div class="field"><label for="id_cover_staff">Covering staff</label><select id="id_cover_staff" name="cover_staff_id" required><option value="">Select staff</option>{% for u in cover_staff %}<option value="{{ u.pk }}">{{ u.full_name }} — {{ u.role_label }}</option>{% endfor %}</select></div>
+<div class="field"><label for="id_cover_until">Until <span class="optional">Optional</span></label><input type="date" id="id_cover_until" name="cover_until"></div>
+<div class="field"><label for="id_cover_reason">Reason <span class="optional">Optional</span></label><input id="id_cover_reason" name="cover_reason"></div>
+</div>
+<div class="form-actions"><button class="button button-primary" type="submit">Assign cover</button></div></form>
+{% if active_covers %}<div class="record-list">{% for c in active_covers %}<div class="record-row"><div><strong>{{ c.cover_name }}</strong><span>Covering {{ c.role_title }}{% if c.holder_name %} for {{ c.holder_name }}{% elif c.vacant %} (vacant role){% endif %}{% if c.until %} · until {{ c.until|date:"d M Y" }}{% endif %}</span></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="end_cover"><input type="hidden" name="assignment_id" value="{{ c.id }}"><button class="button button-secondary" type="submit">End cover</button></form></div>{% endfor %}</div>{% endif %}
+</section>
 {% endblock %}

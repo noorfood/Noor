@@ -21,7 +21,8 @@ def owed_breakdown():
     unsold SM/team packs value; Warehouses = unpaid packs at the
     MD warehouse price; General Manager = direct-sale money not
     sent to the MD plus Sales Manager money with the GM not sent
-    to the MD (each that Send-to-MD source's Available; unsold
+    to the MD plus bran money in the GM's hand not sent to the
+    MD (each that Send-to-MD source's Available; unsold
     GM packs are never GM debt). Sent-unconfirmed GM money is
     Pending, returned separately, never MD owing and not in the
     total. Customer unpaid is returned separately, never added
@@ -42,13 +43,14 @@ def owed_breakdown():
         'direct_not_yet_sent': _d(owed.get('direct_not_yet_sent_to_md')),
         'manager_not_yet_sent': _d(
             owed.get('manager_not_yet_sent_to_md')),
+        'bran_not_yet_sent': _d(owed.get('bran_not_yet_sent_to_md')),
         'gm_to_md_pending': _d(owed.get('gm_to_md_pending')),
         'total': sm + warehouse + gm,
         'customers': _d(owed.get('with_customers')),
         'basis': ('Sales Managers (sold money not sent to GM + '
                   'unsold packs) + Warehouses (unpaid packs at MD '
                   'price) + General Manager (direct-sale and Sales '
-                  'Manager money not yet sent to MD). Sent to MD '
+                  'Manager and bran money not yet sent to MD). Sent to MD '
                   'waiting confirmation is Pending, separate.'),
     }
 

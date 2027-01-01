@@ -3,11 +3,17 @@
 <section class="hero"><div class="hero-top"><img class="brand-logo" src="{% static 'img/noor-logo.png' %}" alt="Noor-Am logo"><div><div class="hero-greet">{% now "H" as hour %}{% if hour|add:0 < 12 %}Good morning{% elif hour|add:0 < 17 %}Good afternoon{% else %}Good evening{% endif %}</div><h1 class="hero-name">{{ current_user.full_name }}</h1></div></div>
 <p class="hero-sub">{{ today|date:'l, j F Y' }} · {{ current_user.role_label }} — here is what needs your attention today.</p>
 <div class="chain" aria-hidden="true"><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Raw</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Clean</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Mill</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Pack</span></div><div class="chain-step"><span class="chain-dot"></span><span class="chain-label">Store</span></div><div class="chain-step is-active"><span class="chain-dot"></span><span class="chain-label">Sales</span></div></div></section>
+{% if is_gm %}<section aria-labelledby="gm-money-title"><div class="section-heading"><h2 id="gm-money-title">Money in your hand</h2></div>
+<div class="metric-grid">
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Money in your hand</span></div><strong class="metric-value">₦{{ custody.totals.money_in_your_hand|floatformat:0|intcomma }}</strong><span class="metric-label">Direct ₦{{ custody.totals.direct_not_yet_sent_to_md|floatformat:0|intcomma }} · Sales Manager ₦{{ custody.totals.manager_not_yet_sent_to_md|floatformat:0|intcomma }} · Bran ₦{{ custody.totals.bran_money_available|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran</span></div><strong class="metric-value">₦{{ custody.totals.bran_money_available|floatformat:0|intcomma }}</strong><span class="metric-label">Available{% if custody.totals.bran_money_pending %} · Pending ₦{{ custody.totals.bran_money_pending|floatformat:0|intcomma }}{% endif %}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sent to MD — Pending</span></div><strong class="metric-value">₦{{ custody.totals.gm_to_md_pending|floatformat:0|intcomma }}</strong></div>
+</div></section>{% endif %}
 {% include 'operations/custody_cards.html' %}
 {% include 'includes/owed_breakdown.html' %}
 <section aria-labelledby="attention-title"><div class="section-heading"><h2 id="attention-title">Needs attention</h2><span>Current</span></div>
 <div class="metric-grid">
-{% if current_user.role == 'manager' and pending_payments %}
+{% if is_gm and pending_payments %}
 <a class="metric-card" href="{% url 'sales:list_sm_payments' %}"><div class="metric-top"><span class="metric-icon icon-yellow" aria-hidden="true">₦</span><span class="metric-arrow" aria-hidden="true">↗</span></div><strong class="metric-value">{{ pending_payments }}</strong><span class="metric-label">Sales payments to confirm</span></a>
 {% endif %}
 {% if my_money_reviews %}
@@ -28,7 +34,7 @@
 </div></section>
 <section class="panel"><div class="panel-header"><div><span class="panel-kicker">GO TO</span><h2>What do you want to do?</h2></div></div>
 <div class="quick-links">
-{% if current_user.role == 'manager' %}<a href="{% url 'sales:record_direct_sale' %}"><span>Record a direct sale</span><span aria-hidden="true">→</span></a>{% endif %}
+{% if is_gm %}<a href="{% url 'sales:record_direct_sale' %}"><span>Record a direct sale</span><span aria-hidden="true">→</span></a>{% endif %}
 <a href="{% url 'sales:outstanding_balances' %}"><span>See who still owes money</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'finished_store:deliveries_report' %}"><span>See warehouse deliveries</span><span aria-hidden="true">→</span></a>
 <a href="{% url 'reports:weekly_summary' %}"><span>Read the weekly summary</span><span aria-hidden="true">→</span></a>

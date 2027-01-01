@@ -126,7 +126,7 @@ class GmRemittancePendingTests(TestCase):
             'date': timezone.localdate().isoformat(),
             'amount_cash': '5000', 'amount_transfer': '0', 'notes': ''})
         self.assertEqual(GMRemittance.objects.count(), 1)
-        self.assertContains(resp, 'available to remit')
+        self.assertContains(resp, 'available to send')
         resp = client.get(reverse('sales:record_gm_remittance'))
         self.assertEqual(resp.context['gm_pending'], 6000.0)
         self.assertEqual(resp.context['cash_available'], 4000.0)

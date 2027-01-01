@@ -33,7 +33,7 @@ D = lambda v: Decimal(str(v))
 class GmOwedCustodyTests(Base):
     def seed_sarah(self):
         # GM in hand: Direct Maize 53,990 + Direct Wheat 12 +
-        # Manager Maize 9 = 54,011. Gross/customer unpaid huge.
+        # Manager Maize 9 = 59,011. Gross/customer unpaid huge.
         DirectSalePayment.objects.create(
             date=TODAY, material_type="maize", qty_sold=99999,
             unit_price=Decimal("8000"),
@@ -58,7 +58,8 @@ class GmOwedCustodyTests(Base):
             amount_received_cash=Decimal("695644550"),
             balance=Decimal("204355450"), buyer_name="Legacy",
             recorded_by=self.md)
-        # Unsold GM packs are never GM debt; bran money is separate.
+        # Unsold GM packs are never GM debt; bran money in the
+        # GM's hand IS part of GM owed (Sarah 2027-01-01b).
         SalesManagerStock.objects.create(
             officer=self.gm, material="maize", pack_size_kg=10,
             packs=100)
@@ -99,7 +100,7 @@ class GmOwedCustodyTests(Base):
                            ["available"]), D("12"))
         self.assertEqual(D(cards[("manager_money_maize", "maize")]
                            ["available"]), D("9"))
-        card_total = D("53990") + D("12") + D("9")
+        card_total = D("53990") + D("12") + D("9") + D("5000")
         totals = custody["totals"]
         self.assertEqual(D(totals["owes_company"]), card_total)
         self.assertEqual(D(totals["cash_to_send"]), card_total)
@@ -156,17 +157,17 @@ class GmOwedCustodyTests(Base):
         send_id = r.json()["data"]["id"]
         owed = self.owed()
         self.assertEqual(D(owed["components"]["general_manager"]),
-                         D("14011"))
+                         D("19011"))
         self.assertEqual(D(owed["gm_to_md_pending"]), D("40000"))
         self.assertEqual(D(self.custody("gm1")["totals"]
-                           ["owes_company"]), D("14011"))
+                           ["owes_company"]), D("19011"))
         r = self.post("md1",
                       f"/api/v1/money-handovers/{send_id}/confirm/",
                       {"amount": "40000"})
         self.assertEqual(r.status_code, 200, r.content)
         owed = self.owed()
         self.assertEqual(D(owed["components"]["general_manager"]),
-                         D("14011"))
+                         D("19011"))
         self.assertEqual(D(owed["gm_to_md_pending"]), D("0"))
         self.assertEqual(D(owed["gm_to_md_confirmed"]), D("40000"))
 
@@ -481,9 +482,9 @@ class StaffRoleAssignTests(Base):
 class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
     """Every figure surface, one source: components = cards.
 
-    Seed: GM cards 53,990 + 12 + 9 = 54,011; SM owes sold-not-sent
+    Seed: GM cards 53,990 + 12 + 9 = 59,011; SM owes sold-not-sent
     1,000 + unsold packs 16,200 = 17,200; warehouse owes 80,000;
-    owed total 151,211. Huge gross/customer-unpaid/legacy history
+    owed total 156,211. Huge gross/customer-unpaid/legacy history
     must not move any surface.
     """
 
@@ -513,7 +514,7 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
 
     def assert_owed(self, owed, where):
         self.assertEqual(D(owed["components"]["general_manager"]),
-                         D("54011"), where)
+                         D("59011"), where)
         self.assertEqual(D(owed["components"]["sales_managers"]),
                          D("17200"), where)
         self.assertEqual(D(owed["components"]["warehouses"]),
@@ -523,7 +524,7 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
             + D(owed["components"]["sales_managers"])
             + D(owed["components"]["warehouses"]),
             D(owed["owed_total"]), where)
-        self.assertEqual(D(owed["owed_total"]), D("151211"), where)
+        self.assertEqual(D(owed["owed_total"]), D("156211"), where)
 
     def test_every_surface_agrees(self):
         self.seed_all()
@@ -536,12 +537,12 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
                 ("gm home", self.figures("gm1", "/api/v1/home/")
                     ["figures"])):
             totals = payload["totals"]
-            self.assertEqual(D(totals["owes_company"]), D("54011"),
+            self.assertEqual(D(totals["owes_company"]), D("59011"),
                              where)
-            self.assertEqual(D(totals["cash_to_send"]), D("54011"),
+            self.assertEqual(D(totals["cash_to_send"]), D("59011"),
                              where)
             self.assertEqual(D(totals["money_available"]),
-                             D("54011"), where)
+                             D("59011"), where)
             cards = {(b["key"], b["material"]): b
                      for b in payload["balances"]}
             self.assertEqual(
@@ -562,10 +563,10 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
                          "md dashboard flat")
         self.assertEqual(
             D(md_dash["figures"]["cards"]
-              ["owed_with_general_manager"]["value"]), D("54011"))
+              ["owed_with_general_manager"]["value"]), D("59011"))
         self.assertEqual(
             D(md_dash["figures"]["cards"]["owed_to_company"]["value"]),
-            D("151211"))
+            D("156211"))
         gm_dash = self.figures(
             "gm1", "/api/v1/dashboards/general-manager/")
         self.assert_owed(gm_dash["figures"]["owed_to_company"],
@@ -603,16 +604,16 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
                 "md1", f"/api/v1/reports/?period={period}")["figures"]
             self.assert_owed(rep["owed_to_company"],
                              f"report {period}")
-            self.assertEqual(D(rep["owed"]["total"]), D("151211"),
+            self.assertEqual(D(rep["owed"]["total"]), D("156211"),
                              period)
-            self.assertEqual(D(rep["owed_total"]), D("151211"),
+            self.assertEqual(D(rep["owed_total"]), D("156211"),
                              period)
         # Financial Performance current + all.
         for month in ("current", "all"):
             fp = self.figures(
                 "md1", f"/api/v1/financial-performance/?month={month}")
             self.assert_owed(fp["owed_to_company"], f"fp {month}")
-            self.assertEqual(D(fp["owed_total"]), D("151211"), month)
+            self.assertEqual(D(fp["owed_total"]), D("156211"), month)
         # SM dashboard/custody owes = owed SM component.
         sm = self.custody("sm1")
         self.assertEqual(D(sm["totals"]["owes_company"]),
@@ -630,7 +631,7 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
         self.assertEqual(
             D(sm_dash["sm_figures"]["owes_company"]), D("17200"))
         # Custodian detail (MD viewing GM/SM) = their own cards.
-        for staff, owes in ((self.gm, "54011"),
+        for staff, owes in ((self.gm, "59011"),
                             (self.sm, "17200")):
             cust = self.figures(
                 "md1", f"/api/v1/oversight/custodians/{staff.pk}/")
@@ -640,10 +641,10 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
         # Website owed breakdown = same source.
         from operations.website_balances import owed_breakdown
         web = owed_breakdown()
-        self.assertEqual(web["general_manager"], D("54011"))
+        self.assertEqual(web["general_manager"], D("59011"))
         self.assertEqual(web["sales_managers"], D("17200"))
         self.assertEqual(web["warehouses"], D("80000"))
-        self.assertEqual(web["total"], D("151211"))
+        self.assertEqual(web["total"], D("156211"))
 
     def test_all_role_dashboards_internally_consistent(self):
         self.seed_all()
@@ -692,6 +693,6 @@ class AllFigureSurfacesAuditTests(GmOwedCustodyTests):
             self.assertNotIn("695,698,561", body, name)
             self.assertNotIn("695698561", body, name)
         fp = c.get(reverse("operations:financial_performance"))
-        self.assertIn("151,211", fp.content.decode())
+        self.assertIn("156,211", fp.content.decode())
         dash = c.get(reverse("reports:dashboard"))
-        self.assertIn("54,011", dash.content.decode())
+        self.assertIn("59,011", dash.content.decode())

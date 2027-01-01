@@ -1772,69 +1772,99 @@ def record_gm_remittance(request):
     user = get_current_user(request)
     today = datetime.date.today()
     error = None
-    
-    outstanding = get_gm_direct_money_outstanding(user)
-    
+    # Send to MD by source (Sarah 2027-01-01): Direct sales /
+    # Sales Manager money / Bran, each capped at that source's
+    # Available in the GM's hand; sent money is Pending separate
+    # until the MD confirms. Direct keeps the website remittance
+    # record; manager/bran sends are money handovers to the MD.
+    from api_v1.balances import gm_money_pools
+    pools = gm_money_pools(user)
+    source_labels = {
+        'direct_sales': 'Direct sales',
+        'sales_manager_money': 'Sales Manager money',
+        'bran_money': 'Bran',
+    }
+    outstanding = float(pools['direct_sales']['available'])
+
     if request.method == 'POST':
         try:
             date = request.POST.get('date')
             cash = parse_decimal(request.POST.get('amount_cash'), 'Cash amount', default=0)
             transfer = parse_decimal(request.POST.get('amount_transfer'), 'Transfer amount', default=0)
             notes = request.POST.get('notes', '').strip()
-            
+            source = (request.POST.get('source') or 'direct_sales').strip()
+            if source == 'bran':
+                source = 'bran_money'
             total = cash + transfer
-
-            # Outstanding is already the direct source Available
-            # (not yet sent); Pending is separate and must not be
-            # deducted a second time.
-            gm_pending = get_gm_direct_money_pending(user)
-            cash_available = outstanding
-
-            if total <= 0:
-                error = "Total remittance amount must be greater than zero."
-            elif outstanding <= 0:
-                error = ('You have no direct-sale money not yet sent to the MD. '
-                         'You must record a Direct Sale and receive payment before remitting money.')
-            elif total > cash_available + 0.01:
-                error = (f'You only have \u20a6{cash_available:,.0f} available to remit '
-                         f'(direct sales not yet sent to MD; \u20a6{gm_pending:,.0f} already sent is Pending confirmation). '
-                         f'Record more Direct Sales first.')
+            if source not in source_labels:
+                error = 'Choose Direct sales, Sales Manager money or Bran.'
             else:
-                remittance = GMRemittance.objects.create(
-                    date=date,
-                    amount_cash=cash,
-                    amount_transfer=transfer,
-                    recorded_by=user,
-                    notes=notes,
-                    status='pending_md',
-                )
-                log_action(request, user, 'sales', 'RECORD_GM_REMITTANCE',
-                           f'GM recorded remittance of ₦{total:,.0f} pending MD receipt.',
-                           'GMRemittance', remittance.pk)
-                messages.success(
-                    request,
-                    f'Money sent recorded: ₦{total:,.0f}. Pending — waiting for the MD to confirm receipt.'
-                )
-                return redirect('sales:list_gm_remittances')
+                pool = pools[source]
+                cash_available = float(pool['available'])
+                gm_pending = float(pool['pending'])
+                label = source_labels[source]
+                if total <= 0:
+                    error = "Total amount must be greater than zero."
+                elif cash_available <= 0:
+                    error = f'You have no {label} money not yet sent to the MD.'
+                elif total > cash_available + 0.01:
+                    error = (f'You only have \u20a6{cash_available:,.0f} {label} '
+                             f'available to send (\u20a6{gm_pending:,.0f} already '
+                             f'sent is Pending confirmation).')
+                elif source == 'direct_sales':
+                    remittance = GMRemittance.objects.create(
+                        date=date,
+                        amount_cash=cash,
+                        amount_transfer=transfer,
+                        recorded_by=user,
+                        notes=notes,
+                        status='pending_md',
+                    )
+                    log_action(request, user, 'sales', 'RECORD_GM_REMITTANCE',
+                               f'GM recorded remittance of \u20a6{total:,.0f} pending MD receipt.',
+                               'GMRemittance', remittance.pk)
+                    messages.success(
+                        request,
+                        f'Money sent recorded: \u20a6{total:,.0f}. Pending \u2014 waiting for the MD to confirm receipt.'
+                    )
+                    return redirect('sales:list_gm_remittances')
+                else:
+                    from commerce.models import MoneyHandover
+                    from api_v1.role_management import current_holder
+                    md_holder, _conflicts = current_holder('md')
+                    if md_holder is None:
+                        error = 'No Managing Director to receive this money.'
+                    else:
+                        handover = MoneyHandover.objects.create(
+                            date=date, sender=user, recipient=md_holder,
+                            route='gm_to_md', source=source,
+                            method='transfer' if transfer and not cash else 'cash',
+                            amount=total, note=notes[:500],
+                            status='pending')
+                        log_action(request, user, 'sales', 'RECORD_GM_REMITTANCE',
+                                   f'GM sent {label} money \u20a6{total:,.0f} pending MD receipt.',
+                                   'MoneyHandover', handover.pk)
+                        messages.success(
+                            request,
+                            f'Money sent recorded: \u20a6{total:,.0f}. Pending \u2014 waiting for the MD to confirm receipt.')
+                        return redirect('sales:list_gm_remittances')
         except Exception as e:
             error = f'Error: {str(e)}'
 
     history = GMRemittance.objects.filter(recorded_by=user).order_by('-date', '-created_at')[:20]
-
-    # Pending separate; available is the not-yet-sent figure.
-    gm_pending_display = get_gm_direct_money_pending(user)
-    cash_available_display = outstanding
-
+    pools = gm_money_pools(user)
     return render(request, 'sales/record_gm_remittance.html', {
         'current_user': user,
         'today': today,
-        'outstanding': outstanding,
-        'gm_pending': gm_pending_display,
-        'cash_available': cash_available_display,
+        'outstanding': float(pools['direct_sales']['available']),
+        'gm_pending': float(sum(
+            pools[k]['pending'] for k in source_labels)),
+        'cash_available': float(sum(
+            pools[k]['available'] for k in source_labels)),
+        'pools': pools,
         'history': history,
         'error': error,
     })
-
 
 @role_required('md')
 def confirm_gm_remittance(request, remittance_id):

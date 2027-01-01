@@ -88,7 +88,7 @@ def money_send(request):
         d=form.cleaned_data
         try:
             with transaction.atomic():
-                item=report_money_handover(actor=user,recipient_id=d['recipient'].pk,key=d['request_key'],date=d['date'],method=d['method'],amount=d['amount'],reference=d['reference'],note=d['note'])
+                item=report_money_handover(actor=user,recipient_id=d['recipient'].pk,key=d['request_key'],date=d['date'],method=d['method'],amount=d['amount'],reference=d['reference'],note=d['note'],source=d.get('source') or '')
                 log_action(request,user,'commerce','REPORT_MONEY_HANDOVER','Report money handover','MoneyHandover',item.pk)
             messages.success(request,f'Money handover reported: ₦{d["amount"]:,.0f} to {d["recipient"].full_name} ({d["method"]}). Waiting for the receiver to confirm.')
             return redirect('commerce:money_detail',pk=item.pk)
@@ -109,7 +109,8 @@ def money_detail(request,pk):
     if user.role!='md':items=items.filter(Q(sender=user)|Q(recipient=user))
     item=get_object_or_404(items,pk=pk)
     expected='manager' if item.route=='sales_to_gm' else 'md'
-    can_decide=item.status in ('pending','review') and not item.dispute_stage and item.recipient_id==user.pk and user.role==expected
+    from .services import _is_gm_actor
+    can_decide=item.status in ('pending','review') and not item.dispute_stage and item.recipient_id==user.pk and (user.role==expected or (expected=='manager' and _is_gm_actor(user)))
     can_allocate=user.role=='sales_manager' and item.sender_id==user.pk and item.route=='sales_to_gm'
     if handle_dispute_post(request, 'money-handovers', item):
         return redirect('commerce:money_detail', pk=pk)
@@ -136,7 +137,7 @@ def money_detail(request,pk):
         d=receipt_form.cleaned_data
         try:
             with transaction.atomic():
-                receipt=record_money_receipt(handover_id=item.pk,actor=user,key=d['request_key'],amount=d['amount'],note=d['note'])
+                receipt=record_money_receipt(handover_id=item.pk,actor=user,key=d['request_key'],amount=d['amount'],note=d['note'],entry_type=d.get('entry_type') or '')
                 log_action(request,user,'commerce','RECORD_MONEY_RECEIPT','Record money receipt','MoneyHandoverReceipt',receipt.pk)
             messages.success(request,'Money receipt recorded.')
             return redirect('commerce:money_detail',pk=pk)

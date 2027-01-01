@@ -59,8 +59,8 @@ def financial_performance(request):
                       'amount': amount, 'pct': round(float(pct), 1)})
     # Owed components (2026-12-31): SM sold-not-sent + unsold
     # packs / Warehouses unpaid packs at MD price / GM direct +
-    # manager money not yet sent to MD; bran is not part of owed
-    # to company, and sent-unconfirmed GM money is Pending,
+    # manager + bran money not yet sent to MD; sent-unconfirmed
+    # GM money is Pending,
     # separate. Owed is a position (live, or month-end), never
     # summed across months.
     _owed_src = data.get('owed_by_source') or {}
@@ -76,6 +76,8 @@ def financial_performance(request):
             _owed_full.get('direct_not_yet_sent_to_md')),
         'manager_not_yet_sent': dec(
             _owed_full.get('manager_not_yet_sent_to_md')),
+        'bran_not_yet_sent': dec(
+            _owed_full.get('bran_not_yet_sent_to_md')),
         'gm_to_md_pending': dec(_owed_full.get('gm_to_md_pending')),
     }
     owed['total'] = (owed['sales_managers'] + owed['warehouses']

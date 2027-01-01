@@ -644,6 +644,8 @@ def edit_pending(resource, pid, data, user, role):
         fields_in["note"] = str(data["reason"])[:500]
     if fields_in.get("source") == "sales_manager":
         fields_in["source"] = "sales_manager_money"
+    if fields_in.get("source") == "bran":
+        fields_in["source"] = "bran_money"
     allowed = _EDIT_FIELDS[resource]
     bad = [k for k in fields_in if k not in allowed]
     if bad or not fields_in:
@@ -713,8 +715,9 @@ def edit_pending(resource, pid, data, user, role):
                     "direct_sales", "sales_manager_money", "bran_money"):
                 raise E.ApiError(422, "validation_failed",
                                  "Check the fields.",
-                                 {"source": ["Choose direct_sales or "
-                                             "sales_manager_money."]})
+                                 {"source": ["Choose direct_sales, "
+                                             "sales_manager_money or "
+                                             "bran_money."]})
         else:
             qty_field = _QTY_FIELD[resource]
             received = int(getattr(

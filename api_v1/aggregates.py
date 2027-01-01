@@ -308,6 +308,8 @@ def _month_money_summary(role, user, month):
             owed_to_company(month=month)["gm_not_yet_sent_to_md"],
         "gm_to_md_pending":
             owed_to_company(month=month)["gm_to_md_pending"],
+        "bran_not_yet_sent_to_md":
+            owed_to_company(month=month)["bran_not_yet_sent_to_md"],
         "with_customers":
             owed_to_company(month=month)["with_customers"],
         "owed_total": owed_to_company(month=month)["owed_total"],
@@ -420,6 +422,8 @@ def _money_summary_impl(role=None, user=None, month=None):
         "gm_not_yet_sent_to_md":
             owed_to_company()["gm_not_yet_sent_to_md"],
         "gm_to_md_pending": owed_to_company()["gm_to_md_pending"],
+        "bran_not_yet_sent_to_md":
+            owed_to_company()["bran_not_yet_sent_to_md"],
         "with_customers": owed_to_company()["with_customers"],
         "customer_owed_total":
             owed_to_company()["customer_owed_total"],
@@ -1041,14 +1045,16 @@ def owed_to_company(month=None, as_of=None):
       payments and accepted returns).
     * general_manager -- direct-sale money balance not sent to
       the MD plus Sales Manager money with the GM not sent to
-      the MD. Each part is exactly that Send-to-MD source's
+      the MD plus bran money in the GM's hand not sent to the MD
+      (Sarah 2027-01-01: GM confirms the bran record, holds the
+      customer-paid money). Each part is exactly that Send-to-MD source's
       Available figure. Unsold GM packs are NEVER GM debt, and
       direct customer unpaid is not GM debt either (the GM cannot
       send money he has not received). A GM->MD send is Pending
       the moment it is sent: separate, not GM debt, never MD
       owing; MD confirmation deducts it for good and only clears
       the Pending (it never moves the GM figure a second time).
-    Bran is not in this total. ``month`` (past month) / ``as_of``
+    ``month`` (past month) / ``as_of``
     give the outstanding position at that month/period end; no
     month is the live position.
     """
@@ -1156,9 +1162,10 @@ def _owed_to_company_impl(month=None, as_of=None):
     # Pending is a send still waiting for the MD (pending/review).
     # A part-confirmed send's shortfall stays owing on the GM, so
     # it is back in his not-yet-sent balance, not Pending. ---
-    # Bran-source sends are not part of owed to company and never
-    # deduct from these components.
-    sent_sources = ("direct_sales", "sales_manager_money", "")
+    # Bran-source sends deduct from the bran part of the GM
+    # component, exactly like the other sources.
+    sent_sources = ("direct_sales", "sales_manager_money",
+                    "bran_money", "")
     gm_confirmed_by_md = receipts(route="gm_to_md",
                                   sources=sent_sources)
     confirmed_by_source = {
@@ -1252,12 +1259,16 @@ def _owed_to_company_impl(month=None, as_of=None):
                      if pool_gross > 0 else D0)
     legacy_manager = (legacy_sent * sm_confirmed_to_gm / pool_gross
                       if pool_gross > 0 else D0)
+    legacy_bran = (legacy_sent * bran_gross / pool_gross
+                   if pool_gross > 0 else D0)
     direct_not_yet_sent = direct_held \
         - sent_by_source["direct_sales"] - legacy_direct
     manager_not_yet_sent = sm_confirmed_to_gm \
         - sent_by_source["sales_manager_money"] - legacy_manager
+    bran_not_yet_sent = bran_gross \
+        - sent_by_source["bran_money"] - legacy_bran
     gm_owing = direct_not_yet_sent + manager_not_yet_sent \
-        + opening["gm"]
+        + bran_not_yet_sent + opening["gm"]
     if not as_of:
         # Live GM component = the current GM holder's own money
         # pools, exactly the custody cards / Send-to-MD Available
@@ -1269,8 +1280,10 @@ def _owed_to_company_impl(month=None, as_of=None):
         # With no GM holder the all-history position stands (the
         # money is still the company's, held by nobody named).
         try:
-            from .role_management import current_holder as _holder
-            _gm_holder, _gm_conflicts = _holder("gm")
+            # Vacant GM covered by another staff member: that
+            # cover holds the GM money (incl. bran) and owes it.
+            from .role_management import effective_holder as _holder
+            _gm_holder, _gm_is_cover, _gm_conflicts = _holder("gm")
         except Exception:
             _gm_holder = None
         if _gm_holder is not None:
@@ -1280,19 +1293,25 @@ def _owed_to_company_impl(month=None, as_of=None):
                 _pools["direct_sales"]["available"])
             manager_not_yet_sent = _dec(
                 _pools["sales_manager_money"]["available"])
+            bran_not_yet_sent = _dec(
+                _pools["bran_money"]["available"])
             # Opening money already sits in the direct pool.
-            gm_owing = direct_not_yet_sent + manager_not_yet_sent
+            gm_owing = direct_not_yet_sent + manager_not_yet_sent \
+                + bran_not_yet_sent
             pending_by_source = {
                 "direct_sales": _dec(
                     _pools["direct_sales"]["pending"]),
                 "sales_manager_money": _dec(
                     _pools["sales_manager_money"]["pending"]),
+                "bran_money": _dec(_pools["bran_money"]["pending"]),
                 "": D0}
             confirmed_by_source = {
                 "direct_sales": _dec(
                     _pools["direct_sales"]["sent_to_md"]),
                 "sales_manager_money": _dec(
                     _pools["sales_manager_money"]["sent_to_md"]),
+                "bran_money": _dec(
+                    _pools["bran_money"]["sent_to_md"]),
                 "": D0}
             gm_pending_to_md = sum(pending_by_source.values(), D0)
             gm_confirmed_by_md = sum(
@@ -1362,7 +1381,7 @@ def _owed_to_company_impl(month=None, as_of=None):
         "direct_customer_unpaid": _s(direct_unpaid),
         "direct_customer_owed": _s(direct_unpaid),
         "direct_sales_total": _s(direct_total),
-        # The two GM sub-parts. Each equals that Send-to-MD
+        # The three GM sub-parts. Each equals that Send-to-MD
         # source's Available figure; together (plus any opening
         # money baseline) they are the GM component. Unsold GM
         # packs are never in either part.
@@ -1371,6 +1390,10 @@ def _owed_to_company_impl(month=None, as_of=None):
         "direct_sales_not_yet_sent": _s(direct_not_yet_sent),
         "manager_not_yet_sent_to_md": _s(manager_not_yet_sent),
         "sales_manager_money_not_yet_sent": _s(manager_not_yet_sent),
+        "bran_not_yet_sent_to_md": _s(bran_not_yet_sent),
+        "bran_money_not_yet_sent": _s(bran_not_yet_sent),
+        "bran_owing": _s(bran_not_yet_sent),
+        "gm_bran_money": _s(bran_not_yet_sent),
         "gm_held_confirmed_sm_money": _s(manager_not_yet_sent),
         "gm_confirmed_sm_money": _s(sm_confirmed_to_gm),
         "gm_opening_money": _s(opening["gm"]),
@@ -1406,13 +1429,13 @@ def _owed_to_company_impl(month=None, as_of=None):
             "unpaid packs still with warehouses at the MD "
             "warehouse price. General Manager = direct-sale "
             "money balance not sent to the MD plus Sales Manager "
-            "money with the GM not sent to the MD, each equal to "
+            "money and bran money with the GM not sent to the MD, "
+            "each equal to "
             "that Send-to-MD source's Available figure; unsold "
             "GM packs are never GM debt. A GM to MD send is "
             "Pending from when it is sent (separate, not GM "
             "debt, never MD owing); MD confirmation deducts it "
-            "for good and only clears that Pending. Bran is not "
-            "in this total."
+            "for good and only clears that Pending."
             + (" Position at the end of the selected month/period."
                if as_of else " Live position.")),
     }

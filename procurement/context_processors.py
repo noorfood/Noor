@@ -7,7 +7,22 @@ def pending_actions(request):
     """
     context = {
         'global_pending_raw_costs': 0,
+        'cover': None,
     }
+    # Temporary-cover marker data for every website page (the
+    # banner itself is hidden on Notifications -- Sarah crossed
+    # the Temporary Cover card out there).
+    try:
+        user_id = request.session.get('user_id')
+        if user_id and not request.session.get('impersonate_id'):
+            from accounts.models import User
+            from api_v1.role_management import cover_context
+            _user = User.objects.filter(
+                pk=user_id, status='active').first()
+            if _user is not None:
+                context['cover'] = cover_context(_user)
+    except Exception:
+        context['cover'] = None
     
     user_role = request.session.get('user_role')
     

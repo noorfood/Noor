@@ -22,6 +22,39 @@ def get_current_user(request):
     return User.objects.filter(pk=actual_id,status='active').first()
 
 
+_COVER_LEGACY = {
+    'raw_store': ('store_officer', 'raw'),
+    'finished_store': ('store_officer', 'finished'),
+    'production': ('production_officer', None),
+    'sales_manager': ('sales_manager', None),
+    'gm': ('manager', None),
+    'md': ('md', None),
+}
+
+
+def cover_legacy(user):
+    """(legacy_role, store_type) of the role this staff member is
+    temporarily covering (incl. a vacant role), else (None, None).
+    Website gates accept the covered role's pages so cover duties
+    work on the website exactly as in the app."""
+    try:
+        from api_v1.role_management import cover_context
+        ctx = cover_context(user)
+    except Exception:
+        ctx = None
+    if not ctx:
+        return None, None
+    return _COVER_LEGACY.get(ctx.get('covering_role'), (None, None))
+
+
+def effective_legacy_roles(user):
+    roles = {user.role} if getattr(user, 'role', None) else set()
+    legacy, _store = cover_legacy(user)
+    if legacy:
+        roles.add(legacy)
+    return roles
+
+
 def login_required(view_func):
     @wraps(view_func)
     def wrapper(request,*args,**kwargs):
@@ -43,7 +76,7 @@ def role_required(*roles, md_read=None):
             if not request.session.get('user_id'):return redirect('login')
             user=get_current_user(request)
             if not user:return forbidden_response(request)
-            if user.role in roles:return view_func(request,*args,**kwargs)
+            if effective_legacy_roles(user) & set(roles):return view_func(request,*args,**kwargs)
             if md_read and user.role=='md':
                 if request.method=='POST':
                     return forbidden_response(

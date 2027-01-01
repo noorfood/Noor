@@ -172,9 +172,67 @@ def dashboard_redirect(request):
 
 @role_required('md')
 def staff_list(request):
+    """Staff list + Temporary cover (MD only).
+
+    Cover may be assigned for any role except MD, including a
+    vacant role with no holder, to any other existing active
+    staff member (Sarah 2027-01-01). Same server function as
+    the app API, so duties/balances/attribution match."""
     user = get_current_user(request)
+    if request.method == 'POST':
+        from api_v1.role_management import end_cover, start_cover
+        action = request.POST.get('action')
+        if action == 'assign_cover':
+            data = {
+                'role': request.POST.get('cover_role'),
+                'cover_staff_id': request.POST.get('cover_staff_id'),
+                'until': request.POST.get('cover_until') or None,
+                'reason': request.POST.get('cover_reason') or '',
+            }
+            resp = start_cover(data, user)
+            if resp.status_code == 201:
+                messages.success(request, 'Temporary cover assigned.')
+            else:
+                import json as _json
+                try:
+                    _body = _json.loads(resp.content)
+                    messages.error(request, _body.get(
+                        'message', 'Could not assign cover.'))
+                except Exception:
+                    messages.error(request, 'Could not assign cover.')
+            return redirect('accounts:staff_list')
+        if action == 'end_cover':
+            resp = end_cover(request.POST.get('assignment_id'), user)
+            if resp.status_code == 200:
+                messages.success(request, 'Temporary cover ended.')
+            else:
+                messages.error(request, 'Could not end cover.')
+            return redirect('accounts:staff_list')
     staff = User.objects.exclude(status='dismissed').order_by('status', 'full_name')
-    return render(request, 'accounts/staff_list.html', {'current_user': user, 'staff': staff})
+    from api_v1.models import RoleAssignment
+    from api_v1.role_management import ROLE_TITLES, roles_payload
+    active_covers = []
+    for row in RoleAssignment.objects.filter(
+            is_current=True, is_cover=True).order_by('role'):
+        cover_user = User.objects.filter(pk=row.user_id).first()
+        holder = User.objects.filter(
+            pk=row.covers_user_id).first() if row.covers_user_id else None
+        active_covers.append({
+            'id': row.pk, 'role': row.role,
+            'role_title': ROLE_TITLES.get(row.role, row.role),
+            'cover_name': cover_user.full_name if cover_user else '',
+            'holder_name': holder.full_name if holder else '',
+            'vacant': holder is None,
+            'until': row.cover_until,
+        })
+    cover_staff = [u for u in staff
+                   if u.status == 'active' and u.role != 'md']
+    return render(request, 'accounts/staff_list.html', {
+        'current_user': user, 'staff': staff,
+        'cover_roles': roles_payload(),
+        'cover_staff': cover_staff,
+        'active_covers': active_covers,
+    })
 
 
 def _role_changed(staff, role, store_type):

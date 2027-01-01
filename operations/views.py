@@ -4,7 +4,8 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Case, When, IntegerField, Sum, Value
 from django.db.models.functions import Coalesce
-from accounts.mixins import forbidden_response
+from accounts.mixins import (forbidden_response, cover_legacy,
+    effective_legacy_roles)
 from django.shortcuts import get_object_or_404, redirect, render
 from accounts.models import User
 from audit.utils import log_action
@@ -23,7 +24,8 @@ def access(*roles, store_types=('raw',), md_read=False):
             if not user_id:
                 return redirect('login')
             user = User.objects.filter(pk=user_id, status='active').first()
-            if not user or request.session.get('impersonate_id') or request.session.get('user_id') != user_id or (user.role not in roles and not (md_read and user.role=='md' and request.method!='POST')) or (user.role == 'store_officer' and user.store_type not in store_types):
+            _cover_role, _cover_store = cover_legacy(user) if user else (None, None)
+            if not user or request.session.get('impersonate_id') or request.session.get('user_id') != user_id or (not (effective_legacy_roles(user) & set(roles)) and not (md_read and user.role=='md' and request.method!='POST')) or ((user.role == 'store_officer' and user.store_type not in store_types) and not (_cover_role == 'store_officer' and _cover_store in store_types)):
                 return forbidden_response(request)
             request.ops_user = user
             return fn(request, *args, **kwargs)

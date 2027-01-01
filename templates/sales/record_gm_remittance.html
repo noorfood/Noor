@@ -1,9 +1,11 @@
 {% extends 'rebuild/base.html' %}{% load humanize %}
-{% block title %}Send Direct Sale Money to Company — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Send Direct Sale Money to Company{% endblock %}
+{% block title %}Send Money to MD — Noor Foods{% endblock %}{% block nav_commerce %}active{% endblock %}{% block breadcrumb %}Send Money to MD{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">REMITTANCE</div><h1>Send direct sale money to company</h1></div></div>
+<div class="page-heading"><div><div class="eyebrow">REMITTANCE</div><h1>Send money to MD</h1></div></div>
 <div class="metric-grid">
-<div class="metric-card"><div class="metric-top"><span class="metric-label">Direct sales not yet sent to MD</span></div><span class="metric-value">₦{{ outstanding|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Direct sales not yet sent to MD</span></div><span class="metric-value">₦{{ pools.direct_sales.available|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Sales Manager money not yet sent to MD</span></div><span class="metric-value">₦{{ pools.sales_manager_money.available|floatformat:0|intcomma }}</span></div>
+<div class="metric-card"><div class="metric-top"><span class="metric-label">Bran not yet sent to MD</span></div><span class="metric-value">₦{{ pools.bran_money.available|floatformat:0|intcomma }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Sent — Pending MD confirmation</span></div><span class="metric-value">₦{{ gm_pending|floatformat:0|intcomma }}</span></div>
 <div class="metric-card"><div class="metric-top"><span class="metric-label">Available to send</span></div><span class="metric-value">₦{{ cash_available|floatformat:0|intcomma }}</span></div>
 </div>
@@ -11,6 +13,7 @@
 <section class="panel form-panel"><div class="form-heading"><h2>Remittance</h2></div>
 <form method="post">{% csrf_token %}
 <div class="form-grid">
+<div class="field"><label for="id_source">Source</label><select id="id_source" name="source" required><option value="">Select source</option><option value="direct_sales">Direct sales — ₦{{ pools.direct_sales.available|floatformat:0|intcomma }} available</option><option value="sales_manager_money">Sales Manager money — ₦{{ pools.sales_manager_money.available|floatformat:0|intcomma }} available</option><option value="bran_money">Bran — ₦{{ pools.bran_money.available|floatformat:0|intcomma }} available</option></select></div>
 <div class="field"><label for="id_date">Date</label><input type="date" id="id_date" name="date" value="{{ today|date:'Y-m-d' }}" required></div>
 <div class="field"><label for="id_cash">Cash (₦)</label><input type="number" id="id_cash" name="amount_cash" step="0.01" min="0" value="0"></div>
 <div class="field"><label for="id_transfer">Transfer (₦)</label><input type="number" id="id_transfer" name="amount_transfer" step="0.01" min="0" value="0"></div>

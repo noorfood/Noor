@@ -2,7 +2,7 @@
 <div class="record-list">
 <div class="record-row"><div><strong>Sales Managers</strong><span>Sold money not sent to GM ₦{{ owed.sm_sold_not_sent|floatformat:0|intcomma }} + unsold packs ₦{{ owed.sm_unsold_value|floatformat:0|intcomma }}</span></div><span class="record-value">₦{{ owed.sales_managers|floatformat:0|intcomma }}</span></div>
 <div class="record-row"><div><strong>Warehouses</strong><span>Unpaid packs still with warehouses, at the MD warehouse price</span></div><span class="record-value">₦{{ owed.warehouses|floatformat:0|intcomma }}</span></div>
-<div class="record-row"><div><strong>General Manager</strong><span>Direct sales ₦{{ owed.direct_not_yet_sent|floatformat:0|intcomma }} + Sales Manager money ₦{{ owed.manager_not_yet_sent|floatformat:0|intcomma }}, not yet sent to MD</span></div><span class="record-value">₦{{ owed.general_manager|floatformat:0|intcomma }}</span></div>
+<div class="record-row"><div><strong>General Manager</strong><span>Direct sales ₦{{ owed.direct_not_yet_sent|floatformat:0|intcomma }} + Sales Manager money ₦{{ owed.manager_not_yet_sent|floatformat:0|intcomma }} + Bran ₦{{ owed.bran_not_yet_sent|floatformat:0|intcomma }}, not yet sent to MD</span></div><span class="record-value">₦{{ owed.general_manager|floatformat:0|intcomma }}</span></div>
 <div class="record-row"><div><strong>Total owed</strong></div><span class="record-value"><strong>₦{{ owed.total|floatformat:0|intcomma }}</strong></span></div>
 {% if owed.gm_to_md_pending %}<div class="record-row"><div><strong>Sent to MD — Pending</strong><span>Waiting for MD confirmation; not counted as debt above</span></div><span class="record-value">₦{{ owed.gm_to_md_pending|floatformat:0|intcomma }}</span></div>{% endif %}
 </div></section>{% endif %}
