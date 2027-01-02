@@ -36,8 +36,10 @@ def shortage_context(user, obj, unit='bags'):
     """Shortage record (Sarah 2026-12-31): shown as its own record
     waiting for the MD — OK, close / Send back — never as a Settle."""
     qty = getattr(obj, 'shortage_qty', 0) or 0
-    if not qty and getattr(obj, 'status', '') not in (
-            'shortage_waiting_md', 'closed_with_shortage'):
+    # Genuine shortage only (2027-01-02): a shortage status with
+    # zero quantity means no shortage was ticked -- the handover
+    # is simply waiting for its receiver, no shortage panel.
+    if not qty:
         return {'shortage': None}
     return {'shortage': {
         'status': obj.status,

@@ -696,8 +696,19 @@ def _receipt_out(obj, reference, status, quantity, date, verified,
     _rtype = (obj.kind if obj.__class__.__name__ == "ApiRecord"
               else RECORD_TYPES.get(obj.__class__.__name__,
                                     obj.__class__.__name__))
+    from .serializers import (genuine_shortage, quantity_label,
+                              unit_for_class)
+    _unit = unit_for_class(obj.__class__.__name__)
+    if status in ("shortage_waiting_md", "closed_with_shortage") \
+            and not genuine_shortage(obj):
+        # No shortage ticked: never label a receipt as shortage.
+        status = ("pending" if status == "shortage_waiting_md"
+                  else "accepted")
     out = {"reference": reference, "status": status,
            "status_label": plain_label(status), "quantity": quantity,
+           "unit": _unit,
+           "unit_label": "₦" if _unit == "naira" else _unit,
+           "quantity_label": quantity_label(quantity, _unit),
            "date": date.isoformat() if hasattr(date, "isoformat") else date,
            "verified": verified}
     if not full or not _receipt_full_allowed(obj, user, role):
@@ -807,7 +818,7 @@ def build_export_csv(report, params):
         if report == "weekly" and not date_from:
             today = timezone.localdate()
             date_from = (today - timedelta(days=today.weekday())).isoformat()
-        writer.writerow(["source", "id", "date", "buyer", "material", "packs_or_qty",
+        writer.writerow(["source", "id", "date", "buyer", "material", "packs",
                          "unit_price", "total", "status"])
         n = 0
         Reported = _model("commerce.ReportedSale")
@@ -833,7 +844,7 @@ def build_export_csv(report, params):
     if report == "deliveries":
         writer.writerow(["id", "date", "warehouse_name",
                          "state", "delivery_name", "supply_to",
-                         "driver_name", "material", "quantity", "status"])
+                         "driver_name", "material", "packs", "status"])
         n = 0
         for s in ranged(_model("finished_store.WarehouseDelivery").objects.all()).order_by("date", "id")[:5000]:
             writer.writerow([s.pk, s.date,

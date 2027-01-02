@@ -104,8 +104,9 @@ class QrReceiptTests(TestCase):
         r = self.client.get(f"/api/v1/receipts/{data['reference']}/")
         self.assertEqual(r.status_code, 200, r.content)
         out = r.json()["data"]
-        self.assertEqual(set(out), {"reference", "status", "status_label",
-                                    "quantity", "date", "verified"})
+        self.assertEqual(set(out), {"reference", "status", "status_label", "quantity",
+                                    "unit", "unit_label",
+                                    "quantity_label", "date", "verified"})
         self.assertFalse(out["verified"])
 
     def test_unknown_reference_404(self):

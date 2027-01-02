@@ -1847,6 +1847,20 @@ def _dashboard_figures_impl(role, user, month=None):
             figures.setdefault(_k, _v)
         from .corrections_20261229d import md_cards
         figures["cards"] = md_cards(figures)
+        # Canonical deduped card list (Sarah 2027-01-02): one card
+        # per key -- company_packs appears exactly once. Screens
+        # should render this list, not balances+cards+stages merged
+        # (which duplicated the same packs under several keys).
+        figures["dashboard_cards"] = [
+            {"key": _k, **_v} for _k, _v in figures["cards"].items()]
+        _seen = set(); _deduped = []
+        for _b in figures.get("balances") or []:
+            _uk = _b.get("unique_key") or (
+                f"{_b.get('key')}_{_b.get('material')}")
+            if _uk in _seen:
+                continue
+            _seen.add(_uk); _deduped.append(_b)
+        figures["balances"] = _deduped
     return figures
 
 
@@ -3721,10 +3735,13 @@ def _handover_row(kind, obj, cache, sender_id, receiver_id, material,
         if unit == "naira" else num_qty(
             getattr(obj, "bags", None) or getattr(obj, "packs", None)
             or getattr(obj, "quantity", None) or quantity),
+        "quantity_label": (f"₦{quantity}" if unit == "naira"
+                           else f"{quantity} {unit}" if unit else None),
         "shortage_qty": getattr(obj, "shortage_qty", 0) or 0,
+        # Genuine shortage only: quantity actually ticked > 0.
         "shortage_confirmed": bool(
             (getattr(obj, "shortage_qty", 0) or 0) > 0
-            or getattr(obj, "status", "") in (
+            and getattr(obj, "status", "") in (
                 "closed_with_shortage", "shortage_waiting_md")),
         "shortage_quantity": getattr(obj, "shortage_qty", 0) or 0,
         "missing_quantity": getattr(obj, "shortage_qty", 0) or 0,
@@ -3902,7 +3919,8 @@ def _handover_viewer(r, user, role=None):
     if actor_role:
         waiting = role == actor_role and direction != "outgoing"
         r["viewer_status"] = "waiting" if waiting else "pending"
-        r["status_label"] = "Waiting" if waiting else "Pending"
+        r["status_label"] = ("Waiting for your decision" if waiting
+                             else "Pending")
         if waiting:
             direction = "incoming"
     elif st in ("pending", "pending_md", "pending_gm"):
@@ -3911,7 +3929,8 @@ def _handover_viewer(r, user, role=None):
             st == "pending_gm" and role == "gm")
         r["viewer_status"] = "waiting" if waiting else "pending"
         r["status_label"] = ("Waiting for MD" if waiting and st == "pending_md"
-                             else "Waiting" if waiting else "Pending")
+                             else "Waiting for your decision" if waiting
+                             else "Pending")
         if waiting and direction == "oversight":
             direction = "incoming"
     elif r.get("dispute_stage") in (
@@ -3930,8 +3949,26 @@ def _handover_viewer(r, user, role=None):
         r["viewer_status"] = "confirm_return"
         r["status_label"] = "Confirm return"
     elif st == "partial":
-        r["viewer_status"] = "partial"
-        r["status_label"] = "Part received"
+        _actor = direction == "incoming" or (
+            r["type"] in ("warehouse-deliveries", "bran-collections")
+            and role == "gm" and direction != "outgoing")
+        r["viewer_status"] = "waiting" if _actor else "partial"
+        r["status_label"] = ("Waiting for your decision" if _actor
+                             else "Part received")
+        r["part_received"] = True
+        if _actor:
+            direction = "incoming"
+    elif st == "shortage_waiting_md" and not (
+            (r.get("shortage_qty") or 0) > 0):
+        # No shortage ticked: normal handover waiting for receiver.
+        r["status"] = "pending"
+        r["viewer_status"] = ("waiting" if direction == "incoming"
+                              else "pending")
+        r["status_label"] = ("Waiting for your decision"
+                             if direction == "incoming" else "Pending")
+    elif st == "shortage_waiting_md":
+        r["viewer_status"] = "waiting" if role == "md" else "pending"
+        r["status_label"] = "Shortage: waiting for MD"
     else:
         r["viewer_status"] = st
         r["status_label"] = plain_label(st)
@@ -4002,10 +4039,23 @@ def period_handovers(start=None, end=None, user=None, role=None):
     (None = all time) for the existing report summary periods
     (daily/weekly/monthly/all). MD and GM see all rows; other roles
     see only rows they are a party to."""
+    def _local_day(iso):
+        # created_at/decided_at are UTC ISO strings; report periods
+        # are local (WAT) days. Slicing the UTC date drops handovers
+        # made after midnight local (23:xx UTC) from "today".
+        if not iso:
+            return ""
+        try:
+            from datetime import datetime as _dt
+            return timezone.localtime(
+                _dt.fromisoformat(str(iso).replace("Z", "+00:00"))
+            ).date().isoformat()
+        except Exception:
+            return str(iso)[:10]
     rows = []
     for r in _all_handover_rows():
-        sent = (r["created_at"] or "")[:10] or r["date"] or ""
-        decided = (r["decided_at"] or "")[:10]
+        sent = _local_day(r["created_at"]) or r["date"] or ""
+        decided = _local_day(r["decided_at"])
         def _in(d):
             return bool(d) and (start is None or d >= start.isoformat()) \
                 and (end is None or d <= end.isoformat())
@@ -4040,7 +4090,7 @@ def daily_handovers(on, user=None, role=None):
 
 
 # ------------------------------------------------- 2026-12-29c ----
-def _enrich_row(r, action_label=None):
+def _enrich_row(r, action_label=None, actor=False):
     from .serializers import receipt_number_for, RESOURCE_LABELS
     r = dict(r)
     resource = r.get("resource") or r.get("type")
@@ -4055,29 +4105,63 @@ def _enrich_row(r, action_label=None):
     r["record_label"] = (
         f"{RESOURCE_LABELS.get(resource, 'Record')} "
         f"{r['receipt_number']}")
+    _genuine_shortage = (r.get("status") == "shortage_waiting_md"
+                         and (r.get("shortage_qty") or 0) > 0)
+    if r.get("status") == "shortage_waiting_md" \
+            and not _genuine_shortage:
+        r["status"] = "pending"
+        r["shortage_confirmed"] = False
     if action_label:
         r["action_label"] = action_label
     elif not r.get("action_label"):
         r["action_label"] = (
-            "Review" if r.get("status") == "shortage_waiting_md"
+            "Review" if _genuine_shortage
             else "Confirm return" if r.get("status") in (
                 "returned", "rejected")
             or r.get("dispute_stage") == "rejected_waiting_sender"
             else "Send to GM to reconcile"
             if r.get("dispute_stage") == "against_waiting_md"
             else "Settle" if r.get("dispute_stage") == "with_gm_reconcile"
-            else "Confirm")
+            else "Confirm" if resource == "money-handovers"
+            else "Accept")
     if r.get("dispute_stage"):
         from .handover_ops import STAGE_LABELS as _SL2
         if r["dispute_stage"] in _SL2:
             r["status_label"] = _SL2[r["dispute_stage"]]
-    if r.get("status") == "shortage_waiting_md":
+    if _genuine_shortage:
         r["status_label"] = "Shortage: waiting for MD"
         r["viewer_status"] = "waiting"
         r["md_actions"] = [
             {"decision": "close", "label": "OK, close"},
             {"decision": "return",
              "label": "Send back for correction"}]
+    elif r.get("status") in ("pending", "partial", "pending_gm") \
+            and not r.get("dispute_stage") \
+            and (actor or r.get("direction") == "incoming"):
+        # Needs-action row = waiting receiver: explicit actions.
+        # (Who-holds oversight rows keep their neutral label.)
+        r["viewer_status"] = "waiting"
+        r["status_label"] = "Waiting for your decision"
+        _verb = ("confirm" if resource in ("money-handovers",
+                                           "bran-collections")
+                 else "verify" if resource == "warehouse-deliveries"
+                 else "accept")
+        r["actions"] = [
+            {"action": "accept",
+             "label": "Confirm" if _verb == "confirm" else "Accept",
+             "endpoint": f"/api/v1/{resource}/{r.get('id')}/{_verb}/"},
+            {"action": "part_accept",
+             "label": ("Part confirm" if _verb == "confirm"
+                       else "Part accept"),
+             "endpoint": f"/api/v1/{resource}/{r.get('id')}/{_verb}/"},
+            {"action": "reject", "label": "Reject",
+             "endpoint": f"/api/v1/{resource}/{r.get('id')}/reject/"}]
+        r["available_actions"] = ["accept", "part_accept", "reject"]
+        r["can_accept"] = r["can_part_accept"] = r["can_reject"] = True
+    if r.get("quantity") is not None and r.get("unit"):
+        r["quantity_label"] = (f"₦{r['quantity']}"
+                               if r["unit"] == "naira"
+                               else f"{r['quantity']} {r['unit']}")
     return r
 
 
@@ -4108,7 +4192,7 @@ def _needs_action_rows_impl(user, role=None):
             confirmed = _money_confirmed_amount(r["id"])
             if confirmed > 0:
                 continue  # decided send; shortfall stays owing
-        rows.append(_enrich_row(r))
+        rows.append(_enrich_row(r, actor=True))
     seen = {(r["type"], r["id"]) for r in rows}
     # Reject/return dispute: MD sends to GM, GM settles. Actor only.
     _want_stage = {"md": "against_waiting_md",
@@ -4120,7 +4204,7 @@ def _needs_action_rows_impl(user, role=None):
             if (r["type"], r["id"]) in seen:
                 continue
             _handover_viewer(r, user, role)
-            rows.append(_enrich_row(r))
+            rows.append(_enrich_row(r, actor=True))
             seen.add((r["type"], r["id"]))
     cache = {}
     # Shortages waiting for MD (all record types).
@@ -4232,7 +4316,7 @@ def _needs_action_rows_impl(user, role=None):
                     "bran-collections", o, cache, o.recorded_by_id,
                     user.pk, o.material,
                     (o.bags or 0) - (o.confirmed_bags or 0), "bags")
-                rows.append(_enrich_row(row, "Review"))
+                rows.append(_enrich_row(row, "Accept", actor=True))
                 seen.add(("bran-collections", o.pk))
     # Reverse-acceptance requests waiting for MD.
     if role == "md":

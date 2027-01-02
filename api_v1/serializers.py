@@ -109,6 +109,62 @@ def _add_labels(out):
     return out
 
 
+# Sarah 2027-01-02: one unit truth. Every payload that carries a
+# quantity must also carry its unit + a ready-made quantity_label so
+# no screen has to guess.
+UNIT_BY_CLASS = {
+    "RawMaterialReceipt": "bags", "CleaningJob": "bags",
+    "ProductionTransfer": "bags", "BranReceipt": "bags",
+    "BrandSale": "bags", "BranCollection": "bags",
+    "MillingRecord": "bags", "PackagingRecord": "packs",
+    "FinishedHandover": "packs", "SalesGoodsHandover": "packs",
+    "WarehouseDelivery": "packs", "WarehouseReturn": "packs",
+    "ReportedSale": "packs", "DirectSalePayment": "packs",
+    "SalesDistributionRecord": "packs", "SalesResult": "packs",
+    "MoneyHandover": "naira", "OperationalExpense": "naira",
+}
+UNIT_BY_RESOURCE = {
+    "raw-receipts": "bags", "cleaning-jobs": "bags",
+    "production-handovers": "bags", "bran-receipts": "bags",
+    "bran-sales": "bags", "bran-collections": "bags",
+    "bran/collections": "bags", "milling-records": "bags",
+    "packaging-records": "packs", "finished-handovers": "packs",
+    "sales-handovers": "packs", "direct-sales-issues": "packs",
+    "warehouse-deliveries": "packs", "warehouse-returns": "packs",
+    "reported-sales": "packs", "direct-sales": "packs",
+    "distributions": "packs", "team-sales": "packs",
+    "money-handovers": "naira", "expenses": "naira",
+}
+HANDOVER_CLASSES = ("ProductionTransfer", "FinishedHandover",
+                    "SalesGoodsHandover", "MoneyHandover",
+                    "WarehouseDelivery", "BranCollection")
+
+
+def unit_for_class(cls):
+    return UNIT_BY_CLASS.get(cls)
+
+
+def unit_for_resource(resource):
+    return UNIT_BY_RESOURCE.get(str(resource or ""))
+
+
+def quantity_label(quantity, unit):
+    if quantity is None or not unit:
+        return None
+    if unit == "naira":
+        return f"₦{quantity}"
+    return f"{quantity} {unit}"
+
+
+def genuine_shortage(obj):
+    """A shortage exists only when a shortage quantity was actually
+    ticked/recorded (>0). A shortage status with zero quantity is a
+    legacy/corrupt row, never a shortage waiting for the MD."""
+    return (int(getattr(obj, "shortage_qty", 0) or 0) > 0
+            and str(getattr(obj, "status", "") or "") in (
+                "shortage_waiting_md", "closed_with_shortage"))
+
+
 
 RECORD_TYPES = {
     "ReportedSale": "reported-sales", "MoneyHandover": "money-handovers",
@@ -360,38 +416,78 @@ def serialize(obj, role=None, user=None):
                     if _tgt else None))
         out["material"] = _mat
         out["material_label"] = _mat.title() if _mat else None
+        # Quantity + unit from the REAL record (2027-01-02): bags
+        # for procurement/cleaning/production/bran, packs for
+        # finished/sales/warehouse, naira for money. Shortage qty
+        # only for a genuine shortage; a pending handover shows
+        # its remaining quantity, never a shortage figure.
+        _unit = unit_for_resource(_res) or (
+            unit_for_class(_tgt.__class__.__name__) if _tgt else None) \
+            or _pl.get("unit")
+        _genuine = bool(_tgt is not None and genuine_shortage(_tgt))
         _qty = None; _amt = None
         if _tgt is not None:
-            _qty = next((getattr(_tgt, a, None) for a in (
-                "shortage_qty", "bags", "packs", "quantity",
-                "issued_bags", "qty_sold", "num_bags")
-                if getattr(_tgt, a, None) not in (None, 0)), None)
-            if getattr(_tgt, "status", "") == "shortage_waiting_md":
+            if _genuine:
                 _qty = getattr(_tgt, "shortage_qty", None)
+            else:
+                _sent = next((getattr(_tgt, a, None) for a in (
+                    "bags", "packs", "quantity", "issued_bags",
+                    "qty_sold", "num_bags", "qty_sacks")
+                    if getattr(_tgt, a, None) is not None), None)
+                _recv = next((getattr(_tgt, a, None) for a in (
+                    "received_bags", "received_packs",
+                    "received_quantity", "confirmed_bags")
+                    if getattr(_tgt, a, None) is not None), 0)
+                _qty = (_sent - (_recv or 0)
+                        if isinstance(_sent, (int, float))
+                        and str(getattr(_tgt, "status", "")) in (
+                            "pending", "partial", "pending_gm")
+                        else _sent)
             _amt = next((getattr(_tgt, a, None) for a in (
                 "amount", "total", "total_sale_value", "total_amount")
                 if getattr(_tgt, a, None) is not None), None)
         if _qty is None:
-            _qty = _pl.get("quantity") or _pl.get("shortage_qty") \
-                or _pl.get("bags") or _pl.get("packs")
+            _qty = _pl.get("quantity") or _pl.get("bags") \
+                or _pl.get("packs") or (
+                    _pl.get("shortage_qty") if _genuine else None)
         if _amt is None:
             _amt = _pl.get("amount") or _pl.get("total")
         out["quantity"] = _qty
+        out["unit"] = _unit
+        out["unit_label"] = ("₦" if _unit == "naira" else _unit)
+        out["quantity_label"] = quantity_label(_qty, _unit)
         out["amount"] = (format(decimal.Decimal(str(_amt)), "f")
                          if _amt is not None else None)
         _kind = obj.kind or ""
-        if _tgt is not None and getattr(_tgt, "status", "") == \
-                "shortage_waiting_md":
+        _tgt_status = str(getattr(_tgt, "status", "") or "") \
+            if _tgt is not None else ""
+        if _genuine and _tgt_status == "shortage_waiting_md":
+            out["viewer_status"] = "waiting" if out["needs_action"] \
+                else "pending"
+            out["status_label"] = "Shortage: waiting for MD"
+        elif _tgt_status in ("pending", "partial", "pending_gm"):
+            out["viewer_status"] = ("waiting" if out["needs_action"]
+                                    else "pending")
+            out["status_label"] = ("Waiting for your decision"
+                                   if out["needs_action"]
+                                   else "Pending")
+        elif _tgt_status:
+            out["viewer_status"] = _tgt_status
+            out["status_label"] = plain_label(_tgt_status)
+        if _genuine and _tgt_status == "shortage_waiting_md":
             _action = "Review"
         elif _kind in ("cleaning_count_difference", "needs_review",
                        "shortage_waiting_md", "discrepancy",
                        "damaged_decision_needed",
-                       "correction_requested",
-                       "warehouse_waiting_verification",
-                       "bran_confirm_needed"):
+                       "correction_requested"):
             _action = "Review"
-        elif _kind in ("money_waiting", "handover_waiting",
-                       "cleaning_return_waiting", "returns_waiting"):
+        elif _kind in ("warehouse_waiting_verification",
+                       "bran_confirm_needed"):
+            _action = "Accept"
+        elif _kind == "handover_waiting":
+            _action = "Accept"
+        elif _kind in ("money_waiting", "cleaning_return_waiting",
+                       "returns_waiting"):
             _action = "Confirm"
         elif _kind in ("handover_returned", "money_returned"):
             _action = "Confirm return"
@@ -571,21 +667,24 @@ def serialize(obj, role=None, user=None):
     _sq = getattr(obj, "shortage_qty", None)
     if _sq is not None or getattr(obj, "status", "") in (
             "closed_with_shortage", "shortage_waiting_md"):
-        out["shortage_confirmed"] = bool(
-            (_sq or 0) > 0
-            or getattr(obj, "status", "") in (
-                "closed_with_shortage", "shortage_waiting_md"))
-        out["shortage_quantity"] = _sq or 0
-        out["missing_quantity"] = _sq or 0
-        out["shortage_status"] = getattr(obj, "status", "")
+        # Genuine shortage only (2027-01-02): quantity actually
+        # ticked > 0. Zero-quantity shortage fields on a normal
+        # pending handover must read as NO shortage everywhere.
+        _genuine = genuine_shortage(obj)
+        out["shortage_confirmed"] = _genuine
+        out["shortage_quantity"] = (_sq or 0) if _genuine else 0
+        out["missing_quantity"] = out["shortage_quantity"]
+        out["shortage_status"] = (
+            getattr(obj, "status", "") if _genuine else None)
         out["shortage_decision"] = (
-            "pending" if getattr(obj, "status", "")
+            "pending" if _genuine and getattr(obj, "status", "")
             == "shortage_waiting_md"
-            else "closed" if getattr(obj, "status", "")
+            else "closed" if _genuine and getattr(obj, "status", "")
             == "closed_with_shortage"
             else getattr(obj, "shortage_md_decision", "") or None)
-        out["shortage_waiting_md"] = (
-            getattr(obj, "status", "") == "shortage_waiting_md")
+        out["shortage_waiting_md"] = bool(
+            _genuine
+            and getattr(obj, "status", "") == "shortage_waiting_md")
         out["md_decision_required"] = out["shortage_waiting_md"]
         if out["shortage_waiting_md"]:
             out["action_label"] = "Review"
@@ -1085,6 +1184,11 @@ def serialize(obj, role=None, user=None):
                         "oversight")
     _st = str(getattr(obj, "status", "") or "")
     _cls = obj.__class__.__name__
+    if _cls == "Notification" and out.get("status_label"):
+        # Notification branch already derived viewer/status from the
+        # real target record; generic fallback must not overwrite it
+        # with "Recorded".
+        _st = "__notification__"
     if _cls == "DirectSalePayment":
         _st = "completed"  # even for a legacy pending_md/confirmed row
     if _cls == "OperationalExpense" and _st == "pending":
@@ -1103,7 +1207,8 @@ def serialize(obj, role=None, user=None):
         out["viewer_status"] = "waiting" if _waiting else "pending"
         out["status_label"] = (
             "Waiting for MD" if _waiting and _cls == "DirectSalePayment"
-            else "Waiting" if _waiting else "Pending")
+            else "Waiting for your decision" if _waiting
+            else "Pending")
         if _waiting:
             out["direction"] = "incoming"
     elif _st == "pending_md":
@@ -1111,14 +1216,17 @@ def serialize(obj, role=None, user=None):
         out["status_label"] = "Waiting for MD" if role == "md" else "Pending"
     elif _st == "pending_gm":
         out["viewer_status"] = "waiting" if role == "gm" else "pending"
-        out["status_label"] = "Waiting" if role == "gm" else "Pending"
+        out["status_label"] = ("Waiting for your decision"
+                               if role == "gm" else "Pending")
     elif _cls == "MoneyHandover" and out.get("status") == "partial":
         out["viewer_status"] = "partial"
         out["status_label"] = "Partial"
     elif _st == "pending":
         out["viewer_status"] = ("waiting" if out["direction"] == "incoming"
                                 else "pending")
-        out["status_label"] = plain_label(out["viewer_status"])
+        out["status_label"] = ("Waiting for your decision"
+                               if out["viewer_status"] == "waiting"
+                               else "Pending")
     elif _st in ("returned", "rejected") and _cls in (
             "ProductionTransfer", "FinishedHandover", "SalesGoodsHandover",
             "MoneyHandover"):
@@ -1126,20 +1234,35 @@ def serialize(obj, role=None, user=None):
                                 if out["direction"] == "outgoing"
                                 else "returned")
         out["status_label"] = plain_label(out["viewer_status"])
-    elif _st == "shortage_waiting_md":
-        # Shortage status wins over any legacy dispute stage.
+    elif _st == "shortage_waiting_md" and genuine_shortage(obj):
+        # Genuine shortage (quantity ticked) wins over dispute stage.
         out["viewer_status"] = "waiting" if role == "md" else "pending"
         out["status_label"] = "Shortage: waiting for MD"
         out["action_label"] = "Review" if role == "md" else None
         out["needs_action"] = role == "md"
         out["dispute_stage"] = None
         out["dispute_actions"] = []
-    elif _st == "closed_with_shortage":
+    elif _st == "shortage_waiting_md":
+        # Zero-quantity shortage status = no shortage was ticked:
+        # this is a normal handover still waiting for its receiver.
+        out["status"] = "pending"
+        out["viewer_status"] = ("waiting"
+                                if out["direction"] == "incoming"
+                                else "pending")
+        out["status_label"] = ("Waiting for your decision"
+                               if out["viewer_status"] == "waiting"
+                               else "Pending")
+    elif _st == "closed_with_shortage" and genuine_shortage(obj):
         out["viewer_status"] = "closed_with_shortage"
         out["status_label"] = "Closed with shortage"
         out["needs_action"] = False
         out["dispute_stage"] = None
         out["dispute_actions"] = []
+    elif _st == "closed_with_shortage":
+        out["status"] = "accepted"
+        out["viewer_status"] = "accepted"
+        out["status_label"] = "Accepted"
+        out["needs_action"] = False
     elif _dispute and _dispute["dispute_stage"] in (
             "rejected_waiting_sender", "against_waiting_md",
             "with_gm_reconcile"):
@@ -1154,13 +1277,22 @@ def serialize(obj, role=None, user=None):
         out["viewer_status"] = "partial"
         out["status_label"] = "Partial"
     elif _st == "partial":
-        out["viewer_status"] = "partial"
-        out["status_label"] = ("Partial" if _cls == "MoneyHandover"
-                               else "Part received")
+        _actor = (out["direction"] == "incoming"
+                  or (_cls in ("WarehouseDelivery", "BranCollection")
+                      and role == "gm"
+                      and out["direction"] != "outgoing"))
+        out["viewer_status"] = "waiting" if _actor else "partial"
+        out["status_label"] = (
+            "Waiting for your decision" if _actor
+            else "Partial" if _cls == "MoneyHandover"
+            else "Part received")
+        out["part_received"] = True
     elif _cls == "OperationalExpense" and _st == "approved":
         out["viewer_status"] = "complete"
         out["status_label"] = "Complete"
         out["needs_action"] = False
+    elif _st == "__notification__":
+        pass
     elif _st:
         out["viewer_status"] = _st
         out["status_label"] = plain_label(_st)
@@ -1209,6 +1341,149 @@ def serialize(obj, role=None, user=None):
             "private": True}
     from .qr import payload_for_obj
     out["qr_payload"] = payload_for_obj(obj)
+    # ---- Handover actor/action/unit contract (Sarah 2027-01-02) ----
+    # Detail, list, needs-action and notification must agree: the
+    # person who must act gets needs_action + explicit actions, the
+    # sender gets Pending + no actions, shortage only when genuine,
+    # and quantity always carries its unit (bags/packs/kg/naira).
+    _unit = unit_for_class(_cls)
+    if _unit:
+        out["unit"] = _unit
+        out["unit_label"] = "₦" if _unit == "naira" else _unit
+    if _cls == "MillingRecord":
+        out["flour_kg"] = out.get("powder_kg")
+        out["flour_unit"] = "kg"
+        out["quantity"] = out.get("bags")
+    elif _cls == "PackagingRecord":
+        out["flour_kg"] = out.get("powder_used_kg")
+        out["flour_unit"] = "kg"
+        out["quantity"] = out.get("packs")
+    elif _cls == "RawMaterialReceipt":
+        out["quantity"] = out.get("num_bags")
+    elif _cls in ("BranReceipt", "BrandSale"):
+        out["quantity"] = out.get("qty_sacks")
+    elif _cls == "DirectSalePayment":
+        out["quantity"] = out.get("qty_sold")
+    elif _cls == "SalesResult":
+        out["quantity"] = out.get("qty_sold")
+    elif _cls == "CleaningJob":
+        out["quantity"] = out.get("remaining_quantity",
+                                  out.get("issued_bags"))
+    if out.get("quantity") is not None and _unit:
+        out["quantity_label"] = quantity_label(out["quantity"], _unit)
+    if out.get("sent_quantity") is not None and _unit:
+        out["sent_quantity_label"] = quantity_label(
+            out["sent_quantity"], _unit)
+    if out.get("received_quantity") is not None and _unit:
+        out["received_quantity_label"] = quantity_label(
+            out["received_quantity"], _unit)
+    if out.get("remaining_quantity") is not None and _unit:
+        out["remaining_quantity_label"] = quantity_label(
+            out["remaining_quantity"], _unit)
+    out.setdefault("needs_action", False)
+    if _cls in HANDOVER_CLASSES:
+        _res2 = RECORD_TYPES.get(_cls)
+        _eff = str(out.get("status") or _st or "")
+        _genuine = genuine_shortage(obj)
+        _dispute_stage = out.get("dispute_stage") or ""
+        _waiting_receiver = (
+            _eff in ("pending", "partial", "pending_gm")
+            and not _dispute_stage
+            and (out.get("direction") == "incoming"
+                 or (_cls in ("WarehouseDelivery", "BranCollection")
+                     and role == "gm"
+                     and out.get("direction") != "outgoing")))
+        # Money part-confirmed is decided: no receiver action left.
+        if _cls == "MoneyHandover" and out.get("is_decided"):
+            _waiting_receiver = False
+        if _genuine and _st == "shortage_waiting_md":
+            out["needs_action"] = role == "md"
+            out["next_actor_role"] = "md"
+            out["next_actor_id"] = None
+            out["actions"] = (
+                [{"action": "shortage_decision", "decision": "close",
+                  "label": "OK, close",
+                  "endpoint": f"/api/v1/{_res2}/{obj.pk}/shortage-decision/"},
+                 {"action": "shortage_decision", "decision": "return",
+                  "label": "Send back for correction",
+                  "endpoint": f"/api/v1/{_res2}/{obj.pk}/shortage-decision/"}]
+                if role == "md" else [])
+            out["action_label"] = "Review" if role == "md" else None
+        elif _waiting_receiver:
+            out["viewer_status"] = "waiting"
+            out["status_label"] = "Waiting for your decision"
+            out["needs_action"] = True
+            out["direction"] = "incoming"
+            out["next_actor_id"] = _uid
+            out["next_actor_role"] = role
+            if _cls == "MoneyHandover":
+                out["action_label"] = "Confirm"
+                out["actions"] = [
+                    {"action": "accept", "label": "Confirm",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/confirm/"},
+                    {"action": "part_accept", "label": "Part confirm",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/receipts/"},
+                    {"action": "reject", "label": "Reject",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/reject/"}]
+            elif _cls == "WarehouseDelivery":
+                out["action_label"] = "Accept"
+                out["actions"] = [
+                    {"action": "accept", "label": "Accept",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/verify/"},
+                    {"action": "part_accept", "label": "Part accept",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/verify/"},
+                    {"action": "reject", "label": "Reject",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/reject/"}]
+            elif _cls == "BranCollection":
+                out["action_label"] = "Accept"
+                out["actions"] = [
+                    {"action": "accept", "label": "Accept",
+                     "endpoint": "/api/v1/bran/collections/"
+                                 f"{obj.pk}/confirm/"},
+                    {"action": "part_accept", "label": "Part accept",
+                     "endpoint": "/api/v1/bran/collections/"
+                                 f"{obj.pk}/confirm/"},
+                    {"action": "reject", "label": "Reject",
+                     "endpoint": "/api/v1/bran/collections/"
+                                 f"{obj.pk}/reject/"}]
+            else:
+                out["action_label"] = "Accept"
+                out["actions"] = [
+                    {"action": "accept", "label": "Accept",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/accept/"},
+                    {"action": "part_accept", "label": "Part accept",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/accept/"},
+                    {"action": "reject", "label": "Reject",
+                     "endpoint": f"/api/v1/{_res2}/{obj.pk}/reject/"}]
+            out["available_actions"] = [a["action"]
+                                        for a in out["actions"]]
+            out["can_accept"] = True
+            out["can_part_accept"] = True
+            out["can_reject"] = True
+        else:
+            out.setdefault("actions", [])
+            if not out.get("dispute_actions"):
+                out["actions"] = out.get("actions") or []
+            out["available_actions"] = [a.get("action")
+                                        for a in out["actions"]
+                                        if isinstance(a, dict)]
+            out["can_accept"] = False
+            out["can_part_accept"] = False
+            out["can_reject"] = False
+            if _eff in ("pending", "partial", "pending_gm") \
+                    and not _dispute_stage:
+                # Sender/oversight: Pending, receiver is next actor.
+                out["needs_action"] = False
+                if out.get("viewer_status") == "waiting":
+                    out["viewer_status"] = "pending"
+                if out.get("status_label") == \
+                        "Waiting for your decision":
+                    out["status_label"] = "Pending"
+                out["next_actor_id"] = _receiver_id
+                out["next_actor_role"] = (
+                    "gm" if _cls in ("WarehouseDelivery",
+                                     "BranCollection") else None)
+                out["action_label"] = None
     # Nested JSON/dict field values get the same hiding rules as top level.
     cleaned = _clean(out, role)
     # Stage 4: the officer's own milling/packaging tier and cleaning

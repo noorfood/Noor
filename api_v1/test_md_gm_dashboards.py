@@ -136,21 +136,24 @@ class MdGmDashboardTests(TestCase):
         by_key = {b["key"]: b["quantity"] for b in data["balances"]}
         personal = {b["key"] for b in data["balances"]
                     if b.get("scope") != "location"}
+        # Sarah 2027-01-02: ONE packs card per material
+        # (packs_in_hand); goods_* was the same packs duplicated.
         self.assertEqual(personal, {
             "direct_sales_wheat", "direct_sales_maize",
             "manager_money_wheat", "manager_money_maize",
-            "goods_wheat", "goods_maize", "packs_in_hand",
-            "bran_money"})
+            "packs_in_hand", "bran_money"})
         self.assertEqual(by_key["direct_sales_maize"], 15000)
         self.assertEqual(by_key["direct_sales_wheat"], 8000)
         # Sender sold maize only, so all manager money is maize.
         self.assertEqual(by_key["manager_money_maize"], 8100)
         self.assertEqual(by_key["manager_money_wheat"], 0)
-        self.assertEqual(by_key["goods_maize"], 4)
-        self.assertEqual(by_key["goods_wheat"], 3)
+        packs_by_mat = {b["material"]: b["quantity"]
+                        for b in data["balances"]
+                        if b["key"] == "packs_in_hand"}
+        self.assertEqual(packs_by_mat, {"maize": 4, "wheat": 3})
         hist_keys = {h["balance_key"] for h in data["history"]}
         self.assertIn("manager_money_maize", hist_keys)
-        self.assertIn("goods_maize", hist_keys)
+        self.assertIn("packs_in_hand", hist_keys)
         # GM sends half his cash pool (23000 direct + 8100 manager)
         # to MD. Owner 2026-12-26: pending send stays in GM custody
         # until the MD accepts; only then does manager money halve.

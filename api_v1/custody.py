@@ -143,7 +143,7 @@ def _bran_out(c, user=None, role=None):
     if c.status in ("pending_gm", "partial"):
         waiting = role == "gm" and uid != c.recorded_by_id
         viewer = "waiting" if waiting else "pending"
-        label = "Waiting" if waiting else "Pending"
+        label = "Waiting for your decision" if waiting else "Pending"
         direction = "incoming" if waiting else (
             "outgoing" if uid == c.recorded_by_id else "oversight")
     else:
@@ -184,15 +184,67 @@ def _bran_out(c, user=None, role=None):
             "shortage_qty": c.shortage_qty,
             "shortage_confirmed": bool(
                 (c.shortage_qty or 0) > 0
-                or c.status in ("closed_with_shortage", "shortage_waiting_md")),
-            "shortage_quantity": c.shortage_qty or 0,
-            "missing_quantity": c.shortage_qty or 0,
+                and c.status in ("closed_with_shortage", "shortage_waiting_md")),
+            "shortage_quantity": (c.shortage_qty or 0) if (
+                (c.shortage_qty or 0) > 0 and c.status in (
+                    "closed_with_shortage", "shortage_waiting_md")) else 0,
+            "missing_quantity": (c.shortage_qty or 0) if (
+                (c.shortage_qty or 0) > 0 and c.status in (
+                    "closed_with_shortage", "shortage_waiting_md")) else 0,
+            "shortage_status": (c.status if (c.shortage_qty or 0) > 0
+                                and c.status in (
+                                    "closed_with_shortage",
+                                    "shortage_waiting_md") else None),
+            "shortage_waiting_md": bool(
+                (c.shortage_qty or 0) > 0
+                and c.status == "shortage_waiting_md"),
+            "md_decision_required": bool(
+                (c.shortage_qty or 0) > 0
+                and c.status == "shortage_waiting_md"),
             "shortage_reason": c.shortage_reason,
             "shortage_by": c.shortage_by_id,
             "shortage_by_name": c.shortage_by_name,
             "version": c.version, "edit_history": c.edit_history,
             "receipt_number": f"BRN-{c.pk}",
             "sender_name": "", "quantity": c.bags, "unit": "bags",
+            "unit_label": "bags",
+            "quantity_label": f"{c.bags} bags",
+            "remaining_quantity": c.bags - (c.confirmed_bags or 0)
+            - (c.shortage_qty or 0),
+            "remaining_quantity_label": (
+                f"{c.bags - (c.confirmed_bags or 0) - (c.shortage_qty or 0)}"
+                " bags"),
+            "needs_action": bool(
+                c.status in ("pending_gm", "partial")
+                and role == "gm" and uid != c.recorded_by_id),
+            "action_label": ("Accept" if c.status in (
+                "pending_gm", "partial") and role == "gm"
+                and uid != c.recorded_by_id else None),
+            "actions": ([{"action": "accept", "label": "Accept",
+                          "endpoint": f"/api/v1/bran/collections/{c.pk}/confirm/"},
+                         {"action": "part_accept",
+                          "label": "Part accept",
+                          "endpoint": f"/api/v1/bran/collections/{c.pk}/confirm/"},
+                         {"action": "reject", "label": "Reject",
+                          "endpoint": f"/api/v1/bran/collections/{c.pk}/reject/"}]
+                        if c.status in ("pending_gm", "partial")
+                        and role == "gm"
+                        and uid != c.recorded_by_id else []),
+            "available_actions": (["accept", "part_accept", "reject"]
+                                  if c.status in ("pending_gm", "partial")
+                                  and role == "gm"
+                                  and uid != c.recorded_by_id else []),
+            "can_accept": bool(c.status in ("pending_gm", "partial")
+                               and role == "gm"
+                               and uid != c.recorded_by_id),
+            "can_part_accept": bool(c.status in ("pending_gm", "partial")
+                                    and role == "gm"
+                                    and uid != c.recorded_by_id),
+            "can_reject": bool(c.status in ("pending_gm", "partial")
+                               and role == "gm"
+                               and uid != c.recorded_by_id),
+            "next_actor_role": ("gm" if c.status in (
+                "pending_gm", "partial") else None),
             "rejection_reason": c.rejection_reason,
             "note": c.note,
             "created_at": c.created_at.isoformat() if c.created_at else None}
@@ -1169,12 +1221,17 @@ def gm_balances(gm):
             for h in GoodsH.objects.filter(
                 sent_by_id=gm.pk, material=mat,
                 status__in=("pending", "partial", "disputed")))
-        rows.append(_balance(f"goods_{mat}", f"Goods {mat.title()}", mat,
-                             "packs", packs, pending=pending,
-                             pack_size_kg=10))
-        rows.append(_balance("packs_in_hand", f"Packs {mat.title()}",
-                             mat, "packs", packs, pending=pending,
-                             pack_size_kg=10))
+        # ONE company-packs card per material (Sarah 2027-01-02):
+        # goods_{mat} and packs_in_hand were the same packs emitted
+        # twice, so the GM dashboard showed duplicate packs cards.
+        # Canonical key packs_in_hand; goods_{mat} kept as alias
+        # inside the row for history/old screens, not a second card.
+        _packs_row = _balance("packs_in_hand", f"Packs {mat.title()}",
+                              mat, "packs", packs, pending=pending,
+                              pack_size_kg=10)
+        _packs_row["alias_keys"] = [f"goods_{mat}"]
+        _packs_row["card_key"] = f"company_packs_{mat}"
+        rows.append(_packs_row)
     _bran_pool = pools["bran_money"]
     _bran_row = _balance("bran_money", "Bran Money", None, "naira",
                          dec(_bran_pool["total"]),
@@ -1358,10 +1415,10 @@ def _custody_history_impl(target, limit=500, role_override=None):
                     direction="in", resource="direct-sales",
                     record_id=s_.pk)
             if role == "gm":
-                add("direct_sale_goods", f"Goods {mat(s_.material_type)}",
+                add("direct_sale_goods", f"Packs {mat(s_.material_type)}",
                     s_.material_type, s_.qty_sold, "packs",
                     f"direct_sale:{s_.pk}", s_.created_at, s_.date,
-                    balance_key=f"goods_{s_.material_type}",
+                    balance_key="packs_in_hand",
                     direction="out", resource="direct-sales",
                     record_id=s_.pk)
         if role == "md":
@@ -1483,7 +1540,7 @@ def _custody_history_impl(target, limit=500, role_override=None):
                 add("goods_collected", f"Goods {mat(h.material)}",
                     h.material, h.packs, "packs",
                     f"sales_handover:{h.pk}", h.created_at, h.date,
-                    balance_key=f"goods_{h.material}", direction="in",
+                    balance_key="packs_in_hand", direction="in",
                     resource="sales-handovers", record_id=h.pk)
             held, received, manager_sent = _manager_money_allocation(target)
             received_total = sum(received.values())
